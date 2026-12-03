@@ -92,6 +92,12 @@ theorem expectReal_mono_on_support {α : Type} {p : ProbComp α} {f g : α → �
   exact Finset.sum_le_sum fun a ha => mul_le_mul_of_nonneg_left
     (h a (by simpa [s] using ha)) ENNReal.toReal_nonneg
 
+/-- Real expectation depends on the scores at possible outputs. -/
+theorem expectReal_congr_on_support {α : Type} {p : ProbComp α} {f g : α → ℝ}
+    (h : ∀ a ∈ p.support, f a = g a) : p.expectReal f = p.expectReal g :=
+  le_antisymm (expectReal_mono_on_support fun a ha => (h a ha).le)
+    (expectReal_mono_on_support fun a ha => (h a ha).ge)
+
 /-- Real expectation distributes over pointwise subtraction. -/
 theorem expectReal_sub {α : Type} (p : ProbComp α) (f g : α → ℝ) :
     p.expectReal (fun a => f a - g a) = p.expectReal f - p.expectReal g := by

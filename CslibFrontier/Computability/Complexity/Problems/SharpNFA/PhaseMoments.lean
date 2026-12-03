@@ -278,7 +278,8 @@ theorem expectReal_correctedPair_thin_distinct {prior next prior' next' : ℚ}
   rw [expectReal_correctedPair_independent, expectReal_atom_thin hp hn hle present,
     expectReal_atom_thin hp' hn' hle' present']
 
-private theorem correctedPair_same (p : ℚ) (hp : 0 < p) (factor : ℝ) (flag : Bool) :
+/-- A shared-word correction is affine in its single normalized contribution. -/
+theorem correctedPair_same (p : ℚ) (hp : 0 < p) (factor : ℝ) (flag : Bool) :
     correctedPair (factor * p) (atom p flag) (atom p flag) =
       (factor - 2) * atom p flag + 1 := by
   unfold correctedPair

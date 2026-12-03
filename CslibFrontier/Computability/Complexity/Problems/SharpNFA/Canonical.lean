@@ -297,4 +297,58 @@ theorem Instance.sum_lastShared_wordCounts_le (x : Instance) {n : ℕ} (word : F
       Finset.sum_le_sum fun k _ => hsum k
     _ = _ := by simp
 
+/-- A reachable site has a reachable ancestor at every depth along its canonical path. -/
+theorem PrefixSite.exists_ancestor_of_le {x : Instance} {site : PrefixSite x}
+    (hreach : x.reachable site.word site.state = true) {steps : ℕ}
+    (hle : steps ≤ site.word.length) :
+    ∃ ancestor, site.ancestor steps = some ancestor ∧
+      x.reachable ancestor.word ancestor.state = true := by
+  induction steps generalizing site with
+  | zero => exact ⟨site, rfl, hreach⟩
+  | succ k ih =>
+    obtain ⟨w, q⟩ := site
+    cases w using List.reverseRecOn with
+    | nil => simp at hle
+    | append_singleton w b =>
+      change x.reachable (w ++ [b]) q = true at hreach
+      rw [Instance.reachable_append] at hreach
+      cases hp : x.predecessor (x.reachable w) b q with
+      | none => simp [hp] at hreach
+      | some p =>
+        have hmatch := List.find?_some hp
+        change (x.reachable w p && x.transition p b q) = true at hmatch
+        have hw := (Bool.and_eq_true_iff.mp hmatch).1
+        have hk : k ≤ w.length := by simpa using hle
+        obtain ⟨ancestor, ha, hr⟩ := ih (site := ⟨w, p⟩) hw hk
+        refine ⟨ancestor, ?_, hr⟩
+        simp only [PrefixSite.ancestor, PrefixSite.parent_append, hp, Option.map_some]
+        exact ha
+
+/-- An ancestor has word length smaller by the number of steps walked. -/
+theorem PrefixSite.ancestor_length {x : Instance} {site ancestor : PrefixSite x} {steps : ℕ}
+    (h : site.ancestor steps = some ancestor) :
+    ancestor.word.length + steps = site.word.length := by
+  obtain ⟨suffix, hlen, he, _⟩ := PrefixSite.ancestor_sound h
+  simpa only [List.length_append, hlen] using congrArg List.length he
+
+/-- Relative to equal-length endpoints, their ancestors meet exactly from the first shared
+step onward. -/
+theorem PrefixSite.ancestors_eq_iff_le {x : Instance} {u v common site site' : PrefixSite x}
+    {k j : ℕ} (h : u.lastShared v = some common)
+    (hu : u.ancestor j = some site) (hv : v.ancestor j = some site')
+    (hk : k + common.word.length = u.word.length) :
+    site = site' ↔ k ≤ j := by
+  obtain ⟨steps, _, hs, hs', hmin⟩ := PrefixSite.lastShared_spec h
+  have he := PrefixSite.ancestor_length hs
+  have hsteps : steps = k := by omega
+  subst steps
+  constructor
+  · intro hm
+    by_contra ht
+    exact hmin j (Nat.lt_of_not_ge ht) ⟨site, hu, hm.symm ▸ hv⟩
+  · intro hle
+    have hh := PrefixSite.ancestor_add_eq_of_eq (hs.trans hs'.symm) (j - k)
+    rw [Nat.add_sub_of_le hle, hu, hv, Option.some.injEq] at hh
+    exact hh
+
 end Cslib.Complexity.SharpNFA

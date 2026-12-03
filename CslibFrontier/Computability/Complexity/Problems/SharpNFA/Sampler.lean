@@ -15,6 +15,7 @@ import CslibFrontier.Languages.Probabilistic.Expect
 import CslibFrontier.Languages.Probabilistic.ExpectReal
 import CslibFrontier.Languages.Probabilistic.Vector
 import CslibFrontier.Computability.Complexity.Problems.SharpNFA.Concentration
+import CslibFrontier.Computability.Complexity.Problems.SharpNFA.PhaseMoments
 import CslibFrontier.Probability.PMF.Map
 import Mathlib.Algebra.BigOperators.Ring.List
 import Mathlib.Data.List.ReduceOption
@@ -28,8 +29,10 @@ The witness rows for the two extensions of each sampled prefix are computed once
 the next layer. A word extension is assigned to
 its first eligible predecessor before the normalization draw, so its two distinct extensions do
 not share that draw. This changes Algorithms 2 and 4 of [MeelDeColnet2025, pp. 9–10].
-The program supplies an executable probability model for the sampler.
-Approximation and machine-time bounds are tracked in cslib-frontier #9669.
+The sampler has a checked output-law guarantee. Conditional on the complete incoming history of
+each phase, separate destinations, replicas and candidate keys use independent draws. The mixed
+moment uses the rate at the last shared canonical prefix as its correction coefficient.
+Machine-time bounds are tracked in cslib-frontier #9669.
 -/
 
 public section
@@ -42,7 +45,7 @@ structure SamplerParameters where
   batchSize : ℕ
   /-- Number of batches. -/
   batches : ℕ
-  /-- Cumulative sample limit. The clipped core applies this separately to each replica. -/
+  /-- Cumulative sample limit across all replicas. -/
   sampleCap : ℕ
 
 -- The word connects the cached row to the automaton semantics.
@@ -227,36 +230,79 @@ theorem eval_normalize_product {α : Type} (rho : ℚ) (entries : List (α × �
   simp only [retainCandidate, bind_pure_comp, ProbComp.eval_map, Probability.PMF.piFin_map,
     PMF.map_comp, Function.comp_def]
 
-/-- Observing membership of a candidate with a unique position observes exactly its retention
-coin. The uniqueness premise prevents multiple copies from being conflated into one event. -/
-theorem eval_normalize_membership {α : Type} [DecidableEq α] (rho : ℚ)
-    (entries : List (α × ℚ)) (i : Fin entries.length)
-    (hunique : ∀ j : Fin entries.length, entries[j.val].1 = entries[i.val].1 → j = i) :
+private noncomputable def candidateIndex {α κ : Type} (entries : List (α × ℚ)) (key : α → κ)
+    (word : κ) : Option (Fin entries.length) := by
+  classical
+  exact if h : ∃ i : Fin entries.length, key entries[i.val].1 = word then
+    some (Classical.choose h) else none
+
+private theorem candidateIndex_eq_some_iff {α κ : Type} (entries : List (α × ℚ)) (key : α → κ)
+    (hunique : (entries.map (key ∘ Prod.fst)).Nodup) (word : κ) (i : Fin entries.length) :
+    candidateIndex entries key word = some i ↔ key entries[i.val].1 = word := by
+  unfold candidateIndex
+  split
+  · rename_i h
+    rw [Option.some.injEq]
+    constructor
+    · intro he
+      subst i
+      exact Classical.choose_spec h
+    · intro hi
+      have hget (j : Fin entries.length) :
+          (entries.map (key ∘ Prod.fst))[j.val]'(by simp) =
+            key entries[j.val].1 := by simp
+      have hval := List.Nodup.getElem_inj_iff hunique |>.mp
+        ((hget (Classical.choose h)).trans
+          ((Classical.choose_spec h).trans (hi.symm.trans (hget i).symm)))
+      exact Fin.ext hval
+  · rename_i h
+    simp only [reduceCtorEq, false_iff]
+    exact fun hi => h ⟨i, hi⟩
+
+private theorem retainedKey_eq {α κ : Type} [BEq κ] [LawfulBEq κ]
+    (entries : List (α × ℚ)) (key : α → κ) (hunique : (entries.map (key ∘ Prod.fst)).Nodup)
+    (word : κ) (flags : Fin entries.length → Bool) :
+    decide (word ∈ ((List.ofFn fun i : Fin entries.length =>
+      if flags i then some entries[i.val].1 else none).reduceOption).map key) =
+      (candidateIndex entries key word).elim false flags := by
+  have hidx := candidateIndex_eq_some_iff entries key hunique word
+  have hmem : word ∈ ((List.ofFn fun i : Fin entries.length =>
+      if flags i then some entries[i.val].1 else none).reduceOption).map key ↔
+      ∃ i : Fin entries.length, key entries[i.val].1 = word ∧ flags i = true := by
+    simp only [List.mem_map, List.reduceOption_mem_iff, List.mem_ofFn]
+    constructor
+    · rintro ⟨a, ⟨i, hi⟩, rfl⟩
+      by_cases hf : flags i = true
+      · simp only [hf, ite_true, Option.some.injEq] at hi
+        exact ⟨i, congrArg key hi, hf⟩
+      · simp [hf] at hi
+    · rintro ⟨i, hi, hf⟩
+      exact ⟨entries[i.val].1, ⟨i, by simp [hf]⟩, hi⟩
+  apply Bool.eq_iff_iff.mpr
+  rw [decide_eq_true_eq, hmem]
+  cases hi : candidateIndex entries key word with
+  | none => simp [hi, ← hidx]
+  | some i => simp [hi, ← hidx]
+
+-- Observing a word with a unique position observes its retention coin.
+private theorem eval_normalize_key {α κ : Type} [BEq κ] [LawfulBEq κ] (rho : ℚ)
+    (entries : List (α × ℚ)) (key : α → κ)
+    (hunique : (entries.map (key ∘ Prod.fst)).Nodup) (i : Fin entries.length) :
     (ProbComp.eval (normalize rho entries)).map
-      (fun xs => decide (entries[i.val].1 ∈ xs)) =
+      (fun xs => decide (key entries[i.val].1 ∈ xs.map key)) =
       ProbComp.eval (ProbComp.bernoulliRat (rho / entries[i.val].2)) := by
   rw [eval_normalize_product, PMF.map_comp]
+  have hi := (candidateIndex_eq_some_iff entries key hunique (key entries[i.val].1) i).mpr rfl
   have hflags (flags : Fin entries.length → Bool) :
-      decide (entries[i.val].1 ∈ (List.ofFn fun j : Fin entries.length =>
-        if flags j then some entries[j.val].1 else none).reduceOption) = flags i := by
-    apply Bool.eq_iff_iff.mpr
-    rw [decide_eq_true_eq, List.reduceOption_mem_iff, List.mem_ofFn]
-    constructor
-    · rintro ⟨j, hj⟩
-      by_cases hg : flags j = true
-      · simp only [hg, ite_true, Option.some.injEq] at hj
-        rwa [hunique j hj] at hg
-      · simp [hg] at hj
-    · intro hg
-      exact ⟨i, by simp [hg]⟩
-  have he : (fun xs : List α => decide (entries[i.val].1 ∈ xs)) ∘
-      (fun flags : Fin entries.length → Bool => (List.ofFn fun j : Fin entries.length =>
-        if flags j then some entries[j.val].1 else none).reduceOption) =
-      fun flags => flags i := funext hflags
-  rw [he, Probability.PMF.piFin_map_eval]
+      decide (key entries[i.val].1 ∈ ((List.ofFn fun j : Fin entries.length =>
+        if flags j then some entries[j.val].1 else none).reduceOption).map key) = flags i := by
+    rw [retainedKey_eq entries key hunique, hi]
+    rfl
+  rw [show (fun xs : List α => decide (key entries[i.val].1 ∈ xs.map key)) ∘ _ =
+    (fun flags => flags i) from funext hflags, Probability.PMF.piFin_map_eval]
 
 -- Distinct keys in a candidate list observe distinct retention draws, with missing keys fixed.
-private theorem expectReal_normalize_pair {α κ : Type} [DecidableEq κ] (rho : ℚ)
+private theorem expectReal_normalize_pair {α κ : Type} [BEq κ] [LawfulBEq κ] (rho : ℚ)
     (entries : List (α × ℚ)) (key : α → κ)
     (hunique : (entries.map (key ∘ Prod.fst)).Nodup) {w v : κ} (hwv : w ≠ v)
     (f g : Bool → ℝ) :
@@ -269,50 +315,13 @@ private theorem expectReal_normalize_pair {α κ : Type} [DecidableEq κ] (rho :
   let retain (flags : Fin entries.length → Bool) :=
     (List.ofFn fun i : Fin entries.length =>
       if flags i then some entries[i.val].1 else none).reduceOption
-  let index (word : κ) : Option (Fin entries.length) :=
-    if h : ∃ i : Fin entries.length, key entries[i.val].1 = word then
-      some (Classical.choose h) else none
-  let seen (word : κ) (flags : Fin entries.length → Bool) :=
-    (index word).elim false flags
-  have hidx (word : κ) (i : Fin entries.length) :
-      index word = some i ↔ key entries[i.val].1 = word := by
-    unfold index
-    split
-    · rename_i h
-      rw [Option.some.injEq]
-      constructor
-      · intro he
-        subst i
-        exact Classical.choose_spec h
-      · intro hi
-        have hget (j : Fin entries.length) :
-            (entries.map (key ∘ Prod.fst))[j.val]'(by simp) =
-              key entries[j.val].1 := by simp
-        have hval := List.Nodup.getElem_inj_iff hunique |>.mp
-          ((hget (Classical.choose h)).trans
-            ((Classical.choose_spec h).trans (hi.symm.trans (hget i).symm)))
-        exact Fin.ext hval
-    · rename_i h
-      simp only [reduceCtorEq, false_iff]
-      exact fun hi => h ⟨i, hi⟩
+  let index := candidateIndex entries key
+  let seen (word : κ) (flags : Fin entries.length → Bool) := (index word).elim false flags
+  have hidx (word : κ) (i : Fin entries.length) :=
+    candidateIndex_eq_some_iff entries key hunique word i
   have hseen (word : κ) (flags : Fin entries.length → Bool) :
-      decide (word ∈ (retain flags).map key) = seen word flags := by
-    have hmem : word ∈ (retain flags).map key ↔
-        ∃ i : Fin entries.length, key entries[i.val].1 = word ∧ flags i = true := by
-      simp only [List.mem_map, retain, List.reduceOption_mem_iff, List.mem_ofFn]
-      constructor
-      · rintro ⟨a, ⟨i, hi⟩, rfl⟩
-        by_cases hf : flags i = true
-        · simp only [hf, ite_true, Option.some.injEq] at hi
-          exact ⟨i, congrArg key hi, hf⟩
-        · simp [hf] at hi
-      · rintro ⟨i, hi, hf⟩
-        exact ⟨entries[i.val].1, ⟨i, by simp [hf]⟩, hi⟩
-    apply Bool.eq_iff_iff.mpr
-    rw [decide_eq_true_eq, hmem]
-    cases hi : index word with
-    | none => simp [seen, hi, ← hidx]
-    | some i => simp [seen, hi, ← hidx]
+      decide (word ∈ (retain flags).map key) = seen word flags :=
+    retainedKey_eq entries key hunique word flags
   have hlaw :
       (normalize rho entries).eval = ProbComp.eval (retain <$> OracleComp.pi coins) := by
     rw [eval_normalize_product, ProbComp.eval_map, ProbComp.eval_pi_eq_piFin]
@@ -372,6 +381,51 @@ theorem normalize_sublist {α : Type} (rho : ℚ) (entries : List (α × ℚ))
       simp only [bind_pure_comp, ProbComp.eval_map, PMF.mem_support_map_iff] at hbranch
       obtain ⟨tail, htail, rfl⟩ := hbranch
       exact (ih htail).cons_cons _
+
+private theorem expectReal_normalize_atom {α κ : Type} [BEq κ] [LawfulBEq κ] (rho prior : ℚ)
+    (entries : List (α × ℚ)) (key : α → κ) (w : κ) (present : Bool)
+    (hunique : (entries.map (key ∘ Prod.fst)).Nodup)
+    (hsource : ((entries.filter fun e => key e.1 == w).map Prod.snd) =
+      if present then [prior] else [])
+    (hn : 0 < rho) (hle : rho ≤ prior) :
+    (normalize rho entries).expectReal (fun xs => atom rho (decide (w ∈ xs.map key))) =
+      atom prior present := by
+  cases present
+  · have hnone : ¬∃ e ∈ entries, key e.1 = w := by
+      intro ⟨entry, he, hk⟩
+      have hf : entry ∈ entries.filter (fun e => key e.1 == w) :=
+        List.mem_filter.mpr ⟨he, beq_iff_eq.mpr hk⟩
+      have hh := List.mem_map_of_mem (f := Prod.snd) hf
+      have he := hsource
+      simp only [Bool.false_eq_true, ite_false] at he
+      rw [he] at hh
+      exact List.not_mem_nil hh
+    calc
+      _ = (normalize rho entries).expectReal (fun _ => 0) := by
+        apply ProbComp.expectReal_congr_on_support
+        intro xs hs
+        have hsub := normalize_sublist rho entries (ProbComp.support_eval _ ▸ hs)
+        have hw : w ∉ xs.map key := by
+          intro h
+          obtain ⟨a, ha, hkey⟩ := List.mem_map.mp h
+          obtain ⟨entry, he, hv⟩ := List.mem_map.mp (hsub.subset ha)
+          exact hnone ⟨entry, he, congrArg key hv |>.trans hkey⟩
+        simp [atom, hw]
+      _ = _ := by simp [ProbComp.expectReal_const, atom]
+  · have hpr : prior ∈ (entries.filter fun e => key e.1 == w).map Prod.snd := by simp [hsource]
+    obtain ⟨entry, he, hprior⟩ := List.mem_map.mp hpr
+    obtain ⟨hem, hkey⟩ := List.mem_filter.mp he
+    obtain ⟨i, hi⟩ := List.mem_iff_get.mp hem
+    have hw : key entries[i.val].1 = w := by
+      rw [← List.get_eq_getElem, hi]
+      exact beq_iff_eq.mp hkey
+    have hv : entries[i.val].2 = prior := by rwa [← List.get_eq_getElem, hi]
+    have hlaw : ProbComp.eval ((fun xs => decide (w ∈ xs.map key)) <$> normalize rho entries) =
+        ProbComp.eval (ProbComp.bernoulliRat (rho / prior)) := by
+      rw [ProbComp.eval_map, ← hw, eval_normalize_key rho entries key hunique i, hv]
+    exact (ProbComp.expectReal_map _ _ _).symm.trans
+      ((ProbComp.expectReal_eval_congr hlaw (atom rho)).trans
+        (by simpa only [Bool.true_and] using expectReal_atom_thin (hn.trans_le hle) hn hle true))
 
 open scoped ENNReal in
 -- A survivor contributes its score with the probability of its retention coin.
@@ -2966,5 +3020,1144 @@ private theorem eval_observeLayer_byBlock (x : Instance) (params : SamplerParame
   dsimp only [finalRate] at h
   rw [h, PMF.map_comp]
   rfl
+
+private def rowRate {x : Instance} (rows : Array (StateSamples (PrefixSample x)))
+    (q : Fin x.states) : Rate :=
+  (rows[q.val]?.getD emptySamples).rate
+
+private def rowBank {x : Instance} (rows : Array (StateSamples (PrefixSample x)))
+    (r : ℕ) (q : Fin x.states) : List (PrefixSample x) :=
+  ((rows[q.val]?.getD emptySamples).replicas[r]?.getD [])
+
+private theorem filter_word_map_const {x : Instance} {α : Type}
+    (bank : List (PrefixSample x)) (h : (bank.map PrefixSample.word).Nodup)
+    (word : List Bool) (value : α) :
+    ((bank.filter fun sample => sample.word == word).map fun _ => value) =
+      if word ∈ bank.map PrefixSample.word then [value] else [] := by
+  rw [List.map_const']
+  have hc : (bank.map PrefixSample.word).count word =
+      (bank.filter fun sample => sample.word == word).length := by
+    rw [List.count_eq_countP, List.countP_map, List.countP_eq_length_filter]
+    rfl
+  rw [← hc]
+  by_cases hw : word ∈ bank.map PrefixSample.word
+  · rw [List.count_eq_one_of_mem h hw, ite_eq_left hw]
+    rfl
+  · rw [List.count_eq_zero_of_not_mem hw, ite_eq_right hw]
+    rfl
+
+private theorem expectReal_stageAtom {x : Instance} {params : SamplerParameters}
+    (start : ObservedSamples x) {depth : ℕ} (b : Fin params.batches) (r : Fin params.batchSize)
+    {child parent : PrefixSite x} (hp : child.parent = some parent)
+    (hlen : parent.word.length = depth)
+    (hprev : DistinctBanks x start.core.rows) :
+    let i := blockIndex params (b, r)
+    let target := child.state
+    let rho := layerPrior x start depth target
+    (stageReplica (prepareLayer start.core.rows) target rho (fun _ => true) i.val).expectReal
+      (fun bank => atom rho.value (decide (child.word ∈ bank.map PrefixSample.word))) =
+      atom (rowRate start.core.rows parent.state).value
+        (decide (parent.word ∈
+          (rowBank start.core.rows i.val parent.state).map PrefixSample.word)) := by
+  dsimp only
+  obtain ⟨letter, hword, hreach, htr⟩ := PrefixSite.parent_sound hp
+  let i := blockIndex params (b, r)
+  have hc : x.predecessor (x.reachable parent.word) letter child.state = some parent.state := by
+    conv at hp => lhs; rw [show child = ⟨child.word, child.state⟩ from rfl, ← hword]
+    rw [PrefixSite.parent_append, Option.map_eq_some_iff] at hp
+    obtain ⟨q, hq, he⟩ := hp
+    exact (congrArg (fun q' => some q'.state) he) ▸ hq
+  have hedge : (x.transition parent.state false child.state ||
+      x.transition parent.state true child.state) = true := by
+    rw [LTS.MTr.singleton_iff] at htr
+    change x.transition parent.state letter child.state = true at htr
+    cases letter <;> simp [htr]
+  have hlive := (x.reachableAtLength_iff depth parent.state).mpr
+    ⟨parent.word, hlen, (x.reachable_iff parent.word parent.state).mp hreach⟩
+  have hprior : (layerPrior x start depth child.state).value ≤
+      (rowRate start.core.rows parent.state).value :=
+    predecessorRate_le_of_live_edge x depth parent.state child.state (rowRate start.core.rows)
+      hlive hedge
+  have hsource :
+      (((candidates x child.state (prepareLayer start.core.rows) i.val).filter
+        fun e => e.1.word == child.word).map Prod.snd) =
+        if decide (parent.word ∈ (rowBank start.core.rows i.val parent.state).map PrefixSample.word)
+        then [(rowRate start.core.rows parent.state).value] else [] := by
+    rw [← hword, matching_candidates child.state parent.state parent.word letter hc
+      start.core.rows i.val, List.map_map]
+    have hh := filter_word_map_const (rowBank start.core.rows i.val parent.state)
+      (hprev parent.state i.val) parent.word (rowRate start.core.rows parent.state).value
+    change ((rowBank start.core.rows i.val parent.state).filter
+        (fun sample => sample.word == parent.word)).map
+        (fun _ => (rowRate start.core.rows parent.state).value) = _
+    rw [hh]
+    by_cases hw : parent.word ∈ (rowBank start.core.rows i.val parent.state).map PrefixSample.word
+    · simp [hw]
+    · simp [hw]
+  simp only [stageReplica, ite_true]
+  exact expectReal_normalize_atom _ _ _ PrefixSample.word child.word _
+    (candidate_words_nodup child.state start.core.rows i.val hprev) hsource
+    (layerPrior x start depth child.state).value_pos hprior
+
+private theorem expectReal_finishAtom {x : Instance} (bank : List (PrefixSample x))
+    (hbank : (bank.map PrefixSample.word).Nodup)
+    (prior rate : Rate) (h : rate.value ≤ prior.value) (word : List Bool) :
+    (normalize rate.value (bank.map fun sample => (sample, prior.value))).expectReal
+        (fun outcome => atom rate.value (decide (word ∈ outcome.map PrefixSample.word))) =
+      atom prior.value (decide (word ∈ bank.map PrefixSample.word)) := by
+  refine expectReal_normalize_atom _ _ _ PrefixSample.word word _ ?_ ?_ rate.value_pos h
+  · simpa only [List.map_map, Function.comp_def] using hbank
+  · rw [List.filter_map, List.map_map]
+    simpa only [Function.comp_def, decide_eq_true_eq] using
+      filter_word_map_const bank hbank word prior.value
+
+private theorem proposalsOfBanks_support {x : Instance} {params : SamplerParameters}
+    {start : ObservedSamples x} {depth : ℕ} {staged : LayerBanks x params}
+    (hs : staged ∈ (ProbComp.eval (stageByBlock x params start depth)).support) (q : Fin x.states) :
+    proposalsOfBanks params start depth staged q ∈
+      (ProbComp.eval (proposeState x params (prepareLayer start.core.rows) depth q
+        (fun _ => true))).support := by
+  have hall : proposalsOfBanks params start depth staged ∈
+      (Probability.PMF.piFin fun q => ProbComp.eval
+        (proposeState x params (prepareLayer start.core.rows) depth q
+          (fun _ => true))).support := by
+    rw [eval_layerProposals, PMF.mem_support_map_iff]
+    exact ⟨staged, hs, rfl⟩
+  exact (Probability.PMF.mem_support_piFin_iff _ _).mp hall q
+
+private theorem proposalsOfBanks_get {x : Instance} {params : SamplerParameters}
+    (start : ObservedSamples x) (depth : ℕ) (banks : LayerBanks x params)
+    (b : Fin params.batches) (r : Fin params.batchSize) (q : Fin x.states) :
+    (proposalsOfBanks params start depth banks q).staged[(blockIndex params (b, r)).val]?.getD [] =
+      banks b r q := by
+  simp only [proposalsOfBanks, proposeRate, getD_toArray_ofFn, ungroupBank, Equiv.symm_apply_apply]
+
+private theorem stageByBlock_distinct {x : Instance} {params : SamplerParameters}
+    {start : ObservedSamples x} {depth : ℕ} {banks : LayerBanks x params}
+    (hs : banks ∈ (ProbComp.eval (stageByBlock x params start depth)).support)
+    (hprev : DistinctBanks x start.core.rows)
+    (b : Fin params.batches) (r : Fin params.batchSize) (q : Fin x.states) :
+    ((banks b r q).map PrefixSample.word).Nodup := by
+  have hsub := proposeState_sublist_candidates params (prepareLayer start.core.rows)
+    depth q (fun _ => true) (proposalsOfBanks_support hs q) (blockIndex params (b, r)).val
+  rw [proposalsOfBanks_get start depth banks b r q] at hsub
+  have hmap := hsub.map PrefixSample.word
+  rw [List.map_map] at hmap
+  exact hmap.nodup (candidate_words_nodup q start.core.rows _ hprev)
+
+private theorem finalRate_le_prior {x : Instance} {params : SamplerParameters}
+    {start : ObservedSamples x} {depth p : ℕ} {banks : LayerBanks x params}
+    (hs : banks ∈ (ProbComp.eval (stageByBlock x params start depth)).support)
+    (hp : 0 < p) (hprior : ∀ i (hi : 0 < (x.wordsAt depth i).card),
+      (floorRate p (x.wordsAt depth i).card hp hi).value ≤ (rowRate start.core.rows i).value)
+    (q : Fin x.states) :
+    (finalRate p depth true q (proposalsOfBanks params start depth banks q)).value ≤
+      (layerPrior x start depth q).value := by
+  by_cases hq : 0 < (x.wordsAt (depth + 1) q).card
+  · have hh := (support_proposeState_repaired x params (prepareLayer start.core.rows)
+      depth p q _ (proposalsOfBanks_support hs q) hp hq
+      (fun i hi => by rw [prepareLayer_rate]; exact hprior i hi)).2
+    exact hh
+  · have hzero := Nat.eq_zero_of_not_pos hq
+    have hh := (support_proposeState_rate x params (prepareLayer start.core.rows)
+      depth q _ (proposalsOfBanks_support hs q)).2
+    change (proposalsOfBanks params start depth banks q).proposed.value ≤
+      (layerPrior x start depth q).value at hh
+    simpa only [finalRate, ite_true, hzero, repairRate, Nat.lt_irrefl, dite_eq_left hp,
+      dite_false] using hh
+
+private theorem expectReal_matrix_correctedPair {a b : ℕ} {α : Type}
+    (draw : Fin a → Fin b → ProbComp α) (r s : Fin a) (i j : Fin b) (f g : α → ℝ)
+    (coefficient : ℝ)
+    (hsame : r = s → i = j → (draw r i).expectReal (fun x => f x * g x) =
+      (draw r i).expectReal f * (draw s j).expectReal g) :
+    ProbComp.expectReal (OracleComp.pi fun k => OracleComp.pi (draw k))
+      (fun v => correctedPair coefficient (f (v r i)) (g (v s j))) =
+      correctedPair coefficient ((draw r i).expectReal f) ((draw s j).expectReal g) := by
+  let experiment : ProbComp (Fin a → Fin b → α) := OracleComp.pi fun k => OracleComp.pi (draw k)
+  change experiment.expectReal _ = _
+  rw [show (fun v : Fin a → Fin b → α => correctedPair coefficient (f (v r i)) (g (v s j))) =
+      (fun v => coefficient * (f (v r i) * g (v s j)) - f (v r i) - g (v s j) + 1) from
+        funext fun v => by simp only [correctedPair, mul_assoc]]
+  simp only [ProbComp.expectReal_add, ProbComp.expectReal_sub, ProbComp.expectReal_mul_left,
+    ProbComp.expectReal_const]
+  dsimp only [experiment]
+  rw [ProbComp.expectReal_pi_pi_pair_mul draw r s i j f g hsame]
+  rw [ProbComp.expectReal_pi_coord (fun k => OracleComp.pi (draw k)) r (fun row => f (row i)),
+    ProbComp.expectReal_pi_coord (fun k => OracleComp.pi (draw k)) s (fun row => g (row j)),
+    ProbComp.expectReal_pi_coord (draw r) i f, ProbComp.expectReal_pi_coord (draw s) j g]
+  simp only [correctedPair, mul_assoc]
+
+private theorem matrix_normalize_pair {a b : ℕ} {α κ : Type} [BEq κ] [LawfulBEq κ]
+    (entries : Fin a → Fin b → List (α × ℚ)) (rate : Fin b → ℚ) (key : α → κ)
+    (hunique : ∀ r i, ((entries r i).map (key ∘ Prod.fst)).Nodup)
+    (r s : Fin a) (i j : Fin b) (u v : κ) (coefficient : ℝ)
+    (hne : r = s → i = j → u ≠ v) :
+    let draw r q := normalize (rate q) (entries r q)
+    let score q w (bank : List α) := atom (rate q) (decide (w ∈ bank.map key))
+    ProbComp.expectReal (OracleComp.pi fun k => OracleComp.pi (draw k))
+      (fun out => correctedPair coefficient (score i u (out r i)) (score j v (out s j))) =
+      correctedPair coefficient ((draw r i).expectReal (score i u))
+        ((draw s j).expectReal (score j v)) := by
+  dsimp only
+  refine expectReal_matrix_correctedPair (fun r q => normalize (rate q) (entries r q)) r s i j
+    (fun bank => atom (rate i) (decide (u ∈ bank.map key)))
+    (fun bank => atom (rate j) (decide (v ∈ bank.map key))) coefficient ?_
+  intro hr hi
+  subst s
+  subst j
+  exact expectReal_normalize_pair (rate i) (entries r i) key (hunique r i)
+    (hne rfl rfl) (atom (rate i)) (atom (rate i))
+
+
+private noncomputable def bankAtom {x : Instance} {a : ℕ} (rate : Fin x.states → Rate)
+    (out : Fin a → Fin x.states → List (PrefixSample x)) (r : Fin a) (site : PrefixSite x) : ℝ :=
+  atom (rate site.state).value (decide (site.word ∈ (out r site.state).map PrefixSample.word))
+
+-- One block preserves its corrected score through a phase. Terms with different cells
+-- or word keys factor, while a shared word in the same replica uses the same draw twice.
+private theorem expectReal_blockTransfer {x : Instance} {a : ℕ} {W : Type}
+    (language : Finset W) (site : W → PrefixSite x)
+    (entries : Fin a → Fin x.states → List (PrefixSample x × ℚ)) (rate : Fin x.states → Rate)
+    (previous : Fin a → W → ℝ) (oldFactor newFactor scale : W → W → ℝ)
+    (hunique : ∀ r q, ((entries r q).map (PrefixSample.word ∘ Prod.fst)).Nodup)
+    (hmean : ∀ r w, w ∈ language →
+      (normalize (rate (site w).state).value (entries r (site w).state)).expectReal
+        (fun bank => atom (rate (site w).state).value
+          (decide ((site w).word ∈ bank.map PrefixSample.word))) = previous r w)
+    (hdiag : ∀ r w v, w ∈ language → v ∈ language → site w = site v →
+      newFactor w v = scale w v * (rate (site w).state).value ∧
+      correctedPair (oldFactor w v) (previous r w) (previous r v) =
+        (scale w v - 2) * previous r w + 1)
+    (hoff : ∀ w v, w ∈ language → v ∈ language → site w ≠ site v →
+      newFactor w v = oldFactor w v) :
+    ProbComp.expectReal (OracleComp.pi fun r => OracleComp.pi fun q =>
+        normalize (rate q).value (entries r q))
+      (fun out => correctedBlock Finset.univ language (fun r w => bankAtom rate out r (site w))
+        newFactor) =
+      correctedBlock Finset.univ language previous oldFactor := by
+  apply expectReal_correctedBlock_eq_of_pairs
+  intro r _ s _ w hw v hv
+  by_cases h : r = s ∧ site w = site v
+  · obtain ⟨rfl, hsite⟩ := h
+    obtain ⟨hnew, hold⟩ := hdiag r w v hw hv hsite
+    simp only [ite_true, hnew, hold]
+    let draw (r : Fin a) (q : Fin x.states) := normalize (rate q).value (entries r q)
+    let score (bank : List (PrefixSample x)) :=
+      atom (rate (site w).state).value (decide ((site w).word ∈ bank.map PrefixSample.word))
+    have hform : (fun out =>
+        correctedPair (scale w v * ((rate (site w).state).value : ℝ))
+          (bankAtom rate out r (site w)) (bankAtom rate out r (site v))) =
+        (fun out => (scale w v - 2) * score (out r (site w).state) + 1) := by
+      funext out
+      rw [← hsite]
+      exact correctedPair_same (rate (site w).state).value (rate (site w).state).value_pos _ _
+    rw [hform, ProbComp.expectReal_add, ProbComp.expectReal_mul_left, ProbComp.expectReal_const]
+    rw [ProbComp.expectReal_pi_coord (fun k => OracleComp.pi (draw k)) r
+        (fun row => score (row (site w).state)),
+      ProbComp.expectReal_pi_coord (draw r) (site w).state score]
+    rw [hmean r w hw]
+  · have hne : r = s → (site w).state = (site v).state → (site w).word ≠ (site v).word := by
+      intro hrs hq hword
+      apply h
+      refine ⟨hrs, ?_⟩
+      rcases hw' : site w with ⟨a, qa⟩
+      rcases hv' : site v with ⟨b, qb⟩
+      rw [hw', hv'] at hq hword
+      simp only [PrefixSite.mk.injEq]
+      exact ⟨hword, hq⟩
+    have hc : (if r = s then newFactor w v else 1) = if r = s then oldFactor w v else 1 := by
+      by_cases hrs : r = s
+      · simp only [ite_eq_left hrs]
+        exact hoff w v hw hv (fun he => h ⟨hrs, he⟩)
+      · simp [hrs]
+    rw [← hc]
+    simp only [bankAtom]
+    have hp := matrix_normalize_pair entries (fun q => (rate q).value) PrefixSample.word hunique
+      r s (site w).state (site v).state (site w).word (site v).word
+      (if r = s then newFactor w v else 1) hne
+    dsimp only at hp
+    refine hp.trans ?_
+    rw [hmean r w hw, hmean s v hv]
+
+
+private def terminalSite {x : Instance} {n : ℕ} (q : Fin x.states) (w : Fin n → Bool) :
+    PrefixSite x := ⟨List.ofFn w, q⟩
+
+private def siteAlong {x : Instance} {n : ℕ} (q : Fin x.states) (depth : ℕ) (w : Fin n → Bool) :
+    PrefixSite x :=
+  ((terminalSite q w).ancestor (n - depth)).getD ⟨[], x.start⟩
+
+private def sharedSite {x : Instance} {n : ℕ} (q : Fin x.states) (w v : Fin n → Bool) :
+    PrefixSite x :=
+  ((terminalSite q w).lastShared (terminalSite q v)).getD ⟨[], x.start⟩
+
+private theorem terminalSite_reachable {x : Instance} {n : ℕ} {q : Fin x.states} {w : Fin n → Bool}
+    (hw : w ∈ x.wordsAt n q) : x.reachable (terminalSite q w).word q = true :=
+  (x.reachable_iff _ _).mpr (x.mem_wordsAt_iff.mp hw)
+
+private theorem ancestor_eq_siteAlong {x : Instance} {n : ℕ} {q : Fin x.states}
+    {w : Fin n → Bool} (hw : w ∈ x.wordsAt n q) (depth : ℕ) :
+    (terminalSite q w).ancestor (n - depth) = some (siteAlong q depth w) ∧
+      x.reachable (siteAlong q depth w).word (siteAlong q depth w).state = true := by
+  obtain ⟨site, hsite, hreach⟩ := PrefixSite.exists_ancestor_of_le (terminalSite_reachable hw)
+    (steps := n - depth) (by simp [terminalSite])
+  simpa only [siteAlong, hsite, Option.getD_some] using And.intro hsite hreach
+
+private theorem siteAlong_length {x : Instance} {n depth : ℕ} {q : Fin x.states}
+    {w : Fin n → Bool} (hw : w ∈ x.wordsAt n q) (hd : depth ≤ n) :
+    (siteAlong q depth w).word.length = depth := by
+  have hh := PrefixSite.ancestor_length (ancestor_eq_siteAlong hw depth).1
+  simp only [terminalSite, List.length_ofFn] at hh
+  omega
+
+private theorem siteAlong_parent {x : Instance} {n depth : ℕ} {q : Fin x.states}
+    {w : Fin n → Bool} (hw : w ∈ x.wordsAt n q) (hd : depth < n) :
+    (siteAlong q (depth + 1) w).parent = some (siteAlong q depth w) := by
+  have h := (ancestor_eq_siteAlong hw depth).1
+  rw [show n - depth = (n - (depth + 1)) + 1 by omega, PrefixSite.ancestor_add,
+    (ancestor_eq_siteAlong hw (depth + 1)).1] at h
+  change ((siteAlong q (depth + 1) w).parent.bind (fun s => s.ancestor 0)) = _ at h
+  have he (site : PrefixSite x) : site.parent.bind (fun s => s.ancestor 0) = site.parent := by
+    simp [PrefixSite.ancestor]
+  rwa [he] at h
+
+private theorem lastShared_eq_sharedSite {x : Instance} {n : ℕ} {q : Fin x.states}
+    {w v : Fin n → Bool} (hw : w ∈ x.wordsAt n q) (hv : v ∈ x.wordsAt n q) :
+    (terminalSite q w).lastShared (terminalSite q v) = some (sharedSite q w v) := by
+  have hh := PrefixSite.lastShared_isSome (terminalSite q w) (terminalSite q v)
+    (by simp [terminalSite]) (terminalSite_reachable hw) (terminalSite_reachable hv)
+  cases he : (terminalSite q w).lastShared (terminalSite q v)
+  · simp [he] at hh
+  · simp [sharedSite, he]
+
+private theorem sharedSite_at_depth {x : Instance} {n : ℕ} {q : Fin x.states}
+    {w v : Fin n → Bool} (hw : w ∈ x.wordsAt n q) (hv : v ∈ x.wordsAt n q) :
+    (sharedSite q w v).word.length ≤ n ∧
+      siteAlong q (sharedSite q w v).word.length w = sharedSite q w v := by
+  obtain ⟨steps, _, hs, _, _⟩ := PrefixSite.lastShared_spec (lastShared_eq_sharedSite hw hv)
+  have he := PrefixSite.ancestor_length hs
+  simp only [terminalSite, List.length_ofFn] at he
+  refine ⟨by omega, ?_⟩
+  have hlen : n - (sharedSite q w v).word.length = steps := by omega
+  simp only [siteAlong, hlen, hs, Option.getD_some]
+
+private theorem siteAlong_eq_iff {x : Instance} {n depth : ℕ} {q : Fin x.states}
+    {w v : Fin n → Bool} (hw : w ∈ x.wordsAt n q) (hv : v ∈ x.wordsAt n q) (hd : depth ≤ n) :
+    siteAlong q depth w = siteAlong q depth v ↔ depth ≤ (sharedSite q w v).word.length := by
+  have hk := (sharedSite_at_depth hw hv).1
+  rw [PrefixSite.ancestors_eq_iff_le (lastShared_eq_sharedSite hw hv)
+    (ancestor_eq_siteAlong hw depth).1 (ancestor_eq_siteAlong hv depth).1
+    (k := n - (sharedSite q w v).word.length) (by simp [terminalSite, Nat.sub_add_cancel hk])]
+  omega
+
+private theorem sharedSite_count_pos {x : Instance} {n : ℕ} {q : Fin x.states}
+    {w v : Fin n → Bool} (hw : w ∈ x.wordsAt n q) (hv : v ∈ x.wordsAt n q) :
+    0 < (x.wordsAt (sharedSite q w v).word.length (sharedSite q w v).state).card := by
+  let common := sharedSite q w v
+  have h := (ancestor_eq_siteAlong hw common.word.length).2
+  rw [(sharedSite_at_depth hw hv).2] at h
+  apply Finset.card_pos.mpr
+  refine ⟨common.word.get, ?_⟩
+  simp only [Instance.wordsAt, Finset.mem_filter, Finset.mem_univ, true_and, List.ofFn_get]
+  exact h
+
+-- Record only the earlier rates needed to read the multiplier after a pair has diverged.
+private structure MomentTrace (x : Instance) where
+  current : ObservedSamples x
+  earlier : Array (Fin x.states → Rate)
+
+private def MomentTrace.advance {x : Instance} (trace : MomentTrace x)
+    (next : ObservedSamples x) : MomentTrace x :=
+  ⟨next, trace.earlier.push (rowRate trace.current.core.rows)⟩
+
+private def momentTrace (x : Instance) (params : SamplerParameters) (p : ℕ) :
+    ℕ → ProbComp (MomentTrace x)
+  | 0 => pure ⟨⟨initialSamples x (params.batchSize * params.batches), false⟩, #[]⟩
+  | d + 1 => do
+    let trace ← momentTrace x params p d
+    let next ← observeLayer x params p true trace.current d
+    pure (trace.advance next)
+
+private theorem eval_momentTrace_current (x : Instance) (params : SamplerParameters) (p : ℕ)
+    (depth : ℕ) :
+    (ProbComp.eval (momentTrace x params p depth)).map MomentTrace.current =
+      ProbComp.eval (observedPrefix x params p depth true) := by
+  induction depth with
+  | zero => simp [momentTrace, observedPrefix]
+  | succ depth ih =>
+    rw [observedPrefix_succ, ProbComp.eval_bind, ← ih, PMF.bind_map]
+    simp only [momentTrace, ProbComp.eval_bind, bind_pure_comp, ProbComp.eval_map, PMF.map_bind,
+      PMF.map_comp, Function.comp_def, MomentTrace.advance]
+    exact congrArg (ProbComp.eval (momentTrace x params p depth)).bind
+      (funext fun prior =>
+        PMF.map_id (ProbComp.eval (observeLayer x params p true prior.current depth)))
+
+private theorem momentTrace_current_support {x : Instance} {params : SamplerParameters}
+    {p depth : ℕ} {trace : MomentTrace x}
+    (hs : trace ∈ (ProbComp.eval (momentTrace x params p depth)).support) :
+    trace.current ∈ (ProbComp.eval (observedPrefix x params p depth true)).support := by
+  rw [← eval_momentTrace_current, PMF.mem_support_map_iff]
+  exact ⟨trace, hs, rfl⟩
+
+private theorem momentTrace_earlier_size {x : Instance} {params : SamplerParameters}
+    {p depth : ℕ} {trace : MomentTrace x}
+    (hs : trace ∈ (ProbComp.eval (momentTrace x params p depth)).support) :
+    trace.earlier.size = depth := by
+  induction depth generalizing trace with
+  | zero =>
+    simp only [momentTrace, ProbComp.eval_pure, PMF.support_pure, Set.mem_singleton_iff] at hs
+    subst trace
+    rfl
+  | succ depth ih =>
+    simp only [momentTrace, bind_pure_comp, ProbComp.eval_bind, ProbComp.eval_map,
+      PMF.mem_support_bind_iff, PMF.mem_support_map_iff] at hs
+    obtain ⟨prior, hprior, next, _, rfl⟩ := hs
+    simp [MomentTrace.advance, ih hprior]
+
+private theorem momentTrace_earlier_floor {x : Instance} {params : SamplerParameters}
+    {p depth : ℕ} {trace : MomentTrace x}
+    (hs : trace ∈ (ProbComp.eval (momentTrace x params p depth)).support)
+    (hp : 0 < p) (j : ℕ) (hj : j < depth) (q : Fin x.states) (hq : 0 < (x.wordsAt j q).card) :
+    (floorRate p (x.wordsAt j q).card hp hq).value ≤
+      ((trace.earlier[j]?.getD (fun _ => Rate.one)) q).value := by
+  induction depth generalizing trace with
+  | zero => omega
+  | succ depth ih =>
+    simp only [momentTrace, bind_pure_comp, ProbComp.eval_bind, ProbComp.eval_map,
+      PMF.mem_support_bind_iff, PMF.mem_support_map_iff] at hs
+    obtain ⟨prior, hprior, next, _, rfl⟩ := hs
+    have hsize := momentTrace_earlier_size hprior
+    by_cases hj' : j < depth
+    · simpa only [MomentTrace.advance, Array.getElem?_push, hsize,
+        ite_eq_right (Nat.ne_of_lt hj')] using ih hprior hj'
+    · have hje : j = depth := by omega
+      subst j
+      have hh := trace_floor x params p depth hp
+        (momentTrace_current_support hprior) q hq
+      simpa only [MomentTrace.advance, Array.getElem?_push, hsize, ite_true,
+        Option.getD_some, rowRate] using hh
+
+private noncomputable def pairScale {x : Instance} {n : ℕ} (p : ℕ)
+    (q : Fin x.states) (w v : Fin n → Bool) : ℝ :=
+  let site := sharedSite q w v
+  (x.wordsAt site.word.length site.state).card / ((p : ℝ) / (p + 1))
+
+private noncomputable def pairFactor {x : Instance} {n : ℕ} (p : ℕ)
+    (q : Fin x.states) (depth : ℕ) (rate : Fin x.states → Rate)
+    (history : Array (Fin x.states → Rate)) (w v : Fin n → Bool) : ℝ :=
+  let site := sharedSite q w v
+  let factorRate := if depth ≤ site.word.length then rate (siteAlong q depth w).state
+    else (history[site.word.length]?.getD (fun _ => Rate.one)) site.state
+  pairScale p q w v * (factorRate.value : ℝ)
+
+private theorem pairFactor_stage_off {x : Instance} {n depth : ℕ} {q : Fin x.states}
+    {w v : Fin n → Bool} (hw : w ∈ x.wordsAt n q) (hv : v ∈ x.wordsAt n q) (hd : depth < n)
+    (hne : siteAlong q (depth + 1) w ≠ siteAlong q (depth + 1) v)
+    (p : ℕ) (prior next : Fin x.states → Rate) (history : Array (Fin x.states → Rate))
+    (hsize : history.size = depth) :
+    pairFactor p q (depth + 1) next (history.push prior) w v =
+      pairFactor p q depth prior history w v := by
+  let common := sharedSite q w v
+  have hc : common.word.length ≤ depth := by
+    have hh := siteAlong_eq_iff hw hv (depth := depth + 1) (by omega)
+    have hlt : ¬depth + 1 ≤ common.word.length := fun hle => hne (hh.mpr hle)
+    omega
+  unfold pairFactor
+  change pairScale p q w v * ((if depth + 1 ≤ common.word.length then _
+    else ((history.push prior)[common.word.length]?.getD _ ) common.state).value : ℝ) = _
+  rw [ite_eq_right (by omega), Array.getElem?_push]
+  by_cases hh : common.word.length < depth
+  · have hn : ¬depth ≤ (sharedSite q w v).word.length := by simpa [common] using hh
+    simp only [hsize, ite_eq_right (Nat.ne_of_lt hh), ite_eq_right hn]
+    rfl
+  · have he : common.word.length = depth := by omega
+    have hs : siteAlong q depth w = common := by
+      rw [← he]
+      exact (sharedSite_at_depth hw hv).2
+    have hn : depth ≤ (sharedSite q w v).word.length := by simp [← he, common]
+    simp only [hsize, he, ite_true, Option.getD_some, ite_eq_left hn, hs]
+
+private theorem pairFactor_at_shared {x : Instance} {n depth : ℕ} {q : Fin x.states}
+    {w v : Fin n → Bool} (hw : w ∈ x.wordsAt n q) (hv : v ∈ x.wordsAt n q) (hd : depth ≤ n)
+    (hs : siteAlong q depth w = siteAlong q depth v)
+    (p : ℕ) (rate : Fin x.states → Rate) (history : Array (Fin x.states → Rate)) :
+    pairFactor p q depth rate history w v =
+      pairScale p q w v * ((rate (siteAlong q depth w).state).value : ℝ) := by
+  simp only [pairFactor, ite_eq_left ((siteAlong_eq_iff hw hv hd).mp hs)]
+
+private theorem pairFactor_finish_off {x : Instance} {n depth : ℕ} {q : Fin x.states}
+    {w v : Fin n → Bool} (hw : w ∈ x.wordsAt n q) (hv : v ∈ x.wordsAt n q) (hd : depth ≤ n)
+    (hne : siteAlong q depth w ≠ siteAlong q depth v)
+    (p : ℕ) (prior next : Fin x.states → Rate) (history : Array (Fin x.states → Rate)) :
+    pairFactor p q depth next history w v = pairFactor p q depth prior history w v := by
+  have hn := fun h => hne ((siteAlong_eq_iff hw hv hd).mpr h)
+  simp only [pairFactor, ite_eq_right hn]
+
+private noncomputable def bankBlockMoment {x : Instance} {n a : ℕ} (p depth : ℕ)
+    (q : Fin x.states) (rate : Fin x.states → Rate) (history : Array (Fin x.states → Rate))
+    (bank : Fin a → Fin x.states → List (PrefixSample x)) : ℝ :=
+  correctedBlock Finset.univ (x.wordsAt n q)
+    (fun r w => bankAtom rate bank r (siteAlong q depth w)) (pairFactor p q depth rate history)
+
+private noncomputable def traceMoment {x : Instance} {n : ℕ} {params : SamplerParameters}
+    (p depth : ℕ) (q : Fin x.states) (trace : MomentTrace x) (b : Fin params.batches) : ℝ :=
+  bankBlockMoment (n := n) p depth q (rowRate trace.current.core.rows) trace.earlier
+    (fun r i => rowBank trace.current.core.rows (blockIndex params (b, r)).val i)
+
+private noncomputable def stagedMoment {x : Instance} {n : ℕ} {params : SamplerParameters}
+    (p depth : ℕ) (q : Fin x.states) (trace : MomentTrace x) (banks : LayerBanks x params)
+    (b : Fin params.batches) : ℝ :=
+  bankBlockMoment (n := n) p (depth + 1) q (layerPrior x trace.current depth)
+    (trace.earlier.push (rowRate trace.current.core.rows)) (banks b)
+
+private theorem expectReal_stageBlock_transfer {x : Instance} {params : SamplerParameters}
+    {n depth p : ℕ} {trace : MomentTrace x} (hs : trace ∈
+      (ProbComp.eval (momentTrace x params p depth)).support)
+    (hd : depth < n) (q : Fin x.states) (b : Fin params.batches) :
+    ProbComp.expectReal (OracleComp.pi fun r => OracleComp.pi fun i =>
+        stageReplica (prepareLayer trace.current.core.rows) i (layerPrior x trace.current depth i)
+          (fun _ => true) (blockIndex params (b, r)).val)
+      (fun bank => bankBlockMoment (n := n) p (depth + 1) q (layerPrior x trace.current depth)
+        (trace.earlier.push (rowRate trace.current.core.rows)) bank) =
+      traceMoment (n := n) (params := params) p depth q trace b := by
+  let old := rowRate trace.current.core.rows
+  let next := layerPrior x trace.current depth
+  let before (r : Fin params.batchSize) (u : Fin n → Bool) :=
+    bankAtom old (fun r i => rowBank trace.current.core.rows (blockIndex params (b, r)).val i)
+      r (siteAlong q depth u)
+  have hprev : DistinctBanks x trace.current.core.rows :=
+    observedPrefix_distinct x params p depth true (momentTrace_current_support hs)
+  simp only [stageReplica, ite_true, bankBlockMoment, traceMoment]
+  refine expectReal_blockTransfer (x.wordsAt n q) (siteAlong q (depth + 1))
+    (fun r i => candidates x i (prepareLayer trace.current.core.rows)
+      (blockIndex params (b, r)).val)
+    next before (pairFactor p q depth old trace.earlier)
+    (pairFactor p q (depth + 1) next (trace.earlier.push old)) (pairScale p q)
+    (fun r i => candidate_words_nodup i trace.current.core.rows _ hprev) ?_ ?_ ?_
+  · intro r w hw
+    exact expectReal_stageAtom trace.current b r (siteAlong_parent hw hd)
+      (siteAlong_length hw hd.le) hprev
+  · intro r w v hw hv hsite
+    refine ⟨pairFactor_at_shared hw hv (by omega) hsite _ _ _, ?_⟩
+    have hpre : siteAlong q depth w = siteAlong q depth v := by
+      have hh := (siteAlong_eq_iff hw hv (Nat.succ_le_of_lt hd)).mp hsite
+      exact (siteAlong_eq_iff hw hv hd.le).mpr ((Nat.le_succ depth).trans hh)
+    rw [pairFactor_at_shared hw hv hd.le hpre]
+    have hb : before r w = before r v := by unfold before; rw [hpre]
+    rw [← hb]
+    exact correctedPair_same _ (old (siteAlong q depth w).state).value_pos _ _
+  · intro w v hw hv hne
+    exact pairFactor_stage_off hw hv hd hne p old next trace.earlier
+      (momentTrace_earlier_size hs)
+
+private theorem expectReal_finishBlock_transfer {x : Instance} {params : SamplerParameters}
+    {n depth p : ℕ} {trace : MomentTrace x} (hs : trace ∈
+      (ProbComp.eval (momentTrace x params p depth)).support) (hp : 0 < p) (hd : depth < n)
+    (q : Fin x.states) (b : Fin params.batches) {banks : LayerBanks x params}
+    (hb : banks ∈ (ProbComp.eval (stageByBlock x params trace.current depth)).support) :
+    let prior := layerPrior x trace.current depth
+    let final (i : Fin x.states) :=
+      finalRate p depth true i (proposalsOfBanks params trace.current depth banks i)
+    ProbComp.expectReal (OracleComp.pi fun r => OracleComp.pi fun i =>
+        normalize (final i).value ((banks b r i).map fun sample => (sample, (prior i).value)))
+      (fun bank => bankBlockMoment (n := n) p (depth + 1) q final
+        (trace.earlier.push (rowRate trace.current.core.rows)) bank) =
+      stagedMoment (n := n) p depth q trace banks b := by
+  dsimp only
+  let prior := layerPrior x trace.current depth
+  let final (i : Fin x.states) :=
+    finalRate p depth true i (proposalsOfBanks params trace.current depth banks i)
+  let history := trace.earlier.push (rowRate trace.current.core.rows)
+  let before (r : Fin params.batchSize) (w : Fin n → Bool) :=
+    bankAtom prior (banks b) r (siteAlong q (depth + 1) w)
+  have hcur := momentTrace_current_support hs
+  have hd' := Nat.succ_le_of_lt hd
+  have hdistinct (r) (i) := stageByBlock_distinct hb
+    (observedPrefix_distinct x params p depth true hcur) b r i
+  have hle (i) := finalRate_le_prior hb hp
+    (fun j hj => trace_floor x params p depth hp hcur j hj) i
+  unfold bankBlockMoment stagedMoment bankBlockMoment
+  refine expectReal_blockTransfer (x.wordsAt n q) (siteAlong q (depth + 1))
+    (fun r i => (banks b r i).map fun sample => (sample, (prior i).value)) final before
+    (pairFactor p q (depth + 1) prior history) (pairFactor p q (depth + 1) final history)
+    (pairScale p q) ?_ ?_ ?_ ?_
+  · intro r i
+    simpa only [List.map_map, Function.comp_def] using hdistinct r i
+  · intro r w _
+    exact expectReal_finishAtom _ (hdistinct r (siteAlong q (depth + 1) w).state) _ _
+      (hle _) _
+  · intro r w v hw hv hsite
+    refine ⟨pairFactor_at_shared hw hv hd' hsite _ _ _, ?_⟩
+    rw [pairFactor_at_shared hw hv hd' hsite]
+    have hh : before r w = before r v := by unfold before; rw [hsite]
+    rw [← hh]
+    exact correctedPair_same _ (prior (siteAlong q (depth + 1) w).state).value_pos _ _
+  · intro w v hw hv hne
+    exact pairFactor_finish_off hw hv hd' hne _ _ _ _
+
+private theorem traceMoment_advance {x : Instance} {n : ℕ} {params : SamplerParameters}
+    (p depth : ℕ) (q : Fin x.states) (trace : MomentTrace x)
+    (proposals : Fin x.states → StateProposal x) (rate : Fin x.states → Rate)
+    (banks : LayerBanks x params) (b : Fin params.batches) :
+    traceMoment (n := n) p (depth + 1) q
+      (trace.advance (assembleLayer trace.current (finishedRow p depth proposals rate banks))) b =
+      bankBlockMoment (n := n) p (depth + 1) q rate
+        (trace.earlier.push (rowRate trace.current.core.rows)) (banks b) := by
+  let rows := finishedRow p depth proposals rate banks
+  have hrows : (assembleLayer trace.current rows).core.rows =
+      (List.ofFn (Prod.fst ∘ rows)).toArray := by
+    simp only [assembleLayer, observe_fold_rows, Array.empty_append, List.map_ofFn]
+  have hrate : rowRate (assembleLayer trace.current rows).core.rows = rate := by
+    funext j
+    rw [rowRate, hrows, getD_toArray_ofFn]
+    rfl
+  have hbank (r : Fin params.batchSize) (j : Fin x.states) :
+      rowBank (assembleLayer trace.current rows).core.rows (blockIndex params (b, r)).val j =
+        banks b r j := by
+    rw [rowBank, hrows, getD_toArray_ofFn]
+    change (List.ofFn (ungroupBank banks j)).toArray[(blockIndex params (b, r)).val]?.getD [] = _
+    simp only [getD_toArray_ofFn, ungroupBank, Equiv.symm_apply_apply]
+  change bankBlockMoment p (depth + 1) q (rowRate (assembleLayer trace.current rows).core.rows)
+      (trace.earlier.push _) (fun r j => rowBank (assembleLayer trace.current rows).core.rows
+        (blockIndex params (b, r)).val j) = _
+  rw [hrate, funext fun r => funext (hbank r)]
+
+open scoped BigOperators in
+private theorem expectReal_layer_product {x : Instance} {params : SamplerParameters}
+    {n depth p : ℕ} {trace : MomentTrace x}
+    (hs : trace ∈ (ProbComp.eval (momentTrace x params p depth)).support)
+    (hp : 0 < p) (hd : depth < n) (q : Fin x.states) (blocks : Finset (Fin params.batches)) :
+    (observeLayer x params p true trace.current depth).expectReal
+      (fun state => ∏ b ∈ blocks, traceMoment (n := n) p (depth + 1) q (trace.advance state) b) =
+      ∏ b ∈ blocks, traceMoment (n := n) p depth q trace b := by
+  let first := stageByBlock x params trace.current depth
+  let proposals := proposalsOfBanks params trace.current depth
+  let rate (staged : LayerBanks x params) (j : Fin x.states) :=
+    finalRate p depth true j (proposals staged j)
+  let second (staged : LayerBanks x params) :=
+    finishByBlock staged (layerPrior x trace.current depth) (rate staged)
+  let result (staged finished : LayerBanks x params) :=
+    assembleLayer trace.current (finishedRow p depth (proposals staged) (rate staged) finished)
+  have he : ProbComp.eval (observeLayer x params p true trace.current depth) =
+      ProbComp.eval (first >>= fun staged => result staged <$> second staged) := by
+    rw [eval_observeLayer_byBlock, ProbComp.eval_bind]
+    simp only [ProbComp.eval_map, first, proposals, rate, result, second, Function.comp_def]
+  rw [ProbComp.expectReal_eval_congr he, ProbComp.expectReal_bind]
+  have hc : first.expectReal
+      (fun staged => (result staged <$> second staged : ProbComp _).expectReal
+        (fun state => ∏ b ∈ blocks, traceMoment (n := n) p (depth + 1) q (trace.advance state) b)) =
+      first.expectReal (fun staged =>
+        ∏ b ∈ blocks, stagedMoment (n := n) p depth q trace staged b) := by
+    apply ProbComp.expectReal_congr_on_support
+    intro staged hstaged
+    rw [ProbComp.expectReal_map]
+    simp only [result, traceMoment_advance]
+    unfold second finishByBlock
+    rw [ProbComp.expectReal_pi_prod_on]
+    refine Finset.prod_congr rfl fun b _ => ?_
+    exact expectReal_finishBlock_transfer hs hp hd q b (ProbComp.support_eval _ ▸ hstaged)
+  rw [hc]
+  unfold first stageByBlock stagedMoment
+  rw [ProbComp.expectReal_pi_prod_on]
+  exact Finset.prod_congr rfl fun b _ => expectReal_stageBlock_transfer hs hd q b
+
+open scoped BigOperators in
+private theorem expectReal_momentTrace_succ {x : Instance} {params : SamplerParameters}
+    {n depth p : ℕ} (hp : 0 < p) (hd : depth < n) (q : Fin x.states)
+    (blocks : Finset (Fin params.batches)) :
+    (momentTrace x params p (depth + 1)).expectReal (fun trace =>
+        ∏ b ∈ blocks, traceMoment (n := n) p (depth + 1) q trace b) =
+      (momentTrace x params p depth).expectReal (fun trace =>
+        ∏ b ∈ blocks, traceMoment (n := n) p depth q trace b) := by
+  simp only [momentTrace, bind_pure_comp, ProbComp.expectReal_bind, ProbComp.expectReal_map]
+  exact ProbComp.expectReal_congr_on_support fun trace hs =>
+    expectReal_layer_product (ProbComp.support_eval _ ▸ hs) hp hd q blocks
+
+private theorem stageByBlock_valid {x : Instance} {params : SamplerParameters}
+    {start : ObservedSamples x} {depth : ℕ} {banks : LayerBanks x params}
+    (hs : banks ∈ (ProbComp.eval (stageByBlock x params start depth)).support)
+    (hprev : ValidBanks x depth start.core.rows)
+    (b : Fin params.batches) (r : Fin params.batchSize) (q : Fin x.states) :
+    ∀ sample ∈ banks b r q, sample.word.length = depth + 1 ∧ x.reachable sample.word q = true := by
+  intro sample hsample
+  let i := blockIndex params (b, r)
+  have h := proposalsOfBanks_support hs q
+  have hm : sample ∈ (proposalsOfBanks params start depth banks q).staged[i.val]?.getD [] := by
+    rwa [proposalsOfBanks_get start depth banks b r q]
+  obtain ⟨prior, hentry⟩ := proposeState_mem_candidate params _ depth q (fun _ => true) h i.val hm
+  obtain ⟨j, parent, hparent, letter, hchoice, he⟩ :=
+    (mem_candidates q start.core.rows i.val).mp hentry
+  have he' : sample = (parent.extend letter).sample := congrArg Prod.fst he
+  subst sample
+  change (parent.word ++ [letter]).length = depth + 1 ∧
+    x.reachable (parent.word ++ [letter]) q = true
+  simp [(hprev j i.val parent hparent).1, Instance.reachable_append, hchoice]
+
+private theorem siteAlong_terminal {x : Instance} {n : ℕ} (q : Fin x.states) (w : Fin n → Bool) :
+    siteAlong q n w = terminalSite q w := by
+  simp only [siteAlong, Nat.sub_self, PrefixSite.ancestor, Option.getD_some]
+
+private theorem siteAlong_root {x : Instance} {n : ℕ} {q : Fin x.states} {w : Fin n → Bool}
+    (hw : w ∈ x.wordsAt n q) : siteAlong q 0 w = ⟨[], x.start⟩ := by
+  have h := PrefixSite.ancestor_root (site := terminalSite q w) (terminalSite_reachable hw)
+  simp only [terminalSite, List.length_ofFn] at h
+  simp only [siteAlong, terminalSite, Nat.sub_zero, h, Option.getD_some]
+
+open scoped BigOperators in
+private theorem sum_atoms_eq_bankLength {x : Instance} {n : ℕ} (q : Fin x.states)
+    (bank : List (PrefixSample x)) (huniq : (bank.map PrefixSample.word).Nodup)
+    (hmem : ∀ s ∈ bank, s.word.length = n ∧ x.reachable s.word q = true) (rate : Rate) :
+    (∑ w ∈ x.wordsAt n q, atom rate.value (decide (List.ofFn w ∈ bank.map PrefixSample.word))) =
+      (bank.length : ℝ) / (rate.value : ℝ) := by
+  let supported := (x.wordsAt n q).filter fun w => List.ofFn w ∈ bank.map PrefixSample.word
+  have hc : supported.card = bank.length := by
+    rw [← List.length_map (f := PrefixSample.word), ← List.toFinset_card_of_nodup huniq]
+    apply Finset.card_bij (fun w _ => List.ofFn w)
+    · intro w hw
+      exact List.mem_toFinset.mpr (Finset.mem_filter.mp hw).2
+    · intro u _ v _ h
+      exact List.ofFn_injective h
+    · intro w hw
+      obtain ⟨sample, hs, rfl⟩ := List.mem_map.mp (List.mem_toFinset.mp hw)
+      obtain ⟨hlen, hr⟩ := hmem sample hs
+      let f : Fin n → Bool := sample.word.get ∘ Fin.cast hlen.symm
+      have hf : List.ofFn f = sample.word := by
+        change List.ofFn (fun j => sample.word.get (Fin.cast hlen.symm j)) = _
+        rw [← List.ofFn_congr hlen, List.ofFn_get]
+      refine ⟨f, Finset.mem_filter.mpr ⟨?_, ?_⟩, hf⟩
+      · simp only [Instance.wordsAt, Finset.mem_filter, Finset.mem_univ, true_and, hf, hr]
+      · rw [hf]
+        exact List.mem_map_of_mem hs
+  calc
+    _ = ∑ _ ∈ supported, ((rate.value : ℝ)⁻¹) := by
+      unfold supported
+      rw [Finset.sum_filter]
+      refine Finset.sum_congr rfl fun w _ => ?_
+      by_cases hw : List.ofFn w ∈ bank.map PrefixSample.word <;> simp [atom, hw]
+    _ = _ := by rw [Finset.sum_const, nsmul_eq_mul, hc, div_eq_mul_inv]
+
+open scoped BigOperators in
+private theorem blockTotal_sum (params : SamplerParameters) (size : ℕ → ℕ)
+    (b : Fin params.batches) :
+    blockTotal params size b.val =
+      ∑ r : Fin params.batchSize, size (blockIndex params (b, r)).val := by
+  let f (z : ℕ) := size (b.val * params.batchSize + z)
+  have hh (xs : List ℕ) (acc : ℕ) :
+      xs.foldl (fun acc r => acc + f r) acc = acc + (xs.map f).sum := by
+    induction xs generalizing acc with
+    | nil => simp
+    | cons hd tl ih => simp only [List.foldl_cons, List.map_cons, List.sum_cons, ih, Nat.add_assoc]
+  simp only [blockTotal, show (fun acc r => acc + size (b.val * params.batchSize + r)) =
+      (fun acc r => acc + f r) from rfl, hh, Nat.zero_add, blockIndex_val]
+  rw [← List.sum_ofFn]
+  congr 1
+  apply List.ext_getElem
+  · simp
+  · intro j hj hj'
+    simp [f]
+
+private theorem pairScale_mul_floor {p count : ℕ} (hp : 0 < p) (hc : 0 < count) :
+    (count : ℝ) / ((p : ℝ) / (p + 1)) * ((floorRate p count hp hc).value : ℝ) = 1 := by
+  simp only [floorRate, Rate.value, Rat.cast_div, Rat.cast_natCast, Nat.cast_mul, Nat.cast_add,
+    Nat.cast_one]
+  have hp' : (0 : ℝ) < p := by exact_mod_cast hp
+  have hc' : (0 : ℝ) < count := by exact_mod_cast hc
+  field_simp
+  push_cast
+  ring
+
+private theorem floorRate_count_congr {p a b : ℕ} (h : a = b) (hp : 0 < p)
+    (ha : 0 < a) (hb : 0 < b) : (floorRate p a hp ha).value = (floorRate p b hp hb).value := by
+  subst b
+  rfl
+
+private theorem pairFactor_staged_ge_one {x : Instance} {params : SamplerParameters}
+    {depth p : ℕ} {trace : MomentTrace x}
+    (hs : trace ∈ (ProbComp.eval (momentTrace x params p depth)).support) (hp : 0 < p)
+    (q : Fin x.states) {w v : Fin (depth + 1) → Bool}
+    (hw : w ∈ x.wordsAt (depth + 1) q) (hv : v ∈ x.wordsAt (depth + 1) q) :
+    1 ≤ pairFactor p q (depth + 1) (layerPrior x trace.current depth)
+      (trace.earlier.push (rowRate trace.current.core.rows)) w v := by
+  let common := sharedSite q w v
+  let count := (x.wordsAt common.word.length common.state).card
+  have hc : 0 < count := sharedSite_count_pos hw hv
+  have hp' : (0 : ℝ) < p := by exact_mod_cast hp
+  have hn : 0 ≤ pairScale p q w v := by unfold pairScale; positivity
+  have he : pairScale p q w v * ((floorRate p count hp hc).value : ℝ) = 1 :=
+    pairScale_mul_floor hp hc
+  rw [← he]
+  unfold pairFactor
+  apply mul_le_mul_of_nonneg_left _ hn
+  apply Rat.cast_le.mpr
+  have hcur := momentTrace_current_support hs
+  have hbound := (sharedSite_at_depth hw hv).1
+  change common.word.length ≤ depth + 1 at hbound
+  by_cases hh : depth + 1 ≤ common.word.length
+  · have hlen : common.word.length = depth + 1 := by omega
+    have hsite : siteAlong q (depth + 1) w = common := by
+      exact (congrArg (fun d => siteAlong (n := depth + 1) q d w) hlen).symm.trans
+        (sharedSite_at_depth hw hv).2
+    have hq : common.state = q := by
+      rw [← hsite, siteAlong_terminal]
+      rfl
+    change depth + 1 ≤ (sharedSite q w v).word.length at hh
+    simp only [ite_eq_left hh, hsite, hq]
+    have hcnt : count = (x.wordsAt (depth + 1) q).card := by
+      dsimp only [count]
+      rw [hlen, hq]
+    have hfloor := predecessorRate_ge_floor x depth p q (rowRate trace.current.core.rows)
+      hp (hcnt ▸ hc) (fun j hj => trace_floor x params p depth hp hcur j hj)
+    rw [floorRate_count_congr hcnt hp hc (hcnt ▸ hc)]
+    exact hfloor
+  · change _ ≤ (if depth + 1 ≤ common.word.length then _
+      else ((trace.earlier.push (rowRate trace.current.core.rows))[common.word.length]?.getD _)
+        common.state).value
+    rw [ite_eq_right hh, Array.getElem?_push, momentTrace_earlier_size hs]
+    by_cases hj : common.word.length = depth
+    · rw [ite_eq_left hj, Option.getD_some]
+      have hcnt : count = (x.wordsAt depth common.state).card := by
+        dsimp only [count]
+        rw [hj]
+      rw [floorRate_count_congr hcnt hp hc (hcnt ▸ hc)]
+      exact trace_floor x params p depth hp hcur common.state (hcnt ▸ hc)
+    · rw [ite_eq_right hj]
+      exact momentTrace_earlier_floor hs hp common.word.length (by omega) common.state hc
+
+
+private noncomputable def deviationScale (params : SamplerParameters) (p count : ℕ) : ℝ :=
+  (params.batchSize : ℝ) * count / (2 * ((p : ℝ) + 1))
+
+open scoped BigOperators in
+private theorem blockDeviation_eq_atoms {x : Instance} {params : SamplerParameters}
+    {start : ObservedSamples x} {depth : ℕ} {banks : LayerBanks x params}
+    (hs : banks ∈ (ProbComp.eval (stageByBlock x params start depth)).support)
+    (hprev : ValidBanks x depth start.core.rows) (huniq : DistinctBanks x start.core.rows)
+    (q : Fin x.states) (b : Fin params.batches) (p : ℕ)
+    (hbeta : 0 < params.batchSize) (hc : 0 < (x.wordsAt (depth + 1) q).card) :
+    let language := x.wordsAt (depth + 1) q
+    let a (r : Fin params.batchSize) (w : Fin (depth + 1) → Bool) :=
+      bankAtom (layerPrior x start depth) (banks b) r (terminalSite q w)
+    blockDeviation params p language.card b (proposalsOfBanks params start depth banks q) =
+      (∑ r : Fin params.batchSize, centeredReplica language a r) /
+        deviationScale params p language.card := by
+  dsimp only
+  let language := x.wordsAt (depth + 1) q
+  let rho := layerPrior x start depth q
+  let a (r : Fin params.batchSize) (w : Fin (depth + 1) → Bool) :=
+    bankAtom (layerPrior x start depth) (banks b) r (terminalSite q w)
+  have hsum (r : Fin params.batchSize) :
+      centeredReplica language a r = (banks b r q).length / (rho.value : ℝ) - language.card := by
+    unfold centeredReplica
+    rw [Finset.sum_sub_distrib]
+    simp only [Finset.sum_const, nsmul_eq_mul, mul_one]
+    rw [show (∑ w ∈ language, a r w) = _ from sum_atoms_eq_bankLength q (banks b r q)
+      (stageByBlock_distinct hs huniq b r q) (stageByBlock_valid hs hprev b r q) rho]
+  change ((blockTotal params (fun r =>
+      ((proposalsOfBanks params start depth banks q).staged[r]?.getD []).length) b.val : ℝ) /
+      ((params.batchSize : ℝ) * (rho.value : ℝ)) - language.card) /
+      ((language.card : ℝ) / (2 * ((p : ℝ) + 1))) =
+        (∑ r : Fin params.batchSize, centeredReplica language a r) /
+          deviationScale params p language.card
+  rw [blockTotal_sum]
+  simp only [proposalsOfBanks_get, Nat.cast_sum, hsum, Finset.sum_sub_distrib, Finset.sum_const,
+    Finset.card_univ, Fintype.card_fin, nsmul_eq_mul, ← Finset.sum_div]
+  unfold deviationScale
+  have hb : (0 : ℝ) < params.batchSize := by exact_mod_cast hbeta
+  have hn : (0 : ℝ) < language.card := by exact_mod_cast hc
+  have hr : (0 : ℝ) < rho.value := by exact_mod_cast rho.value_pos
+  field_simp
+
+open scoped BigOperators in
+private theorem sq_blockDeviation_le_stagedMoment {x : Instance} {params : SamplerParameters}
+    {depth p : ℕ} {trace : MomentTrace x}
+    (hs : trace ∈ (ProbComp.eval (momentTrace x params p depth)).support) (hp : 0 < p)
+    {banks : LayerBanks x params}
+    (hb : banks ∈ (ProbComp.eval (stageByBlock x params trace.current depth)).support)
+    (q : Fin x.states) (b : Fin params.batches) (hbeta : 0 < params.batchSize)
+    (hc : 0 < (x.wordsAt (depth + 1) q).card) :
+    blockDeviation params p (x.wordsAt (depth + 1) q).card b
+      (proposalsOfBanks params trace.current depth banks q) ^ 2 ≤
+        stagedMoment (n := depth + 1) p depth q trace banks b /
+          deviationScale params p (x.wordsAt (depth + 1) q).card ^ 2 := by
+  have hcur := momentTrace_current_support hs
+  have hvalid := observePrefix_samples x params p depth true hcur
+  rw [blockDeviation_eq_atoms hb hvalid (observedPrefix_distinct x params p depth true hcur)
+    q b p hbeta hc, div_pow]
+  apply div_le_div_of_nonneg_right _ (sq_nonneg _)
+  unfold stagedMoment bankBlockMoment
+  simp only [siteAlong_terminal]
+  apply sq_centeredReplicas_le_correctedBlock
+  · intro r _ w _
+    unfold bankAtom atom
+    split
+    · exact inv_nonneg.mpr (by exact_mod_cast (layerPrior x trace.current depth
+        (terminalSite q w).state).value_pos.le)
+    · exact le_rfl
+  · intro w hw v hv
+    exact pairFactor_staged_ge_one hs hp q hw hv
+
+
+open scoped BigOperators in
+private theorem expectReal_momentTrace_root (x : Instance) (params : SamplerParameters) (p n : ℕ)
+    (hp : 0 < p) (q : Fin x.states) (b : Fin params.batches) :
+    let root : MomentTrace x := ⟨⟨initialSamples x (params.batchSize * params.batches), false⟩, #[]⟩
+    traceMoment (n := n) p 0 q root b ≤
+      (params.batchSize : ℝ) * (n + 1) * ((x.wordsAt n q).card : ℝ) ^ 2 / ((p : ℝ) / (p + 1)) := by
+  dsimp only
+  let rows := (initialSamples x (params.batchSize * params.batches)).rows
+  let bank (r : Fin params.batchSize) (j : Fin x.states) :=
+    rowBank rows (blockIndex params (b, r)).val j
+  have hstart : (List.finRange x.states).toArray[x.start.val]? = some x.start := by
+    have hh : x.start.val < (List.finRange x.states).toArray.size := by simp
+    rw [Array.getElem?_eq_getElem hh]
+    simp
+  have hatom (r : Fin params.batchSize) (w : Fin n → Bool) (hw : w ∈ x.wordsAt n q) :
+      bankAtom (rowRate rows) bank r (siteAlong q 0 w) = 1 := by
+    rw [siteAlong_root hw]
+    simp [bankAtom, rowRate, bank, rowBank, rows, initialSamples,
+      PrefixSample.initial, atom, Rate.one, Rate.value]
+  let scale := (p : ℝ) / (p + 1)
+  let coefficient (u v : Fin n → Bool) : ℝ :=
+    (((((terminalSite q u).lastShared (terminalSite q v)).map (fun site =>
+      (x.wordsAt site.word.length site.state).card)).getD 0 : ℕ) : ℝ) / scale
+  have hfactor (w v : Fin n → Bool) (hw : w ∈ x.wordsAt n q) (hv : v ∈ x.wordsAt n q) :
+      pairFactor p q 0 (rowRate rows) #[] w v = coefficient w v := by
+    have hrate : rowRate rows x.start = Rate.one := by
+      simp only [rowRate, rows, initialSamples, Array.getElem?_map, hstart, Option.map_some,
+        Option.getD_some]
+    simp only [pairFactor, Nat.zero_le, ite_true, siteAlong_root hw, hrate]
+    have hone : Rate.one.value = 1 := by norm_num [Rate.one, Rate.value]
+    rw [hone, Rat.cast_one, mul_one]
+    unfold coefficient
+    rw [lastShared_eq_sharedSite hw hv]
+    rfl
+  have hshape : correctedBlock (Finset.univ : Finset (Fin params.batchSize)) (x.wordsAt n q)
+      (fun r w => bankAtom (rowRate rows) bank r (siteAlong q 0 w))
+      (pairFactor p q 0 (rowRate rows) #[]) =
+      correctedBlock (Finset.univ : Finset (Fin params.batchSize)) (x.wordsAt n q)
+        (fun _ _ => 1) coefficient := by
+    simp only [correctedBlock_eq_sum_pairs]
+    refine Finset.sum_congr rfl fun r _ => Finset.sum_congr rfl fun s _ =>
+      Finset.sum_congr rfl fun w hw => Finset.sum_congr rfl fun v hv => ?_
+    rw [hatom r w hw, hatom s v hv, hfactor w v hw hv]
+  change correctedBlock (Finset.univ : Finset (Fin params.batchSize)) (x.wordsAt n q)
+    (fun r w => bankAtom (rowRate rows) bank r (siteAlong q 0 w))
+    (pairFactor p q 0 (rowRate rows) #[]) ≤ _
+  rw [hshape]
+  have hp' : (0 : ℝ) < p := by exact_mod_cast hp
+  have hscale : 0 < scale := by dsimp [scale]; positivity
+  have hh := correctedBlock_at_nfa_root_le
+    (Finset.univ : Finset (Fin params.batchSize)) x n q hscale
+  dsimp only at hh
+  simpa only [Finset.card_univ, Fintype.card_fin, coefficient, terminalSite, scale] using hh
+
+open scoped BigOperators in
+private theorem expectReal_momentTrace_to_root (x : Instance) (params : SamplerParameters)
+    {p n : ℕ} (hp : 0 < p) (q : Fin x.states) (blocks : Finset (Fin params.batches)) (depth : ℕ)
+    (hd : depth ≤ n) :
+    (momentTrace x params p depth).expectReal
+      (fun trace => ∏ b ∈ blocks, traceMoment (n := n) p depth q trace b) =
+      ∏ b ∈ blocks, traceMoment (n := n) p 0 q
+        ⟨⟨initialSamples x (params.batchSize * params.batches), false⟩, #[]⟩ b := by
+  induction depth with
+  | zero => simp only [momentTrace, ProbComp.expectReal_pure]
+  | succ depth ih =>
+    rw [expectReal_momentTrace_succ hp (by omega : depth < n) q blocks, ih (by omega)]
+
+
+open scoped BigOperators in
+private theorem traceMoment_root_nonneg (x : Instance) (params : SamplerParameters) (p n : ℕ)
+    (hp : 0 < p) (q : Fin x.states) (b : Fin params.batches) :
+    0 ≤ traceMoment (n := n) p 0 q
+      ⟨⟨initialSamples x (params.batchSize * params.batches), false⟩, #[]⟩ b := by
+  let rows := (initialSamples x (params.batchSize * params.batches)).rows
+  have hh : rowRate rows x.start = Rate.one := by
+    have hg : (List.finRange x.states).toArray[x.start.val]? = some x.start := by simp
+    simp only [rowRate, rows, initialSamples, Array.getElem?_map, hg, Option.map_some,
+      Option.getD_some]
+  unfold traceMoment bankBlockMoment
+  refine (sq_nonneg _).trans (sq_centeredReplicas_le_correctedBlock _ _ _ _ ?_ ?_)
+  · intro r _ w _
+    unfold bankAtom atom
+    split
+    · exact inv_nonneg.mpr (by exact_mod_cast (rowRate rows (siteAlong q 0 w).state).value_pos.le)
+    · exact le_rfl
+  · intro w hw v hv
+    have hp' : (0 : ℝ) < p := by exact_mod_cast hp
+    have hden : 0 < (p : ℝ) / (p + 1) := by positivity
+    have hden_le : (p : ℝ) / (p + 1) ≤ 1 :=
+      (div_le_one (by positivity)).mpr (by linarith)
+    have hc : (1 : ℝ) ≤
+        (x.wordsAt (sharedSite q w v).word.length (sharedSite q w v).state).card := by
+      exact_mod_cast sharedSite_count_pos hw hv
+    change 1 ≤ pairFactor p q 0 (rowRate rows) #[] w v
+    simp only [pairFactor, Nat.zero_le, ite_true, siteAlong_root hw, hh]
+    have hone : Rate.one.value = 1 := by norm_num [Rate.one, Rate.value]
+    rw [hone, Rat.cast_one, mul_one]
+    exact (le_div_iff₀ hden).mpr (by simpa only [one_mul] using hden_le.trans hc)
+
+private theorem traceMoment_root_scaled_le (x : Instance) (p n : ℕ) (hp : 0 < p)
+    (hn : n ≤ x.length) (q : Fin x.states) (hc : 0 < (x.wordsAt n q).card)
+    (b : Fin (cubicParameters x p).batches) :
+    let params := cubicParameters x p
+    traceMoment (n := n) p 0 q
+      ⟨⟨initialSamples x (params.batchSize * params.batches), false⟩, #[]⟩ b /
+        deviationScale params p (x.wordsAt n q).card ^ 2 ≤ 1 / 16 := by
+  dsimp only
+  let params := cubicParameters x p
+  let count := (x.wordsAt n q).card
+  let beta := params.batchSize
+  have hbeta : 0 < beta := by dsimp [beta, params, cubicParameters]; positivity
+  have betaPos : (0 : ℝ) < beta := by exact_mod_cast hbeta
+  have countPos : (0 : ℝ) < count := by exact_mod_cast hc
+  have pPos : (0 : ℝ) < p := by exact_mod_cast hp
+  set sigma : ℝ := 1 / ((p : ℝ) + 1) with hsigma
+  have hs : (p : ℝ) / (p + 1) = 1 - sigma := by rw [hsigma]; field_simp; ring
+  have hspos : 0 < 1 - sigma := by rw [← hs]; positivity
+  have hnum := cubicBlockMomentFactor_le x p hp
+  dsimp only at hnum
+  have hnum' : 4 * ((x.length : ℝ) + 1) / ((1 - sigma) * sigma ^ 2 * beta) ≤ 1 / 16 := by
+    have hr := Rat.cast_le (K := ℝ).mpr hnum
+    simpa only [hsigma, Rat.cast_div, Rat.cast_mul, Rat.cast_sub, Rat.cast_pow, Rat.cast_natCast,
+      Rat.cast_add, Rat.cast_one, Rat.cast_ofNat] using hr
+  have hdiv : ((beta : ℝ) * (n + 1) * (count : ℝ) ^ 2 / ((p : ℝ) / (p + 1))) /
+      deviationScale params p count ^ 2 = 4 * ((n : ℝ) + 1) / ((1 - sigma) * sigma ^ 2 * beta) := by
+    unfold deviationScale
+    rw [hsigma, ← hs]
+    change ((beta : ℝ) * (n + 1) * (count : ℝ) ^ 2 / ((p : ℝ) / (p + 1))) /
+      ((beta : ℝ) * count / (2 * ((p : ℝ) + 1))) ^ 2 = _
+    field_simp
+    ring
+  refine (div_le_div_of_nonneg_right (expectReal_momentTrace_root x params p n hp q b)
+    (sq_nonneg _)).trans ?_
+  change ((beta : ℝ) * (n + 1) * (count : ℝ) ^ 2 / ((p : ℝ) / (p + 1))) /
+    deviationScale params p count ^ 2 ≤ _
+  rw [hdiv]
+  exact (div_le_div_of_nonneg_right (by gcongr) (by positivity)).trans hnum'
+
+
+private def traceAndStage (x : Instance) (params : SamplerParameters) (p depth : ℕ) :
+    ProbComp (MomentTrace x × LayerBanks x params) := do
+  let trace ← momentTrace x params p depth
+  let banks ← stageByBlock x params trace.current depth
+  pure (trace, banks)
+
+private theorem eval_correctedProposal_via_trace (x : Instance) (p depth : ℕ) (q : Fin x.states) :
+    let params := cubicParameters x p
+    (correctedProposal x p depth q).eval =
+      (ProbComp.eval (traceAndStage x params p depth)).map (fun pair =>
+        proposalsOfBanks params pair.1.current depth pair.2 q) := by
+  dsimp only
+  let params := cubicParameters x p
+  unfold correctedProposal correctedTracePrefix
+  rw [ProbComp.eval_bind, ← eval_momentTrace_current, PMF.bind_map]
+  simp only [traceAndStage, bind_pure_comp, ProbComp.eval_bind, ProbComp.eval_map,
+    PMF.map_bind, PMF.map_comp, Function.comp_def]
+  refine congrArg (ProbComp.eval (momentTrace x params p depth)).bind (funext fun trace => ?_)
+  have he := eval_layerProposals x params trace.current depth
+  have hh := congrArg (fun law => PMF.map (fun v => v q) law) he
+  rwa [Probability.PMF.piFin_map_eval, PMF.map_comp] at hh
+
+open scoped BigOperators in
+private theorem expectReal_staged_product (x : Instance) (params : SamplerParameters)
+    {p depth n : ℕ} (hp : 0 < p) (hd : depth < n) (q : Fin x.states)
+    (blocks : Finset (Fin params.batches)) :
+    (traceAndStage x params p depth).expectReal
+      (fun pair => ∏ b ∈ blocks, stagedMoment (n := n) p depth q pair.1 pair.2 b) =
+      ∏ b ∈ blocks, traceMoment (n := n) p 0 q
+        ⟨⟨initialSamples x (params.batchSize * params.batches), false⟩, #[]⟩ b := by
+  simp only [traceAndStage, bind_pure_comp, ProbComp.expectReal_bind, ProbComp.expectReal_map]
+  rw [← expectReal_momentTrace_to_root x params hp q blocks depth hd.le]
+  apply ProbComp.expectReal_congr_on_support
+  intro trace hs
+  unfold stageByBlock stagedMoment
+  rw [ProbComp.expectReal_pi_prod_on]
+  exact Finset.prod_congr rfl fun b _ =>
+    expectReal_stageBlock_transfer (ProbComp.support_eval _ ▸ hs) hd q b
+
+open scoped ENNReal BigOperators in
+-- The mixed moment bound for the actual staged estimates, including shared adaptive rates.
+private theorem correctedProposal_mixedMoment (x : Instance) (p depth : ℕ) (hp : 0 < p)
+    (hd : depth < x.length) (q : Fin x.states) (hc : 0 < (x.wordsAt (depth + 1) q).card)
+    (blocks : Finset (Fin (cubicParameters x p).batches)) :
+    let params := cubicParameters x p
+    let count := (x.wordsAt (depth + 1) q).card
+    let law := (correctedProposal x p depth q).eval
+    (∑' ω, law ω * ∏ b ∈ blocks, ENNReal.ofReal (blockDeviation params p count b ω ^ 2)) ≤
+      (1 / 16 : ℝ≥0∞) ^ blocks.card := by
+  dsimp only
+  let params := cubicParameters x p
+  let count := (x.wordsAt (depth + 1) q).card
+  let run := traceAndStage x params p depth
+  let dev (b : Fin params.batches) (ω : StateProposal x) :=
+    blockDeviation params p count b ω ^ 2
+  let score (pair : MomentTrace x × LayerBanks x params) :=
+    ∏ b ∈ blocks, dev b (proposalsOfBanks params pair.1.current depth pair.2 q)
+  let d := deviationScale params p count ^ 2
+  have hb : 0 < params.batchSize := by dsimp [params, cubicParameters]; positivity
+  have hnonneg (ω : StateProposal x) (b : Fin params.batches) : 0 ≤ dev b ω := sq_nonneg _
+  have hnotation : (∑' ω, (correctedProposal x p depth q).eval ω *
+      ∏ b ∈ blocks, ENNReal.ofReal (dev b ω)) =
+      ENNReal.ofReal (run.expectReal score) := by
+    have he (ω : StateProposal x) :
+        (∏ b ∈ blocks, ENNReal.ofReal (dev b ω)) =
+          ENNReal.ofReal (∏ b ∈ blocks, dev b ω) :=
+      (ENNReal.ofReal_prod_of_nonneg fun b _ => hnonneg ω b).symm
+    simp only [he]
+    change (correctedProposal x p depth q).expect
+      (fun ω => ENNReal.ofReal (∏ b ∈ blocks, dev b ω)) = _
+    rw [← ProbComp.ofReal_expectReal _ _ (fun ω _ =>
+      Finset.prod_nonneg (fun b _ => hnonneg ω b))]
+    congr 1
+    have he := eval_correctedProposal_via_trace x p depth q
+    dsimp only at he
+    rw [ProbComp.expectReal_eval_congr (he.trans (ProbComp.eval_map _ _).symm),
+      ProbComp.expectReal_map]
+  have hineq : run.expectReal score ≤
+      run.expectReal (fun pair =>
+        d⁻¹ ^ blocks.card *
+          ∏ b ∈ blocks, stagedMoment (n := depth + 1) p depth q pair.1 pair.2 b) := by
+    apply ProbComp.expectReal_mono_on_support
+    intro pair hpair
+    have hsplit : pair ∈ (ProbComp.eval run).support := ProbComp.support_eval _ ▸ hpair
+    simp only [run, traceAndStage, bind_pure_comp, ProbComp.eval_bind, ProbComp.eval_map,
+      PMF.mem_support_bind_iff, PMF.mem_support_map_iff] at hsplit
+    obtain ⟨trace, htrace, banks, hbanks, rfl⟩ := hsplit
+    have hle (b : Fin params.batches) :
+        dev b (proposalsOfBanks params trace.current depth banks q) ≤
+          d⁻¹ * stagedMoment (n := depth + 1) p depth q trace banks b := by
+      simpa only [div_eq_mul_inv, mul_comm] using
+        sq_blockDeviation_le_stagedMoment htrace hp hbanks q b hb hc
+    change score (trace, banks) ≤ _
+    rw [← Finset.prod_const, ← Finset.prod_mul_distrib]
+    exact Finset.prod_le_prod₀ (fun b _ => hnonneg _ b) (fun b _ => hle b)
+  rw [ProbComp.expectReal_mul_left,
+    expectReal_staged_product x params hp (Nat.lt_succ_self depth) q blocks] at hineq
+  have hx : run.expectReal score ≤ (1 / 16 : ℝ) ^ blocks.card := by
+    apply hineq.trans
+    rw [← Finset.prod_const, ← Finset.prod_mul_distrib, ← Finset.prod_const]
+    refine Finset.prod_le_prod₀ (fun b _ => ?_) (fun b _ => ?_)
+    · exact mul_nonneg (inv_nonneg.mpr (sq_nonneg _))
+        (traceMoment_root_nonneg x params p (depth + 1) hp q b)
+    · simpa only [div_eq_mul_inv, mul_comm] using
+        traceMoment_root_scaled_le x p (depth + 1) hp hd q hc b
+  rw [hnotation]
+  exact (ENNReal.ofReal_le_ofReal hx).trans_eq (by simp [ENNReal.inv_pow])
+
+open scoped ENNReal in
+/-- The capped binary #NFA sampler returns a multiplicative approximation with error at most
+the inverse accuracy parameter and failure probability at most two to the negative confidence
+parameter. This proves the output-law guarantee for the sampler of revised Meel and de Colnet
+(via the two-phase analysis in §§5.2–5.5). The word length is positive, as in the main case of
+the paper, and the empty language has the exact output zero. -/
+theorem estimateCapped_error_le (x : Instance) (p t : ℕ) (hn : 0 < x.length) (hp : 0 < p) :
+    (ProbComp.eval (estimateCapped x p t)).toOuterMeasure
+      (Set.Icc ((1 - 1 / (p : ℚ)) * acceptedWordCount x)
+        ((1 + 1 / (p : ℚ)) * acceptedWordCount x))ᶜ ≤ (1 / 2 : ℝ≥0∞) ^ t := by
+  apply estimateCapped_error_le_of_mixedMoment x p t hn hp
+  dsimp only
+  intro depth hd q hc blocks hsize
+  simpa only [hsize] using correctedProposal_mixedMoment x p depth hp hd q hc blocks
 
 end Cslib.Complexity.SharpNFA
