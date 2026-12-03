@@ -18,6 +18,7 @@ import CslibFrontier.Computability.Complexity.Problems.SharpNFA.WitnessScan
 import CslibFrontier.Computability.WordRAM.Admission
 import CslibFrontier.Computability.WordRAM.CountingLoop
 import CslibFrontier.Computability.WordRAM.SymbolicExec.Call
+import CslibFrontier.Foundations.Control.Monad.MapM
 import CslibFrontier.Foundations.Data.List.RowMajor
 import CslibFrontier.Foundations.Data.Nat.Clog
 import Mathlib.Data.List.GetD
@@ -319,10 +320,15 @@ private def finishDestination : Code .standard 84 := ram[
   replica ← zero;
   while replica < replicas do [ ⟪finishReplicaPass⟫ ] ]
 
+private def stageAndFinish : Code .standard 84 :=
+  .seq stageDestination (.seq updateDestinationRate finishDestination)
+
+private def sampleOneDestination : Code .standard 84 := .seq computePrior stageAndFinish
+
 private def sampleDestinations : Code .standard 84 := ram[
   dest ← zero; newCount ← zero;
   while dest < m do [
-    ⟪computePrior⟫; ⟪stageDestination⟫; ⟪updateDestinationRate⟫; ⟪finishDestination⟫;
+    ⟪sampleOneDestination⟫;
     if total < cap then [ dest ← dest + one ] else [ dest ← m ] ] ]
 
 private def swapBanks : Code .standard 84 := ram[
@@ -3502,7 +3508,8 @@ private structure FinishPrefix {w : ℕ} (s y : Data 84)
     y.mem (table + (i + i)) + y.mem (table + (i + i) + 1) ≤ y.regs newCount
   bounded : y.Bounded w
 
-private theorem finishDestination_law (s : Data 84) (w copies refEnd scratch : ℕ)
+private theorem finishDestination_law (s : Data 84) (w copies refEnd scratch states : ℕ)
+    (hm : s.regs m = states)
     (prior next : Rate) (refs : ℕ → List ℕ)
     (hcopies : s.regs replicas = copies)
     (hzero : s.regs zero = 0) (hone : s.regs one = 1)
@@ -3528,10 +3535,11 @@ private theorem finishDestination_law (s : Data 84) (w copies refEnd scratch : �
     let scan := replicaLengthSum (fun r => (refs r).length) 0 copies
     let table := s.regs newMeta + 2 * (s.regs dest * copies)
     ExecRandLaw w finishDestination s (fun y => FinishPrefix (w := w) s y table scan scratch copies)
-      ((12 * s.regs m + 29) * scan + 33 * copies + 3) scan
-      (finishedPrefix (s.regs m) (s.regs newCache) table copies)
+      ((12 * states + 29) * scan + 33 * copies + 3) scan
+      (finishedPrefix (states) (s.regs newCache) table copies)
       ((List.range copies).mapM fun r => (thinDistribution next prior (refs r) []).map fun kept =>
-        kept.map fun ref => readCacheRow (s.regs m) (s.regs witnesses) ref s) := by
+        kept.map fun ref => readCacheRow (states) (s.regs witnesses) ref s) := by
+  subst states
   let base := s.regs finishSamples
   let states := s.regs m
   let witness := s.regs witnesses
@@ -4781,5 +4789,1469 @@ private theorem upperCount_le (xs : List ℕ) (bound : ℕ) (h : ∀ a ∈ xs, a
   | none => exact Nat.zero_le _
   | some a =>
     exact h a ((List.mergeSort_perm _ _).mem_iff.mp (List.mem_of_getElem? he))
+
+private theorem eval_mapM_eq {α β : Type} (xs : List α) (f : α → ProbComp β) :
+    ProbComp.eval (xs.mapM f) = xs.mapM (ProbComp.eval ∘ f) := by
+  induction xs with
+  | nil => rfl
+  | cons a xs ih =>
+    simp only [List.mapM_cons, ProbComp.eval_bind, ProbComp.eval_pure, ih, Function.comp_apply]
+    rfl
+
+private def stageReferences (prior : Rate) (copies : ℕ) (entries : ℕ → List (ℕ × ℚ)) :
+    ProbComp (List (List ℕ)) :=
+  (List.range copies).mapM (normalize prior.value ∘ entries)
+
+private def finishReferences (prior next : Rate) (staged : List (List ℕ)) :
+    ProbComp (List (List ℕ)) :=
+  staged.mapM fun refs => normalize next.value (refs.map fun i => (i, prior.value))
+
+private def stagedRate (params : SamplerParameters) (prior : Rate) (hbatch : 0 < params.batchSize)
+    {α : Type} (staged : List (List α)) : Rate :=
+  prior.update params.batchSize
+    (upperCount (replicaBatchTotals params fun r => (staged[r]?.getD []).length)) hbatch
+
+private theorem stagedRate_map {α β : Type} (params : SamplerParameters) (prior : Rate)
+    (hbatch : 0 < params.batchSize) (staged : List (List α)) (f : α → β) :
+    stagedRate params prior hbatch (staged.map (List.map f)) = stagedRate params prior hbatch
+      staged := by
+  have he (r : ℕ) : ((staged.map (List.map f))[r]?.getD []).length =
+      (staged[r]?.getD []).length := by
+    simp only [List.getElem?_map]
+    cases staged[r]? <;> simp
+  simp only [stagedRate, he]
+
+private def referenceState (x : Instance) (params : SamplerParameters) (s : Data 84)
+    (target : Fin x.states) (prior : Rate) (hbatch : 0 < params.batchSize) :
+    ProbComp (StateSamples (Vector Bool x.states)) := do
+  let copies := params.batchSize * params.batches
+  let staged ← stageReferences prior copies (referenceEntries x target copies s)
+  let next := stagedRate params prior hbatch staged
+  let kept ← finishReferences prior next staged
+  pure ⟨next, (kept.map (List.map (decodeWitness x s))).toArray⟩
+
+private theorem cubic_batch_pos (x : Instance) (p : ℕ) :
+    0 < (cubicParameters x p).batchSize :=
+  Nat.mul_pos (Nat.mul_pos (by decide) (Nat.succ_pos _)) (Nat.pow_pos (Nat.succ_pos _))
+
+private theorem cubic_batches_pos (x : Instance) (p : ℕ) :
+    0 < (cubicParameters x p).batches := Nat.succ_pos _
+
+private theorem cubic_cap_pos (x : Instance) (p : ℕ) :
+    0 < (cubicParameters x p).sampleCap :=
+  Nat.mul_pos (Nat.mul_pos (Nat.mul_pos (by decide) (cubic_batch_pos x p))
+    (cubic_batches_pos x p)) (by omega)
+
+private structure StateRatePost (s y : Data 84) (next : Rate) (batches : ℕ) : Prop where
+  num_reg : y.regs nextNum = next.num
+  den_reg : y.regs nextDen = next.den
+  num_cell : y.mem (destinationRateAddress s) = next.num
+  den_cell : y.mem (destinationRateAddress s + 1) = next.den
+  frame : ∀ a, a ≠ destinationRateAddress s → a ≠ destinationRateAddress s + 1 →
+    (a < s.regs totals ∨ s.regs totals + 2 * batches ≤ a) → y.mem a = s.mem a
+
+private theorem updateStageNative_spec (x : Instance) (p t w depth : ℕ) (s : Data 84)
+    (target : Fin x.states) (prior : Rate) (size : ℕ → ℕ)
+    (hp : ParametersLoaded x p t s)
+    (hwidth : countNFAWordWidth x p t ≤ w) (hBounded : s.Bounded w)
+    (hg : WorkspaceBounds s x (cubicParameters x p))
+    (hTarget : s.regs dest = target.val) (hDepth : depth < x.length)
+    (hPrior : prior.num ≤ rateMultiplierBound x (cubicParameters x p) ^ depth ∧
+      prior.den ≤ rateMultiplierBound x (cubicParameters x p) ^ depth)
+    (hNum : s.regs priorNum = prior.num) (hDen : s.regs priorDen = prior.den)
+    (hIn : ∀ r < (cubicParameters x p).batchSize * (cubicParameters x p).batches,
+      s.mem (s.regs stageMeta + 2 * r + 1) = size r)
+    (hTotal : replicaLengthSum size 0 ((cubicParameters x p).batchSize *
+        (cubicParameters x p).batches) ≤ 2 * (cubicParameters x p).sampleCap) :
+    let params := cubicParameters x p
+    let next := prior.update params.batchSize (upperCount (replicaBatchTotals params size))
+      (cubic_batch_pos x p)
+    ∃ y, ExecWithin w updateDestinationRate s y (1530 * (params.batchSize * params.batches) *
+      x.states) ∧
+      StateRatePost s y next params.batches ∧
+      next.num ≤ rateMultiplierBound x params ^ (depth + 1) ∧
+      next.den ≤ rateMultiplierBound x params ^ (depth + 1) := by
+  let params := cubicParameters x p
+  let copies := params.batchSize * params.batches
+  let rateFactor := rateMultiplierBound x params
+  let cap := params.sampleCap
+  let bits := Nat.clog 2 (2 * cap + 1)
+  have hc : 0 < cap := cubic_cap_pos x p
+  have hb : 0 < params.batchSize := cubic_batch_pos x p
+  have hg' : 0 < params.batches := cubic_batches_pos x p
+  have hC : Nat.le (2 * cap) rateFactor := by
+    change 2 * cap ≤ rateMultiplierBound x params
+    rw [expandedRateMultiplierBound x params hc]
+    exact ((Nat.le_mul_of_pos_right _ x.start.isLt.pos).trans
+      (Nat.le_mul_of_pos_right _ hb)).trans (Nat.le_succ _)
+  have hB : params.batchSize ≤ rateFactor := by
+    change params.batchSize ≤ rateMultiplierBound x params
+    rw [expandedRateMultiplierBound x params hc]
+    have hpos : 0 < 2 * cap * x.states := Nat.mul_pos (by omega) x.start.isLt.pos
+    exact (Nat.le_mul_of_pos_left _ hpos).trans (Nat.le_succ _)
+  have hPos : 1 ≤ rateFactor := hb.trans_le hB
+  have hsum (i : ℕ) (hi : i < params.batches) (k : ℕ) (hk : k ≤ params.batchSize) :
+      replicaLengthSum size (i * params.batchSize) k ≤ 2 * cap := by
+    have hh := Nat.mul_le_mul_right params.batchSize (Nat.succ_le_of_lt hi)
+    rw [Nat.succ_eq_add_one, Nat.add_mul, one_mul, Nat.mul_comm params.batches] at hh
+    exact (replicaLengthSum_window_le size (show i * params.batchSize + k ≤ copies by
+      change i * params.batchSize + k ≤ params.batchSize * params.batches
+      omega)).trans hTotal
+  let totalsList := replicaBatchTotals params size
+  have hKeys (v : ℕ) (hv : v ∈ totalsList) : v ≤ 2 * cap := by
+    obtain ⟨i, rfl⟩ := List.mem_ofFn.mp hv
+    exact hsum i.val i.isLt params.batchSize le_rfl
+  have hMiddle : upperCount totalsList ≤ 2 * cap := upperCount_le totalsList (2 * cap) hKeys
+  let next := prior.update params.batchSize (upperCount totalsList) hb
+  have hNext : next.num ≤ rateFactor ^ (depth + 1) ∧ next.den ≤ rateFactor ^ (depth + 1) :=
+    Rate.update_components_le prior hb hB (hMiddle.trans hC) hPrior.1 hPrior.2
+  have hPow : rateFactor ^ (depth + 1) ≤ rateFactor ^ x.length :=
+    Nat.pow_le_pow_right hPos (Nat.succ_le_of_lt hDepth)
+  have hSquare : Fits w ((rateFactor ^ x.length) ^ 2) := ratePower_mul_fits x p t w hwidth
+  have hPowerFit : Fits w (rateFactor ^ (depth + 1)) :=
+    hSquare.of_le (hPow.trans (by
+      conv_lhs => rw [← pow_one (rateFactor ^ x.length)]
+      exact Nat.pow_le_pow_right (Nat.pow_pos hPos) (by decide)))
+  have hProdNum : Fits w (prior.num * params.batchSize) := hPowerFit.of_le (by
+    rw [pow_succ]
+    exact Nat.mul_le_mul hPrior.1 hB)
+  have hProdDen : Fits w (prior.den * upperCount totalsList) := hPowerFit.of_le (by
+    rw [pow_succ]
+    exact Nat.mul_le_mul hPrior.2 (hMiddle.trans hC))
+  have hCopy : s.regs stageMeta + 2 * copies + 1 ≤ s.regs falseLive := by
+    have h₀ : s.regs stageMeta + 2 * copies ≤ s.regs totals := hg.stage_meta_before
+    have h₁ : s.regs totals + 2 * params.batches ≤ s.regs falseLive := hg.totals_before
+    omega
+  have hBefore : s.regs witnesses ≤ s.regs falseLive := by
+    have h₀ := hg.witness_before
+    have h₁ := hg.stage_before
+    have h₂ := hg.finish_before
+    omega
+  have hDAddr : destinationRateAddress s + 1 ≤ s.regs falseLive := by
+    have hh := hg.rate_before
+    have ha := le_max_right (s.regs oldRates) (s.regs newRates)
+    simp only [destinationRateAddress, hTarget]
+    have hi := target.isLt
+    omega
+  have hCount : Fits w (2 * cap) := (hBounded.1 finishSamples).of_le (by
+    have h := hg.stage_before
+    change s.regs stageSamples + 2 * cap ≤ s.regs finishSamples at h
+    omega)
+  obtain ⟨out, he, hnum, hden, hnumMem, hdenMem, hframe⟩ := updateDestinationRate_spec s params
+    prior
+    w (s.regs stageMeta) (s.regs totals) bits size hp.beta_eq hp.gamma_eq hb hg'
+    rfl rfl hg.totals_scratch hp.countBits_eq hp.zero_eq hp.one_eq hNum hDen hIn
+    ((hBounded.1 falseLive).of_le hCopy)
+    ((hBounded.1 falseLive).of_le hg.totals_before) hg.stage_meta_before
+    (fun i hi k hk => hCount.of_le (hsum i hi k hk))
+    (fun v hv => (Nat.lt_succ_of_le (hKeys v hv)).trans_le (Nat.le_pow_clog Nat.one_lt_two _))
+    (by simpa only [hp.countBits_eq] using hBounded.1 countBits)
+    (by simpa only [hp.two_eq] using hBounded.1 two)
+    hProdNum hProdDen ((hBounded.1 falseLive).of_le hDAddr)
+  exact ⟨out, he.mono (cubicRateUpdateSteps_le x p), ⟨hnum, hden, hnumMem, hdenMem, hframe⟩, hNext⟩
+private theorem stagedBankAt_holds (table r : ℕ) (s : Data 84) :
+    Block.HoldsList (s.mem (table + (r + r))) (stagedBankAt table r s) s.mem := by
+  intro i
+  change s.mem (s.mem (table + (r + r)) + i.val) = (stagedBankAt table r s)[i.val]
+  simp only [stagedBankAt, List.getElem_ofFn]
+
+private theorem stagedBankAt_length (table r : ℕ) (s : Data 84) :
+    (stagedBankAt table r s).length = s.mem (table + (r + r) + 1) := by
+  simp only [stagedBankAt, List.length_ofFn]
+
+private theorem thinDistribution_empty_eq (next prior : Rate) (refs : List ℕ) :
+    thinDistribution next prior refs [] =
+      ProbComp.eval (normalize next.value (refs.map fun i => (i, prior.value))) := by
+  simp only [thinDistribution, normalize_commonPrior, ProbComp.eval_map, List.nil_append]
+  exact PMF.map_id _
+
+private theorem finishedNative_law (x : Instance) (p t w depth : ℕ) (s : Data 84)
+    (target : Fin x.states) (prior next : Rate)
+    (hp : ParametersLoaded x p t s)
+    (hwidth : countNFAWordWidth x p t ≤ w) (hBounded : s.Bounded w)
+    (hg : WorkspaceBounds s x (cubicParameters x p))
+    (hCopies : s.regs replicas = (cubicParameters x p).batchSize * (cubicParameters x p).batches)
+    (hTarget : s.regs dest = target.val) (hDepth : depth < x.length)
+    (hPrior : prior.num ≤ rateMultiplierBound x (cubicParameters x p) ^ depth ∧
+      prior.den ≤ rateMultiplierBound x (cubicParameters x p) ^ depth)
+    (hNext : next.num ≤ rateMultiplierBound x (cubicParameters x p) ^ (depth + 1) ∧
+      next.den ≤ rateMultiplierBound x (cubicParameters x p) ^ (depth + 1))
+    (hpn : s.regs priorNum = prior.num) (hpd : s.regs priorDen = prior.den)
+    (hnn : s.regs nextNum = next.num) (hnd : s.regs nextDen = next.den)
+    (hMemNum : s.mem (destinationRateAddress s) = next.num)
+    (hMemDen : s.mem (destinationRateAddress s + 1) = next.den)
+    (hOld : s.regs oldCount < (cubicParameters x p).sampleCap)
+    (hNew : s.regs newCount ≤ s.regs total) (hTotal : s.regs total < (cubicParameters x
+      p).sampleCap)
+    (hState : ∀ r < s.regs replicas,
+      s.regs stageSamples ≤ s.mem (stageRecordAddress s r) ∧
+      s.mem (stageRecordAddress s r) + s.mem (stageRecordAddress s r + 1) ≤ s.regs finishSamples)
+    (hRef : ∀ r < s.regs replicas, ∀ ref ∈ stagedBankAt (s.regs stageMeta) r s,
+      ref < 2 * s.regs oldCount)
+    (hScan : replicaLengthSum (fun r => (stagedBankAt (s.regs stageMeta) r s).length) 0
+      (s.regs replicas) ≤ 2 * s.regs oldCount) :
+    let copies := s.regs replicas
+    let scan := 2 * s.regs oldCount
+    let table := s.regs newMeta + 2 * (target.val * copies)
+    ExecRandLaw w finishDestination s (fun y => FinishPrefix (w := w) s y table scan scan copies)
+      ((12 * x.states + 29) * scan + 33 * copies + 3) scan
+      (fun y => readState x.states copies (destinationLayout s) y target.val)
+      (ProbComp.eval ((fun kept : List (List ℕ) =>
+        (⟨next, (kept.map (List.map (decodeWitness x s))).toArray⟩ :
+          StateSamples (Vector Bool x.states))) <$>
+        finishReferences prior next (stagedPrefix (s.regs stageMeta) copies s))) := by
+  let params := cubicParameters x p
+  let copies := s.regs replicas
+  let cap := params.sampleCap
+  change s.regs oldCount < cap at hOld
+  change s.regs total < cap at hTotal
+  let scan := 2 * s.regs oldCount
+  let refs := fun r => stagedBankAt (s.regs stageMeta) r s
+  let width := replicaLengthSum (fun r => (refs r).length) 0 copies
+  let cache := s.regs newCache
+  let table := s.regs newMeta + 2 * (target.val * copies)
+  have hc : 0 < cap := cubic_cap_pos x p
+  have hm := x.start.isLt.pos
+  have hw : width ≤ scan := hScan
+  have hNew' : s.regs newCount + width ≤ 3 * cap := by
+    dsimp only [scan] at hw
+    omega
+  have hTotal' : s.regs total + width ≤ 3 * cap := by
+    dsimp only [scan] at hw
+    omega
+  have hf : Fits w (3 * cap) := (hBounded.1 newMeta).of_le (by
+    have hh := hg.cache_before
+    change max (s.regs oldCache) cache + 3 * cap * x.states ≤
+      min (s.regs oldMeta) (s.regs newMeta) at hh
+    have hmin := min_le_right (s.regs oldMeta) (s.regs newMeta)
+    have hmul := Nat.le_mul_of_pos_right (3 * cap) hm
+    omega)
+  have hBoundMeta : table + 2 * copies ≤ s.regs newRates := by
+    have hh := Nat.mul_le_mul_right copies (Nat.succ_le_of_lt target.isLt)
+    rw [Nat.succ_eq_add_one, Nat.add_mul, one_mul] at hh
+    have h₀ : max (s.regs oldMeta) (s.regs newMeta) + 2 * (x.states * copies) ≤
+        min (s.regs oldRates) (s.regs newRates) := by
+      change max (s.regs oldMeta) (s.regs newMeta) + 2 * (x.states * s.regs replicas) ≤ _
+      rw [hCopies]
+      exact hg.meta_before
+    have h₁ := le_max_right (s.regs oldMeta) (s.regs newMeta)
+    have h₂ := min_le_right (s.regs oldRates) (s.regs newRates)
+    dsimp only [table]
+    omega
+  have hRateBefore : s.regs newRates + 2 * x.states ≤ s.regs witnesses :=
+    (Nat.add_le_add_right (le_max_right _ _) _).trans hg.rate_before
+  have hStageFit : Fits w (s.regs stageMeta + 2 * copies) := (hBounded.1 totals).of_le (by
+    change s.regs stageMeta + 2 * s.regs replicas ≤ _
+    rw [hCopies]
+    exact hg.stage_meta_before)
+  have hRefBound : s.regs witnesses + scan * s.regs m ≤ s.regs stageSamples := by
+    rw [hp.states_eq]
+    exact (Nat.add_le_add_left (Nat.mul_le_mul_right _ (by dsimp only [scan]; omega :
+      scan ≤ 2 * cap)) _).trans hg.witness_before
+  have hScratch : s.regs finishSamples + scan ≤ s.regs stageMeta := by
+    have h := hg.finish_before
+    change s.regs finishSamples + 2 * cap ≤ s.regs stageMeta at h
+    dsimp only [scan]
+    omega
+  have hOut : outputCacheEnd s width ≤ s.regs newMeta := by
+    rw [outputCacheEnd, hp.states_eq]
+    exact (Nat.add_le_add_left (Nat.mul_le_mul_right _ hNew') _).trans
+      ((Nat.add_le_add_right (le_max_right (s.regs oldCache) (s.regs newCache)) _).trans
+        (hg.cache_before.trans (min_le_right ..)))
+  have hWidthEach (r : ℕ) (hr : r < copies) : (refs r).length ≤ scan := by
+    apply le_trans _ hw
+    change (refs r).length ≤ replicaLengthSum (fun i => (refs i).length) 0 copies
+    rw [replicaLengthSum_finset]
+    exact Finset.single_le_sum (f := fun i => (refs i).length) (fun _ _ => Nat.zero_le _)
+      (Finset.mem_range.mpr hr)
+  have hSrc (r : ℕ) (hr : r < copies) :
+      let input := s.mem (stageRecordAddress s r)
+      s.mem (stageRecordAddress s r + 1) = (refs r).length ∧
+        Block.HoldsList input (refs r) s.mem ∧
+        s.regs stageSamples ≤ input ∧ input + (refs r).length ≤ s.regs finishSamples := by
+    have hh := hState r hr
+    refine ⟨(stagedBankAt_length ..).symm, stagedBankAt_holds (s.regs stageMeta) r s, hh.1, ?_⟩
+    simpa only [refs, stagedBankAt_length, stageRecordAddress] using hh.2
+  let f := rateMultiplierBound x params
+  have hpos : 1 ≤ f := by unfold f rateMultiplierBound; omega
+  have hpw := Nat.pow_le_pow_right hpos hDepth.le
+  have hnw := Nat.pow_le_pow_right hpos (Nat.succ_le_of_lt hDepth)
+  have hPower := ratePower_mul_fits x p t w hwidth
+  have hProdNum : Fits w (next.num * prior.den) :=
+    hPower.of_le (by rw [pow_two]; exact Nat.mul_le_mul (hNext.1.trans hnw) (hPrior.2.trans hpw))
+  have hProdDen : Fits w (prior.num * next.den) :=
+    hPower.of_le (by rw [pow_two]; exact Nat.mul_le_mul (hPrior.1.trans hpw) (hNext.2.trans hnw))
+  have hMeta : s.regs newMeta + 2 * (s.regs dest * copies + copies) ≤ s.regs witnesses := by
+    rw [hTarget]
+    have h : s.regs newMeta + 2 * (target.val * copies + copies) = table + 2 * copies := by
+      dsimp only [table]
+      omega
+    rw [h]
+    exact hBoundMeta.trans (by omega)
+  have hl := finishDestination_law s w copies scan scan x.states hp.states_eq prior next refs rfl
+    hp.zero_eq hp.one_eq
+    hpn hpd hnn hnd hSrc hRef hRefBound hWidthEach hStageFit hScratch hProdNum hProdDen
+    hBounded hMeta (hf.of_le hNew') (hf.of_le hTotal') hOut
+  have htable : s.regs newMeta + 2 * (s.regs dest * copies) = table := by rw [hTarget]
+  simp only [htable] at hl
+  let project : List (List (Fin x.states → Bool)) → StateSamples (Vector Bool x.states) :=
+    fun banks => ⟨next, (banks.map (List.map Vector.ofFn)).toArray⟩
+  have hl' := (hl.map project).congr_observation
+    (fun y => readState x.states copies (destinationLayout s) y target.val) (by
+      intro y hy
+      have hRateFits : ∀ a,
+          s.regs newRates ≤ a → a < s.regs newRates + 2 * x.states → y.mem a = s.mem a := by
+        intro a ha hb
+        have hcache : cache + y.regs newCount * s.regs m ≤ s.regs newMeta := by
+          exact (Nat.add_le_add_left (Nat.mul_le_mul_right _ hy.stored_hi) _).trans hOut
+        have htable' : s.regs newMeta ≤ table := Nat.le_add_right ..
+        apply hy.frame a (Or.inr (by omega)) (Or.inl (by
+          have h₀ := hg.witness_before
+          have h₁ := hg.stage_before
+          omega)) (Or.inr (by omega))
+      have haddr : destinationRateAddress s = (destinationLayout s).rates + 2 * target.val := by
+        simp only [destinationRateAddress, hTarget, destinationLayout, two_mul]
+      have hRate : rateRead (destinationLayout s) y target.val = next := by
+        apply rateRead_eq
+        · rw [← haddr, hRateFits]
+          · exact hMemNum
+          all_goals
+            unfold destinationRateAddress
+            rw [hTarget]
+            have := target.isLt
+            omega
+        · rw [← haddr, hRateFits]
+          · exact hMemDen
+          all_goals
+            unfold destinationRateAddress
+            rw [hTarget]
+            have := target.isLt
+            omega
+      simp only [readState, hRate, project, finishedPrefix, List.map_map, Function.comp_def]
+      congr 2
+      apply List.map_congr_left
+      intro r _
+      have haddr' : bankAddress (destinationLayout s) copies target.val r = table + (r + r) := by
+        simp only [bankAddress, destinationLayout, table, two_mul]
+        omega
+      rw [readBank, haddr']
+      rfl)
+  have he : ((List.range copies).mapM (fun r =>
+      (thinDistribution next prior (refs r) []).map
+        (fun kept => kept.map fun ref => readCacheRow x.states (s.regs witnesses) ref s))).map
+      project =
+      ProbComp.eval ((fun kept : List (List ℕ) =>
+        (⟨next, (kept.map (List.map (decodeWitness x s))).toArray⟩ :
+          StateSamples (Vector Bool x.states))) <$>
+        finishReferences prior next (stagedPrefix (s.regs stageMeta) copies s)) := by
+    rw [finishReferences, ProbComp.eval_map, eval_mapM_eq]
+    simp only [stagedPrefix, List.mapM_map, Function.comp_def, thinDistribution_empty_eq]
+    let sample (r : ℕ) :=
+      ProbComp.eval (normalize next.value ((refs r).map fun i => (i, prior.value)))
+    let toRows := List.map (fun ref => readCacheRow x.states (s.regs witnesses) ref s)
+    have hmap := List.map_mapM (m := PMF) sample toRows (List.range copies)
+    change PMF.map project ((List.range copies).mapM (fun r => (sample r).map toRows)) = _
+    rw [← show ((List.range copies).mapM sample).map (List.map toRows) =
+      (List.range copies).mapM (fun r => (sample r).map toRows) from hmap]
+    rw [PMF.map_comp]
+    congr 1
+    funext banks
+    simp only [project, Function.comp_def, List.map_map]
+    congr 2
+    exact List.map_congr_left fun bk _ => by
+      simp only [toRows, List.map_map, Function.comp_def]
+      rfl
+  exact (hl'.congr_law he).mono (fun y hy => ⟨hy.registers, hy.stored_lo,
+    hy.stored_hi.trans (Nat.add_le_add_left hw _), hy.total_eq, hy.count_eq, hy.bits, hy.frame,
+    hy.bank_bounds, hy.bounded⟩) (by gcongr) hw
+
+private theorem stageReferences_usesIDs (prior : Rate) (copies : ℕ) (entries : ℕ → List (ℕ × ℚ))
+    (bound : ℕ) (staged : List (List ℕ))
+    (hEntries : ∀ r < copies, ∀ entry ∈ entries r, entry.1 < bound)
+    (h : staged ∈ (ProbComp.eval (stageReferences prior copies entries)).support) :
+    ∀ bank ∈ staged, ∀ ref ∈ bank, ref < bound := by
+  unfold stageReferences at h
+  have hh := (ProbComp.mem_support_mapM_iff _ _ _).mp h
+  intro bank hbank ref href
+  obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp hbank
+  have hir : i < copies := by
+    have hh := hh.length_eq
+    rw [List.length_range] at hh
+    omega
+  have hh' := hh.get (by simpa only [List.length_range] using hir) hi
+  simp only [List.get_eq_getElem, List.getElem_range, Function.comp_apply] at hh'
+  obtain ⟨entry, hEntry, hRef⟩ := List.mem_map.mp ((normalize_sublist _ _ hh').subset href)
+  exact hRef ▸ hEntries i hir entry hEntry
+
+private theorem finishReferences_usesIDs (prior next : Rate) (staged kept : List (List ℕ))
+    (bound : ℕ) (hStaged : ∀ bank ∈ staged, ∀ ref ∈ bank, ref < bound)
+    (h : kept ∈ (ProbComp.eval (finishReferences prior next staged)).support) :
+    ∀ bank ∈ kept, ∀ ref ∈ bank, ref < bound := by
+  unfold finishReferences at h
+  have hh := (ProbComp.mem_support_mapM_iff _ _ _).mp h
+  intro bank hbank ref href
+  obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp hbank
+  have his : i < staged.length := by have := hh.length_eq; omega
+  have hh' := hh.get his hi
+  simp only [List.get_eq_getElem] at hh'
+  obtain ⟨entry, hEntry, hRef⟩ := List.mem_map.mp ((normalize_sublist _ _ hh').subset href)
+  obtain ⟨a, ha, rfl⟩ := List.mem_map.mp hEntry
+  exact hRef ▸ hStaged staged[i] (List.getElem_mem his) a ha
+
+private theorem stagedBankAt_congr (table r : ℕ) (s y : Data 84)
+    (hPtr : y.mem (table + (r + r)) = s.mem (table + (r + r)))
+    (hLen : y.mem (table + (r + r) + 1) = s.mem (table + (r + r) + 1))
+    (hRows : ∀ i < (stagedBankAt table r s).length,
+      y.mem (s.mem (table + (r + r)) + i) = s.mem (s.mem (table + (r + r)) + i)) :
+    stagedBankAt table r y = stagedBankAt table r s := by
+  apply stagedBankAt_eq hPtr (hLen.trans (stagedBankAt_length ..).symm)
+  intro i
+  exact (hRows i.val i.isLt).trans ((stagedBankAt_holds table r s).get i.val i.isLt)
+
+private theorem decodeWitness_congr (x : Instance) (s y : Data 84) (ref : ℕ)
+    (hBase : y.regs witnesses = s.regs witnesses)
+    (hRows : ∀ j : Fin x.states, y.mem (s.regs witnesses + ref * x.states + j.val) =
+      s.mem (s.regs witnesses + ref * x.states + j.val)) :
+    decodeWitness x y ref = decodeWitness x s ref := by
+  apply congrArg Vector.ofFn
+  funext j
+  simp only [readCacheRow, hBase, hRows j]
+
+private abbrev LayerFixed (i : Fin 84) : Prop :=
+  20 ≤ i.val ∧ (i.val ≤ 50 ∨ i = depth ∨ i = dest ∨ i = liveRow ∨ 78 ≤ i.val)
+
+private abbrev StageFixed (i : Fin 84) : Prop :=
+  LayerFixed i ∨ i = newCount ∨ i = total ∨ i = priorNum ∨ i = priorDen
+
+private theorem stageDestination_fixed :
+    ∀ i : Fin 84, StageFixed i → stageDestination.Preserves i := by
+  intro i hi
+  have hh : 20 ≤ i.val ∧ ∃ q ∈ ([50, 51, 52, 53, 54, 61, 62, 76] : List ℕ),
+      i.val = q ∨ i.val < 50 ∨ 78 ≤ i.val := by
+    rcases hi with h | rfl | rfl | rfl | rfl
+    · obtain ⟨hl, hh⟩ := h
+      rcases hh with hh | rfl | rfl | rfl | hh
+      · exact ⟨hl, 50, by decide, by omega⟩
+      · exact ⟨by decide, 53, by decide, Or.inl rfl⟩
+      · exact ⟨by decide, 54, by decide, Or.inl rfl⟩
+      · exact ⟨by decide, 76, by decide, Or.inl rfl⟩
+      · exact ⟨hl, 50, by decide, Or.inr (Or.inr hh)⟩
+    all_goals
+      first
+      | exact ⟨by decide, 51, by decide, Or.inl rfl⟩
+      | exact ⟨by decide, 52, by decide, Or.inl rfl⟩
+      | exact ⟨by decide, 61, by decide, Or.inl rfl⟩
+      | exact ⟨by decide, 62, by decide, Or.inl rfl⟩
+  have ht : callThinTagged.Preserves i := by
+    unfold callThinTagged
+    apply Code.preserves_rename_of_forall_ne
+    intro j he
+    have hv := congrArg Fin.val he
+    change j.val = i.val at hv
+    have := j.isLt
+    omega
+  simp only [stageDestination, startStageDestination, stageReplicaPass, prepareStageBank,
+    stageBank, stageSource, loadSourceBank, advanceSource, saveStageBank, Code.Preserves, Op.dest,
+    Op.bin, ht, true_and, ne_eq, reduceCtorEq, not_false_eq_true]
+  obtain ⟨hlo, q, hq, hv⟩ := hh
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at hq
+  repeat' apply And.intro
+  all_goals
+    intro he
+    have hn := congrArg Fin.val (Option.some.inj he)
+    norm_num [reg, replica, stageCount, bankStart, source, addr, arg2, arg3, metaAddr, sample,
+      sampleEnd, arg8, arg11, arg0, arg1, arg9, arg10, arg12, arg13, arg14, bankLength] at hn
+    omega
+
+private theorem updateDestinationRate_fixed :
+    ∀ i : Fin 84, StageFixed i ∨ i = stageCount → updateDestinationRate.Preserves i := by
+  decide +kernel
+
+private theorem finishDestination_fixed :
+    ∀ i : Fin 84, LayerFixed i ∨ i = stageCount → finishDestination.Preserves i := by
+  decide +kernel
+
+private theorem computePrior_fixed :
+    ∀ i : Fin 84, LayerFixed i ∨ i = newCount ∨ i = total → computePrior.Preserves i := by
+  intro i hi
+  have hlo : 20 ≤ i.val := by
+    rcases hi with h | rfl | rfl
+    · exact h.1
+    all_goals decide
+  have ht : callMinimum.Preserves i := by
+    unfold callMinimum
+    apply Code.preserves_rename_of_forall_ne
+    intro j he
+    have hv := congrArg Fin.val he
+    change j.val = i.val at hv
+    have := j.isLt
+    omega
+  have hv : i.val ≠ 61 ∧ i.val ≠ 62 ∧ i.val ≠ 69 := by
+    rcases hi with ⟨_, h | rfl | rfl | rfl | h⟩ | rfl | rfl <;> first | decide | omega
+  simp only [computePrior, Code.Preserves, Op.dest, Op.bin, ht]
+  repeat' apply And.intro
+  all_goals
+    first | trivial |
+    intro he
+    have hn := congrArg Fin.val (Option.some.inj he)
+    norm_num [reg, arg7, arg8, arg9, arg10, arg11, tmp, priorNum, priorDen] at hn
+    omega
+
+private theorem ParametersLoaded.transfer {x : Instance} {p t : ℕ} {s y : Data 84}
+    (h : ParametersLoaded x p t s)
+    (hregs : ∀ i, LayerFixed i → y.regs i = s.regs i) :
+    ParametersLoaded x p t y := by
+  cases h
+  constructor <;> rwa [hregs _ (by decide)]
+
+private theorem WorkspaceBounds.transfer {x : Instance} {params : SamplerParameters} {s y : Data
+  84}
+    (h : WorkspaceBounds s x params)
+    (hregs : ∀ i, LayerFixed i → y.regs i = s.regs i) : WorkspaceBounds y x params := by
+  cases h
+  have hc := hregs oldCache (by decide)
+  have hc' := hregs newCache (by decide)
+  have hm := hregs oldMeta (by decide)
+  have hm' := hregs newMeta (by decide)
+  have hr := hregs oldRates (by decide)
+  have hr' := hregs newRates (by decide)
+  have hw := hregs witnesses (by decide)
+  have hs := hregs stageSamples (by decide)
+  have hf := hregs finishSamples (by decide)
+  have ht := hregs stageMeta (by decide)
+  have hu := hregs totals (by decide)
+  have hv := hregs totalsScratch (by decide)
+  have hl := hregs falseLive (by decide)
+  constructor <;> simp only [hc, hc', hm, hm', hr, hr', hw, hs, hf, ht, hu, hv, hl] <;> assumption
+
+private theorem activeLayout_fixed {s y : Data 84}
+    (h : ∀ i, LayerFixed i → y.regs i = s.regs i) : activeLayout y = activeLayout s := by
+  simp only [activeLayout, h oldCache (by decide), h oldMeta (by decide), h oldRates (by decide)]
+
+private theorem destinationLayout_fixed {s y : Data 84}
+    (h : ∀ i, LayerFixed i → y.regs i = s.regs i) :
+    destinationLayout y = destinationLayout s := by
+  simp only [destinationLayout, h newCache (by decide), h newMeta (by decide), h newRates (by
+    decide)]
+
+private theorem destinationRateAddress_fixed {s y : Data 84}
+    (h : ∀ i, LayerFixed i → y.regs i = s.regs i) :
+    destinationRateAddress y = destinationRateAddress s := by
+  simp only [destinationRateAddress, h newRates (by decide), h dest (by decide)]
+private structure SampledDestination (s y : Data 84) (x : Instance) (target : Fin x.states)
+    (copies bound : ℕ) : Prop where
+  stored_lo : s.regs newCount ≤ y.regs newCount
+  stored_hi : y.regs newCount ≤ s.regs newCount + 2 * s.regs oldCount
+  total_eq : y.regs total = s.regs total + (y.regs newCount - s.regs newCount)
+  count : ∑ r ∈ Finset.range copies, bankLengthAt (destinationLayout s) copies target.val r y =
+    y.regs newCount - s.regs newCount
+  words : ∀ i, s.regs newCount ≤ i → i < y.regs newCount → ∀ j < x.states,
+    y.mem (s.regs newCache + i * x.states + j) ≤ 1
+  bank_ends : ∀ r < copies,
+    y.mem (bankAddress (destinationLayout s) copies target.val r) +
+      bankLengthAt (destinationLayout s) copies target.val r y ≤ y.regs newCount
+  rate_matches :
+    let q := rateRead (destinationLayout s) y target.val
+    y.mem (s.regs newRates + 2 * target.val) = q.num ∧
+      y.mem (s.regs newRates + 2 * target.val + 1) = q.den
+  rate_bound : let q := rateRead (destinationLayout s) y target.val; q.num ≤ bound ∧ q.den ≤ bound
+  frame : ∀ a < s.regs stageSamples,
+    (a < s.regs newCache + s.regs newCount * x.states ∨
+      s.regs newCache + y.regs newCount * x.states ≤ a) →
+    (a < s.regs newMeta + 2 * (target.val * copies) ∨
+      s.regs newMeta + 2 * (target.val * copies) + 2 * copies ≤ a) →
+    a ≠ s.regs newRates + 2 * target.val → a ≠ s.regs newRates + 2 * target.val + 1 →
+    y.mem a = s.mem a
+
+private def remainingDestinationSteps (states copies occupied : ℕ) : ℕ :=
+  1530 * copies * states + ((12 * states + 29) * (2 * occupied) + 33 * copies + 3)
+
+private theorem updateAndFinish_law (x : Instance) (p t w depth : ℕ) (s u : Data 84)
+    (target : Fin x.states) (prior : Rate)
+    (hp : ParametersLoaded x p t s)
+    (hwidth : countNFAWordWidth x p t ≤ w) (hBounded : u.Bounded w)
+    (hg : WorkspaceBounds s x (cubicParameters x p))
+    (hCopies : s.regs replicas = (cubicParameters x p).batchSize * (cubicParameters x p).batches)
+    (hTarget : s.regs dest = target.val) (hDepth : depth < x.length)
+    (hOld : s.regs oldCount < (cubicParameters x p).sampleCap)
+    (hNew : s.regs newCount ≤ s.regs total) (hTotal : s.regs total < (cubicParameters x
+      p).sampleCap)
+    (hPrior : prior.num ≤ rateMultiplierBound x (cubicParameters x p) ^ depth ∧
+      prior.den ≤ rateMultiplierBound x (cubicParameters x p) ^ depth)
+    (hNum : s.regs priorNum = prior.num) (hDen : s.regs priorDen = prior.den)
+    (hReg : ∀ i, StageFixed i → u.regs i = s.regs i)
+    (hStage : StagePrefix s (s.regs stageSamples) (s.regs stageMeta)
+      (2 * s.regs oldCount) (s.regs replicas) u)
+    (hRefs : ∀ bank ∈ stagedPrefix (s.regs stageMeta) (s.regs replicas) u,
+      ∀ ref ∈ bank, ref < 2 * s.regs oldCount) :
+    let copies := s.regs replicas
+    let staged := stagedPrefix (s.regs stageMeta) copies u
+    let next := stagedRate (cubicParameters x p) prior (cubic_batch_pos x p) staged
+    ExecRandLaw w (.seq updateDestinationRate finishDestination) u
+      (fun y => SampledDestination s y x target copies
+        (rateMultiplierBound x (cubicParameters x p) ^ (depth + 1)))
+      (remainingDestinationSteps x.states copies (s.regs oldCount)) (2 * s.regs oldCount)
+      (fun y => readState x.states copies (destinationLayout s) y target.val)
+      (ProbComp.eval ((fun kept : List (List ℕ) =>
+        (⟨next, (kept.map (List.map (decodeWitness x s))).toArray⟩ :
+          StateSamples (Vector Bool x.states))) <$> finishReferences prior next staged)) := by
+  let params := cubicParameters x p
+  let copies := s.regs replicas
+  let stored := s.regs oldCount
+  let scan := 2 * stored
+  let table := s.regs stageMeta
+  let slots := s.regs newMeta + 2 * (target.val * copies)
+  let staged := stagedPrefix table copies u
+  let size (r : ℕ) := (staged[r]?.getD []).length
+  let next := stagedRate params prior (cubic_batch_pos x p) staged
+  have hL (i : Fin 84) (hi : LayerFixed i) := hReg i (Or.inl hi)
+  have hStageSep : s.regs stageSamples + scan ≤ table := by
+    have hs := hg.stage_before
+    have hf := hg.finish_before
+    change s.regs stageSamples + 2 * params.sampleCap ≤ s.regs finishSamples at hs
+    change s.regs finishSamples + 2 * params.sampleCap ≤ table at hf
+    change stored < params.sampleCap at hOld
+    dsimp only [scan]
+    omega
+  have hScanLe : scan ≤ 2 * params.sampleCap := by
+    change stored < params.sampleCap at hOld
+    dsimp only [scan]
+    omega
+  have hBefore : s.regs witnesses + scan * x.states ≤ s.regs stageSamples :=
+    (Nat.add_le_add_left (Nat.mul_le_mul_right _ hScanLe) _).trans hg.witness_before
+  have hLow (a : ℕ) (ha : a < s.regs stageSamples) : u.mem a = s.mem a :=
+    hStage.frame a (Or.inl ha) (Or.inl (by omega))
+  have hSizes (r : ℕ) (hr : r < copies) : (staged[r]?.getD []) = stagedBankAt table r u := by
+    simp only [staged, stagedPrefix, List.getElem?_map, List.getElem?_range hr,
+      Option.map_some, Option.getD_some]
+  have hsize (r : ℕ) (hr : r < copies) : size r = u.mem (table + 2 * r + 1) := by
+    simp only [size, hSizes r hr, stagedBankAt_length, two_mul]
+  have hsum : replicaLengthSum size 0 copies ≤ scan := by
+    have hh := hStage.count_eq
+    rw [replicaLengthSum_finset] at hh ⊢
+    rw [Finset.sum_congr rfl (fun r hr => congrArg List.length (hSizes r (Finset.mem_range.mp
+      hr))),
+      hh]
+    have hhi := hStage.cursor_high
+    omega
+  have huCopies : u.regs replicas = copies := hL replicas (by decide)
+  have huMeta : u.regs stageMeta = table := hL stageMeta (by decide)
+  have huN : u.regs priorNum = prior.num := (hReg priorNum (by decide)).trans hNum
+  have huD : u.regs priorDen = prior.den := (hReg priorDen (by decide)).trans hDen
+  have hCopies' : copies = params.batchSize * params.batches := hCopies
+  obtain ⟨v, hstep, hRate, hRateNum, hRateDen⟩ :=
+    updateStageNative_spec x p t w depth u target prior size (hp.transfer hL) hwidth hBounded
+      (hg.transfer hL) ((hL dest (by decide)).trans hTarget) hDepth hPrior huN huD
+      (fun r hr => by rw [huMeta]; exact (hsize r (hCopies'.symm ▸ hr)).symm)
+      (hCopies' ▸ hsum.trans hScanLe)
+  change StateRatePost u v next params.batches at hRate
+  change next.num ≤ _ at hRateNum
+  change next.den ≤ _ at hRateDen
+  have hvReg (i : Fin 84) (hi : StageFixed i) : v.regs i = s.regs i :=
+    (hstep.regs_eq (updateDestinationRate_fixed i (Or.inl hi))).trans (hReg i hi)
+  have hvL (i : Fin 84) (hi : LayerFixed i) := hvReg i (Or.inl hi)
+  have hRateAddress : destinationRateAddress u = s.regs newRates + 2 * target.val := by
+    rw [destinationRateAddress_fixed hL, destinationRateAddress, hTarget, two_mul]
+  have hRateLt : s.regs newRates + 2 * target.val + 1 < s.regs witnesses := by
+    have h := hg.rate_before
+    have hm := le_max_right (s.regs oldRates) (s.regs newRates)
+    have ht := target.isLt
+    omega
+  have hread (a : ℕ) (ha : s.regs witnesses ≤ a) (ha' : a < s.regs totals) : v.mem a = u.mem a :=
+    by
+    apply hRate.frame a
+    · rw [hRateAddress]; omega
+    · rw [hRateAddress]; omega
+    · exact Or.inl (by rwa [hL totals (by decide)])
+  have hMetaBound : table + 2 * copies ≤ s.regs totals := by
+    change s.regs stageMeta + 2 * s.regs replicas ≤ _
+    rw [hCopies]
+    exact hg.stage_meta_before
+  have hfinishBefore : s.regs finishSamples ≤ table := by have := hg.finish_before; omega
+  have hstageBefore : s.regs stageSamples ≤ s.regs finishSamples := by
+    have := hg.stage_before
+    omega
+  have hwitnessBefore : s.regs witnesses ≤ s.regs stageSamples := by omega
+  have hSlots (r : ℕ) (hr : r < copies) :
+      v.mem (table + (r + r)) = u.mem (table + (r + r)) ∧
+        v.mem (table + (r + r) + 1) = u.mem (table + (r + r) + 1) := by
+    exact ⟨hread _ (by omega) (by omega), hread _ (by omega) (by omega)⟩
+  have hStageRefs (r : ℕ) (hr : r < copies) : stagedBankAt table r v = stagedBankAt table r u := by
+    obtain ⟨ha, hb⟩ := hSlots r hr
+    apply stagedBankAt_congr table r u v ha hb
+    intro i hi
+    have hh : s.regs stageSamples ≤ u.mem (table + (r + r)) ∧
+        u.mem (table + (r + r)) + u.mem (table + (r + r) + 1) ≤ u.regs stageCount :=
+      hStage.bank_bounds r hr
+    have hc : u.regs stageCount ≤ s.regs stageSamples + scan := hStage.cursor_high
+    rw [stagedBankAt_length] at hi
+    apply hread
+    · omega
+    · omega
+  have hvStaged : stagedPrefix (v.regs stageMeta) (v.regs replicas) v = staged := by
+    rw [hvL replicas (by decide), hvL stageMeta (by decide)]
+    exact List.map_congr_left (fun r hr => hStageRefs r (List.mem_range.mp hr))
+  have hvSum : replicaLengthSum (fun r => (stagedBankAt (v.regs stageMeta) r v).length) 0
+      (v.regs replicas) ≤ 2 * v.regs oldCount := by
+    rw [hvL replicas (by decide), hvL stageMeta (by decide), hvL oldCount (by decide)]
+    rw [replicaLengthSum_finset]
+    have hs := hsum
+    rw [replicaLengthSum_finset] at hs
+    rw [Finset.sum_congr rfl (fun r hr => congrArg List.length (hStageRefs r (Finset.mem_range.mp
+      hr))),
+      Finset.sum_congr rfl (fun r hr =>
+        (congrArg List.length (hSizes r (Finset.mem_range.mp hr))).symm)]
+    exact hs
+  have hvMeta (r : ℕ) (hr : r < v.regs replicas) :
+      v.regs stageSamples ≤ v.mem (stageRecordAddress v r) ∧
+        v.mem (stageRecordAddress v r) + v.mem (stageRecordAddress v r + 1) ≤ v.regs
+          finishSamples := by
+    have hr' : r < copies := by rwa [hvL replicas (by decide)] at hr
+    have a := hSlots r hr'
+    have hh := hStage.bank_bounds r hr'
+    have hh' := hStage.cursor_high
+    simp only [stageRecordAddress, hvL stageMeta (by decide), hvL stageSamples (by decide),
+      hvL finishSamples (by decide), a.1, a.2, table]
+    change s.regs stageSamples ≤ _ ∧ _ ≤ s.regs finishSamples
+    have hcap : scan ≤ 2 * params.sampleCap := by dsimp only [scan, stored]; omega
+    have hstage := hg.stage_before
+    exact ⟨hh.1, hh.2.trans (hh'.trans (by omega))⟩
+  have hvRef (r : ℕ) (hr : r < v.regs replicas) (ref : ℕ)
+      (href : ref ∈ stagedBankAt (v.regs stageMeta) r v) : ref < 2 * v.regs oldCount := by
+    rw [hvL stageMeta (by decide), hStageRefs r (by rwa [hvL replicas (by decide)] at hr)] at href
+    rw [hvL oldCount (by decide)]
+    exact hRefs _ (List.mem_map.mpr ⟨r, List.mem_range.mpr (by rwa [hvL replicas (by decide)] at
+      hr),
+      rfl⟩) ref href
+  have hRateNum' : v.mem (destinationRateAddress v) = next.num := by
+    rw [destinationRateAddress_fixed hvL, ← destinationRateAddress_fixed hL]
+    exact hRate.num_cell
+  have hRateDen' : v.mem (destinationRateAddress v + 1) = next.den := by
+    rw [destinationRateAddress_fixed hvL, ← destinationRateAddress_fixed hL]
+    exact hRate.den_cell
+  have hl := finishedNative_law x p t w depth v target prior next (hp.transfer hvL) hwidth
+    (hstep.bounded hBounded) (hg.transfer hvL) ((hvL replicas (by decide)).trans hCopies)
+    ((hvL dest (by decide)).trans hTarget) hDepth hPrior ⟨hRateNum, hRateDen⟩
+    ((hvReg priorNum (by decide)).trans hNum) ((hvReg priorDen (by decide)).trans hDen)
+    hRate.num_reg hRate.den_reg hRateNum' hRateDen'
+    (by rwa [hvL oldCount (by decide)]) (by rwa [hvReg newCount (by decide), hvReg total (by
+      decide)])
+    (by rwa [hvReg total (by decide)]) hvMeta hvRef hvSum
+  have hdec (ref : ℕ) (href : ref < scan) : decodeWitness x v ref = decodeWitness x s ref := by
+    apply decodeWitness_congr x s v ref (hvL witnesses (by decide))
+    intro j
+    have hh := Nat.mul_le_mul_right x.states (show ref + 1 ≤ scan by omega)
+    rw [Nat.add_mul, one_mul] at hh
+    have hj := j.isLt
+    have ha : s.regs witnesses + ref * x.states + j.val < s.regs stageSamples := by omega
+    exact (hread _ (by omega) (by omega)).trans (hLow _ ha)
+  have hl' : ExecRandLaw w finishDestination v
+      (fun y => FinishPrefix (w := w) v y slots scan scan copies)
+      ((12 * x.states + 29) * scan + 33 * copies + 3) scan
+      (fun y => readState x.states copies (destinationLayout s) y target.val)
+      (ProbComp.eval ((fun kept : List (List ℕ) =>
+        (⟨next, (kept.map (List.map (decodeWitness x v))).toArray⟩ :
+          StateSamples (Vector Bool x.states))) <$> finishReferences prior next staged)) := by
+    dsimp only at hl
+    rw [hvStaged] at hl
+    simpa only [hvL replicas (by decide), hvL oldCount (by decide), hvL newMeta (by decide),
+      destinationLayout_fixed hvL] using hl
+  have lawEq : (ProbComp.eval ((fun kept : List (List ℕ) =>
+        (⟨next, (kept.map (List.map (decodeWitness x v))).toArray⟩ :
+          StateSamples (Vector Bool x.states))) <$> finishReferences prior next staged)) =
+      (ProbComp.eval ((fun kept : List (List ℕ) =>
+        (⟨next, (kept.map (List.map (decodeWitness x s))).toArray⟩ :
+          StateSamples (Vector Bool x.states))) <$> finishReferences prior next staged)) := by
+    simp only [ProbComp.eval_map]
+    apply Probability.PMF.map_congr_on_support
+    intro kept hs
+    have hi := finishReferences_usesIDs prior next staged kept scan hRefs hs
+    congr 2
+    exact List.map_congr_left (fun bk hb => List.map_congr_left (fun ref hr => hdec ref (hi bk hb
+      ref hr)))
+  have hstep' : ExecWithin w updateDestinationRate u v (1530 * copies * x.states) := by
+    simpa only [hCopies'] using hstep
+  dsimp only [remainingDestinationSteps]
+  apply ExecRandLaw.seq_det hstep'
+  refine (hl'.congr_law lawEq).mono ?_ le_rfl le_rfl
+  intro y hy
+  have vb := hvReg newCount (by decide)
+  have vt := hvReg total (by decide)
+  have vm := (hvL m (by decide)).trans hp.states_eq
+  have vc := hvL newCache (by decide)
+  have vf := hvL finishSamples (by decide)
+  have hfinal (a : ℕ) (ha : a < s.regs stageSamples)
+      (hc : a < s.regs newCache + s.regs newCount * x.states ∨
+        s.regs newCache + y.regs newCount * x.states ≤ a)
+      (hm : a < slots ∨ slots + 2 * copies ≤ a) : y.mem a = v.mem a :=
+    hy.frame a (by simpa only [vc, vb, vm] using hc) (Or.inl (by rw [vf]; omega)) hm
+  have hEnd : s.regs newCache + y.regs newCount * x.states ≤ s.regs newMeta := by
+    have hh := hy.stored_hi
+    rw [vb] at hh
+    have hc : s.regs newCount + scan ≤ 3 * params.sampleCap := by
+      change s.regs total < params.sampleCap at hTotal
+      change stored < params.sampleCap at hOld
+      dsimp only [scan, stored]
+      omega
+    exact (Nat.add_le_add_left (Nat.mul_le_mul_right _ (hh.trans hc)) _).trans
+      ((Nat.add_le_add_right (le_max_right _ _) _).trans (hg.cache_before.trans (min_le_right ..)))
+  have hSlotsBefore : slots + 2 * copies ≤ s.regs newRates := by
+    have hh := Nat.mul_le_mul_right copies (Nat.succ_le_of_lt target.isLt)
+    rw [Nat.succ_eq_add_one, Nat.add_mul, one_mul] at hh
+    have h := hg.meta_before
+    have hm := le_max_right (s.regs oldMeta) (s.regs newMeta)
+    have hr := min_le_right (s.regs oldRates) (s.regs newRates)
+    have hh' : copies = params.batchSize * params.batches := hCopies
+    unfold slots
+    rw [← hh'] at h
+    omega
+  have hav (a : ℕ) (h₁ : s.regs newRates ≤ a) (h₂ : a < s.regs newRates + 2 * x.states) :
+      y.mem a = v.mem a := by
+    have hr := hg.rate_before
+    have hr' := le_max_right (s.regs oldRates) (s.regs newRates)
+    have hm : s.regs newMeta ≤ slots := Nat.le_add_right ..
+    exact hfinal a (by omega) (Or.inr (by omega)) (Or.inr (by omega))
+  have hcellNum : y.mem ((destinationLayout s).rates + 2 * target.val) = next.num := by
+    change y.mem (s.regs newRates + 2 * target.val) = next.num
+    rw [hav _ (by omega) (by have := target.isLt; omega), ← hRateAddress]
+    exact hRate.num_cell
+  have hcellDen : y.mem ((destinationLayout s).rates + 2 * target.val + 1) = next.den := by
+    change y.mem (s.regs newRates + 2 * target.val + 1) = next.den
+    rw [hav _ (by omega) (by have := target.isLt; omega), ← hRateAddress]
+    exact hRate.den_cell
+  have hrate := rateRead_eq next hcellNum hcellDen
+  refine ⟨vb ▸ hy.stored_lo, by simpa only [vb] using hy.stored_hi, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · simpa only [vt, vb] using hy.total_eq
+  · have hh := hy.count_eq
+    rw [vc, vm, vb, finishedPrefix, List.map_map, ← replicaLengthSum_eq_sum,
+      replicaLengthSum_finset] at hh
+    rw [← hh]
+    apply Finset.sum_congr rfl
+    intro r _
+    simp only [Function.comp_def, finishedBankAt, List.length_ofFn, bankLengthAt,
+      bankAddress, destinationLayout]
+    have ha : slots + (r + r) = s.regs newMeta + 2 * (target.val * copies + r) := by
+      dsimp only [slots]
+      omega
+    rw [ha]
+  · simpa only [vc, vm, vb] using hy.bits
+  · intro r hr
+    have hh := (hy.bank_bounds r hr).2
+    have ha : slots + (r + r) = bankAddress (destinationLayout s) copies target.val r := by
+      simp only [slots, bankAddress, destinationLayout]
+      omega
+    simpa only [ha, bankLengthAt] using hh
+  · rw [hrate]
+    exact ⟨hcellNum, hcellDen⟩
+  · rw [hrate]
+    exact ⟨hRateNum, hRateDen⟩
+  · intro a ha hc hm hr₀ hr₁
+    rw [hfinal a ha hc hm]
+    rw [hRate.frame a (by rwa [hRateAddress]) (by rwa [hRateAddress])]
+    · exact hLow a ha
+    · exact Or.inl (by rw [hL totals (by decide)]; omega)
+
+private theorem mapM_agrees {α β : Type} {M : Type → Type} [Monad M] [LawfulMonad M]
+    (xs : List α) (f g : α → M β) (h : ∀ a ∈ xs, f a = g a) : xs.mapM f = xs.mapM g := by
+  induction xs with
+  | nil => rfl
+  | cons a xs ih =>
+    rw [List.mapM_cons, List.mapM_cons, h a (List.mem_cons_self ..), ih]
+    exact fun b hb => h b (List.mem_cons_of_mem _ hb)
+
+private theorem referenceState_eq (x : Instance) (params : SamplerParameters) (s : Data 84)
+    (target : Fin x.states) (d stored bound : ℕ) (hbatch : 0 < params.batchSize)
+    (hCache : ValidCache s (activeLayout s) x.states (params.batchSize * params.batches)
+      x.states stored bound)
+    (hRows : WitnessRows x s stored) :
+    let rows := (readLayer x.states (params.batchSize * params.batches) x.states (activeLayout s)
+      s).rows
+    referenceState x params s target (cachedPredecessorRate x rows d target) hbatch =
+      sampleCachedState x params rows d target := by
+  let copies := params.batchSize * params.batches
+  let rows := (readLayer x.states copies x.states (activeLayout s) s).rows
+  let prior := cachedPredecessorRate x rows d target
+  let decode := decodeWitness x s
+  have hstage :
+      (List.map (List.map decode) <$> stageReferences prior copies (referenceEntries x target
+        copies s)) =
+      (List.range copies).mapM (fun r => normalize prior.value (cachedStateCandidates x rows
+        target r)) := by
+    rw [stageReferences, List.map_mapM]
+    apply mapM_agrees
+    intro r hr
+    rw [Function.comp_apply, normalize_map]
+    exact congrArg (normalize prior.value)
+      (referenceEntries_project x target s copies stored bound r hCache hRows (List.mem_range.mp
+        hr))
+  change referenceState x params s target prior hbatch = _
+  rw [sampleCachedState_eq _ _ _ _ _ hbatch]
+  change referenceState x params s target prior hbatch = (do
+    let staged ← (List.range copies).mapM (fun r =>
+      normalize prior.value (cachedStateCandidates x rows target r))
+    let next := stagedRate params prior hbatch staged
+    let vals ← staged.mapM fun refs => normalize next.value (refs.map fun i => (i, prior.value))
+    pure ⟨next, vals.toArray⟩)
+  rw [← hstage]
+  unfold referenceState finishReferences
+  simp only [← bind_pure_comp, bind_assoc, pure_bind]
+  apply congrArg (fun k : List (List ℕ) → ProbComp (StateSamples (Vector Bool x.states)) =>
+    (stageReferences prior copies (referenceEntries x target copies s)).bind k)
+  funext staged
+  rw [stagedRate_map]
+  let next := stagedRate params prior hbatch staged
+  have hthin (refs : List ℕ) :
+      normalize next.value ((refs.map decode).map fun i => (i, prior.value)) =
+        List.map decode <$> normalize next.value (refs.map fun i => (i, prior.value)) := by
+    rw [normalize_map, List.map_map, List.map_map]
+    rfl
+  rw [List.mapM_map]
+  change _ = (do
+    let vals ← staged.mapM fun (refs : List ℕ) =>
+      normalize next.value ((refs.map decode).map fun i => (i, prior.value))
+    pure (⟨next, vals.toArray⟩ : StateSamples (Vector Bool x.states)))
+  simp only [hthin]
+  rw [← List.map_mapM (fun refs : List ℕ =>
+    normalize next.value (refs.map fun i => (i, prior.value))) (List.map decode)]
+  simp only [← bind_pure_comp, bind_assoc, pure_bind]
+  rfl
+
+private theorem stageNative_law (x : Instance) (p t w depth : ℕ) (s : Data 84)
+    (target : Fin x.states) (prior : Rate)
+    (hp : ParametersLoaded x p t s)
+    (hwidth : countNFAWordWidth x p t ≤ w)
+    (hbound : s.Bounded w)
+    (hg : WorkspaceBounds s x (cubicParameters x p))
+    (hreplicas : s.regs replicas = (cubicParameters x p).batchSize * (cubicParameters x p).batches)
+    (hTarget : s.regs dest = target.val)
+    (hOld : s.regs oldCount < (cubicParameters x p).sampleCap)
+    (hCache : ValidCache s (activeLayout s) x.states
+      ((cubicParameters x p).batchSize * (cubicParameters x p).batches)
+      x.states (s.regs oldCount) (rateMultiplierBound x (cubicParameters x p) ^ depth))
+    (hRows : WitnessRows x s (s.regs oldCount))
+    (hDepth : depth ≤ x.length)
+    (hPrior : prior.num ≤ rateMultiplierBound x (cubicParameters x p) ^ depth ∧
+      prior.den ≤ rateMultiplierBound x (cubicParameters x p) ^ depth)
+    (hNum : s.regs priorNum = prior.num) (hDen : s.regs priorDen = prior.den) :
+    let params := cubicParameters x p
+    let copies := params.batchSize * params.batches
+    let scan := 2 * s.regs oldCount
+    ExecRandLaw w stageDestination s
+      (StagePrefix s (s.regs stageSamples) (s.regs stageMeta) scan copies)
+      ((28 * x.states + 13) * copies + 18 * scan + 4) scan
+      (stagedPrefix (s.regs stageMeta) copies)
+      (ProbComp.eval (stageReferences prior copies (referenceEntries x target copies s))) := by
+  let params := cubicParameters x p
+  let copies := params.batchSize * params.batches
+  let stored := s.regs oldCount
+  let scan := 2 * stored
+  let plan := planSource x target copies s
+  let rateBound := rateMultiplierBound x params
+  have hw : Fits w ((rateBound ^ x.length) ^ 2) := ratePower_mul_fits x p t w hwidth
+  have hpos : 1 ≤ rateBound := by unfold rateBound rateMultiplierBound; omega
+  have hpw : rateBound ^ depth ≤ rateBound ^ x.length := Nat.pow_le_pow_right hpos hDepth
+  have htotal : replicaLengthSum (fun r =>
+      replicaLengthSum (fun i => (plan r i).flags.length) 0 x.states) 0 copies = scan :=
+    planSource_scan_count x target copies stored _ s hCache
+  have hOld' : stored < params.sampleCap := hOld
+  have hb : s.regs stageSamples + scan ≤ s.regs stageMeta := by
+    have hs := hg.stage_before
+    have hf := hg.finish_before
+    change s.regs stageSamples + 2 * params.sampleCap ≤ s.regs finishSamples at hs
+    change s.regs finishSamples + 2 * params.sampleCap ≤ s.regs stageMeta at hf
+    dsimp only [scan]
+    omega
+  have hMetaBefore : s.regs oldMeta + 2 * (x.states * copies) ≤ s.regs stageSamples := by
+    have hm := hg.meta_before
+    have hr := hg.rate_before
+    have hw := hg.witness_before
+    change max (s.regs oldMeta) (s.regs newMeta) + 2 * (x.states * copies) ≤
+      min (s.regs oldRates) (s.regs newRates) at hm
+    have hm₀ := le_max_left (s.regs oldMeta) (s.regs newMeta)
+    have hm₁ := min_le_left (s.regs oldRates) (s.regs newRates)
+    have hm₂ := le_max_left (s.regs oldRates) (s.regs newRates)
+    omega
+  have hRateBefore : s.regs oldRates + 2 * x.states ≤ s.regs stageSamples := by
+    have hw := hg.witness_before
+    have hh := hg.rate_before
+    have ha := le_max_left (s.regs oldRates) (s.regs newRates)
+    omega
+  have hTagBefore : s.regs witnesses + (2 * stored + 1) * x.states ≤ s.regs stageSamples :=
+    (Nat.add_le_add_left (Nat.mul_le_mul_right _ (by omega : 2 * stored + 1 ≤ 2 *
+      params.sampleCap)) _
+      ).trans hg.witness_before
+  have hfit : Fits w (s.regs stageMeta + 2 * copies) := (hbound.1 totals).of_le
+    hg.stage_meta_before
+  have hs := stageDestination_law s w x.states copies prior plan hp.states_eq hreplicas hp.zero_eq
+    hp.one_eq hNum hDen (fun r hr i hi =>
+      planSource_input x target copies stored (rateBound ^ depth) s hCache hRows hp.states_eq
+        hreplicas hTarget hMetaBefore hRateBefore hTagBefore r hr i hi)
+    (fun r hr i hi => by
+      have hh : s.mem (bankAddress (activeLayout s) copies i r) +
+          bankLengthAt (activeLayout s) copies i r s ≤ stored :=
+        hCache.bank_ends i hi r hr
+      have hn : (plan r i).count = (readBank x.states copies (activeLayout s) s i r).length := rfl
+      rw [readBank_length] at hn
+      have he := (plan r i).count_eq
+      have he' : (plan r i).start = s.mem (bankAddress (activeLayout s) copies i r) := rfl
+      apply hfit.of_le
+      dsimp only [scan] at hb
+      omega)
+    (fun r _ i hi => by
+      have h := (hCache.rate_bound i hi).2
+      exact hw.of_le (by
+        rw [pow_two]
+        exact Nat.mul_le_mul (hPrior.1.trans hpw) (h.trans hpw)))
+    (fun r _ i hi => by
+      have h := (hCache.rate_bound i hi).1
+      exact hw.of_le (by
+        rw [pow_two]
+        exact Nat.mul_le_mul (h.trans hpw) (hPrior.2.trans hpw)))
+    (hp.states_eq ▸ hbound.1 m) (by
+      change Fits w ((cubicParameters x p).batchSize * (cubicParameters x p).batches)
+      exact hreplicas ▸ hbound.1 replicas)
+    (htotal.symm ▸ hb) hfit
+  have hd : (ProbComp.eval (stageReferences prior copies (referenceEntries x target copies s))) =
+      (List.range copies).mapM (fun r => ProbComp.eval
+        (normalize prior.value ((List.range x.states).flatMap (sourceEntries ∘ plan r)))) := by
+    rw [stageReferences, eval_mapM_eq]
+    rfl
+  change ExecRandLaw w stageDestination s
+    (StagePrefix s (s.regs stageSamples) (s.regs stageMeta) scan copies)
+    ((28 * x.states + 13) * copies + 18 * scan + 4) scan
+    (stagedPrefix (s.regs stageMeta) copies) _
+  dsimp only at hs
+  rw [htotal] at hs
+  exact hs.congr_law hd.symm
+
+private theorem priorNative_spec (x : Instance) (p t w depth : ℕ) (s : Data 84)
+    (target : Fin x.states) (hp : ParametersLoaded x p t s)
+    (hwidth : countNFAWordWidth x p t ≤ w) (hs : s.Bounded w)
+    (hg : WorkspaceBounds s x (cubicParameters x p))
+    (hTarget : s.regs dest = target.val) (hDepth : depth ≤ x.length)
+    (hcols : TransitionColumns x s)
+    (hLiveFits : Fits w (s.regs liveRow + x.states))
+    (hLive : ∀ i : Fin x.states, s.mem (s.regs liveRow + i.val) =
+      (x.reachableAtLength depth i).toNat)
+    (hBank : ValidCache s (activeLayout s) x.states (s.regs replicas) x.states (s.regs oldCount)
+      (rateMultiplierBound x (cubicParameters x p) ^ depth)) :
+    let rows := (readLayer x.states (s.regs replicas) x.states (activeLayout s) s).rows
+    let prior := cachedPredecessorRate x rows depth target
+    ∃ y, ExecWithin w computePrior s y (22 * x.states + 14) ∧ y.mem = s.mem ∧
+      y.regs priorNum = prior.num ∧ y.regs priorDen = prior.den ∧
+      prior.num ≤ rateMultiplierBound x (cubicParameters x p) ^ depth ∧
+      prior.den ≤ rateMultiplierBound x (cubicParameters x p) ^ depth := by
+  let params := cubicParameters x p
+  let bound := rateMultiplierBound x params
+  let layout := activeLayout s
+  let rates := rateRead layout s
+  let rows := (readLayer x.states (s.regs replicas) x.states layout s).rows
+  let prior := cachedPredecessorRate x rows depth target
+  let live (i : ℕ) := if h : i < x.states then x.reachableAtLength depth ⟨i, h⟩ else false
+  let viaFalse (i : ℕ) := if h : i < x.states then x.transition ⟨i, h⟩ false target else false
+  let viaTrue (i : ℕ) := if h : i < x.states then x.transition ⟨i, h⟩ true target else false
+  have he : minimumLiveRate x.states live viaFalse viaTrue rates = prior := by
+    rw [minimumLiveRate_finRange, show prior = cachedPredecessorRate x rows depth target from rfl,
+      cachedPredecessorRate_eq]
+    apply congrArg (fun step => (List.finRange x.states).foldl step Rate.one)
+    funext acc i
+    simp only [live, viaFalse, viaTrue, dite_eq_left i.isLt, rows, readLayer_rows _ _ _ _ _ _
+      i.isLt,
+      Option.map_some, Option.getD_some, readState, rates]
+  have hpos : 1 ≤ bound := by unfold bound rateMultiplierBound; omega
+  have hpow : bound ^ depth ≤ bound ^ x.length := Nat.pow_le_pow_right hpos hDepth
+  have hProd : Fits w (bound ^ depth * bound ^ depth) := by
+    apply (ratePower_mul_fits x p t w hwidth).of_le
+    rw [pow_two]
+    exact Nat.mul_le_mul hpow hpow
+  have hFalseFit : Fits w (s.regs falseColumns + s.regs dest * x.states + x.states) := by
+    apply (input_stateCount_fits hwidth).of_le
+    have hh := Nat.mul_le_mul_right x.states (Nat.succ_le_of_lt target.isLt)
+    rw [Nat.succ_eq_add_one, Nat.add_mul, one_mul] at hh
+    rw [hp.false_eq, hTarget]
+    rw [show 7 + 2 * x.states * x.states = 7 + 2 * (x.states * x.states) by ring]
+    omega
+  have hTrueFit : Fits w (s.regs trueColumns + s.regs dest * x.states + x.states) := by
+    apply (input_stateCount_fits hwidth).of_le
+    have hh := Nat.mul_le_mul_right x.states (Nat.succ_le_of_lt target.isLt)
+    rw [Nat.succ_eq_add_one, Nat.add_mul, one_mul] at hh
+    rw [hp.true_eq, hTarget, Nat.mul_assoc]
+    omega
+  have hRateFit : Fits w (s.regs oldRates + 2 * x.states) := (hs.1 witnesses).of_le
+    ((Nat.add_le_add_right (le_max_left _ _) _).trans hg.rate_before)
+  have hl (i : ℕ) (hi : i < x.states) :
+      s.mem (s.regs liveRow + i) = if live i then 1 else 0 := by
+    rw [hLive ⟨i, hi⟩]
+    simp only [live, dite_eq_left hi]
+    cases x.reachableAtLength depth ⟨i, hi⟩ <;> decide
+  have hf (i : ℕ) (hi : i < x.states) :
+      s.mem (s.regs falseColumns + s.regs dest * x.states + i) =
+        if viaFalse i then 1 else 0 := by
+    rw [hTarget, Nat.mul_comm target.val, hcols.false_read target ⟨i, hi⟩]
+    simp only [viaFalse, dite_eq_left hi]
+    cases x.transition ⟨i, hi⟩ false target <;> decide
+  have ht (i : ℕ) (hi : i < x.states) :
+      s.mem (s.regs trueColumns + s.regs dest * x.states + i) =
+        if viaTrue i then 1 else 0 := by
+    rw [hTarget, Nat.mul_comm target.val, hcols.true_read target ⟨i, hi⟩]
+    simp only [viaTrue, dite_eq_left hi]
+    cases x.transition ⟨i, hi⟩ true target <;> decide
+  have hOne := (hp.one_eq ▸ hs.1 one : Fits w 1)
+  have hm := (hp.states_eq ▸ hs.1 m : Fits w x.states)
+  have hfR : 1 ≤ bound ^ depth := Nat.pow_pos hpos
+  obtain ⟨y, hy, hm, hn, hd⟩ := computePrior_spec s w x.states (bound ^ depth)
+    live viaFalse viaTrue rates hp.states_eq hOne hm hLiveFits hFalseFit hTrueFit hRateFit hl hf ht
+    (fun i hi => (hBank.rate_matches i hi).1) (fun i hi => (hBank.rate_matches i hi).2) hfR hProd
+    hBank.rate_bound
+  have hh := minimumLiveRate_components_le x.states live viaFalse viaTrue rates hfR
+    hBank.rate_bound
+  rw [he] at hn hd hh
+  exact ⟨y, hy, hm, hn, hd, hh⟩
+
+private theorem bankAddress_lt (layout : BankLayout) {state replica states copies : ℕ}
+    (hi : state < states) (hr : replica < copies) :
+    bankAddress layout copies state replica + 1 < layout.metadata + 2 * (states * copies) := by
+  have hh := Nat.mul_le_mul_right copies (Nat.succ_le_of_lt hi)
+  rw [Nat.succ_eq_add_one, Nat.add_mul, one_mul] at hh
+  unfold bankAddress
+  omega
+
+private theorem rateRead_congr (layout : BankLayout) (state : ℕ) (s y : Data 84)
+    (hn : y.mem (layout.rates + 2 * state) = s.mem (layout.rates + 2 * state))
+    (hd : y.mem (layout.rates + 2 * state + 1) = s.mem (layout.rates + 2 * state + 1)) :
+    rateRead layout y state = rateRead layout s state := by
+  simp only [rateRead, hn, hd]
+
+private structure BankFrame (layout : BankLayout) (states copies processed stored : ℕ)
+    (s y : Data 84) : Prop where
+  cache : ∀ a, layout.cache ≤ a → a < layout.cache + stored * states → y.mem a = s.mem a
+  metadata : ∀ a, layout.metadata ≤ a → a < layout.metadata + 2 * (processed * copies) →
+    y.mem a = s.mem a
+  rates : ∀ a, layout.rates ≤ a → a < layout.rates + 2 * processed → y.mem a = s.mem a
+
+private theorem ValidCache.transport {s y : Data 84} {layout : BankLayout}
+    {states copies processed stored bound : ℕ} (h : ValidCache s layout states copies processed
+      stored bound)
+    (hf : BankFrame layout states copies processed stored s y) :
+    ValidCache y layout states copies processed stored bound := by
+  have hmeta (i : ℕ) (hi : i < processed) (r : ℕ) (hr : r < copies) :
+      y.mem (bankAddress layout copies i r) = s.mem (bankAddress layout copies i r) ∧
+        bankLengthAt layout copies i r y = bankLengthAt layout copies i r s := by
+    have hh := bankAddress_lt layout hi hr
+    refine ⟨hf.metadata _ (Nat.le_add_right ..) (by omega), ?_⟩
+    exact hf.metadata _ (by unfold bankAddress; omega) hh
+  have hrates (i : ℕ) (hi : i < processed) :
+      y.mem (layout.rates + 2 * i) = s.mem (layout.rates + 2 * i) ∧
+        y.mem (layout.rates + 2 * i + 1) = s.mem (layout.rates + 2 * i + 1) := by
+    exact ⟨hf.rates _ (by omega) (by omega), hf.rates _ (by omega) (by omega)⟩
+  have hRate (i : ℕ) (hi : i < processed) : rateRead layout y i = rateRead layout s i :=
+    rateRead_congr layout i s y (hrates i hi).1 (hrates i hi).2
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  · intro i hi j hj
+    have hh := Nat.mul_le_mul_right states (Nat.succ_le_of_lt hi)
+    rw [Nat.succ_eq_add_one, Nat.add_mul, one_mul] at hh
+    rw [hf.cache _ (by omega) (by omega)]
+    exact h.words i hi j hj
+  · intro i hi r hr
+    rw [(hmeta i hi r hr).1, (hmeta i hi r hr).2]
+    exact h.bank_ends i hi r hr
+  · rw [← h.stored_eq]
+    apply Finset.sum_congr rfl
+    intro i hi
+    apply Finset.sum_congr rfl
+    intro r hr
+    exact (hmeta i (Finset.mem_range.mp hi) r (Finset.mem_range.mp hr)).2
+  · intro i hi
+    rw [hRate i hi, (hrates i hi).1, (hrates i hi).2]
+    exact h.rate_matches i hi
+  · intro i hi
+    rw [hRate i hi]
+    exact h.rate_bound i hi
+
+private theorem readState_transport {s y : Data 84} {layout : BankLayout}
+    {states copies processed stored bound : ℕ}
+    (h : ValidCache s layout states copies processed stored bound)
+    (hf : BankFrame layout states copies processed stored s y) (i : ℕ) (hi : i < processed) :
+    readState states copies layout y i = readState states copies layout s i := by
+  have hRate : rateRead layout y i = rateRead layout s i :=
+    rateRead_congr layout i s y (hf.rates _ (by omega) (by omega)) (hf.rates _ (by omega) (by
+      omega))
+  simp only [readState, hRate]
+  congr 2
+  apply List.map_congr_left
+  intro r hr
+  have hr' := List.mem_range.mp hr
+  let addr := bankAddress layout copies i r
+  have haddr : addr + 1 < layout.metadata + 2 * (processed * copies) := bankAddress_lt layout hi
+    hr'
+  have ha : layout.metadata ≤ addr := Nat.le_add_right ..
+  have hp := hf.metadata addr ha (by omega)
+  have hlen := hf.metadata (addr + 1) (by omega) haddr
+  have hEnd : s.mem addr + s.mem (addr + 1) ≤ stored := h.bank_ends i hi r hr'
+  unfold readBank
+  apply congrArg (List.map Vector.ofFn)
+  change finishedBankAt states layout.cache addr y = finishedBankAt states layout.cache addr s
+  apply List.ext_getElem
+  · simp only [finishedBankAt, List.length_ofFn, hlen]
+  · intro j hj _
+    have hj' : j < s.mem (addr + 1) := by
+      simpa only [finishedBankAt, List.length_ofFn, hlen] using hj
+    simp only [finishedBankAt, List.getElem_ofFn, hp]
+    funext a
+    have hh := Nat.mul_le_mul_right states (show s.mem addr + j + 1 ≤ stored by omega)
+    rw [Nat.add_mul, one_mul] at hh
+    have hi := a.isLt
+    have hmem := hf.cache (layout.cache + (s.mem addr + j) * states + a.val) (by omega) (by omega)
+    simp only [readCacheRow, hmem]
+
+private theorem readLayer_rows_transport {s y : Data 84} {layout : BankLayout}
+    {states copies processed stored bound : ℕ}
+    (h : ValidCache s layout states copies processed stored bound)
+    (hf : BankFrame layout states copies processed stored s y) :
+    (readLayer states copies processed layout y).rows =
+      (readLayer states copies processed layout s).rows := by
+  simp only [readLayer]
+  apply congrArg List.toArray
+  apply List.map_congr_left
+  intro i hi
+  exact readState_transport h hf i (List.mem_range.mp hi)
+
+private theorem readLayer_push (states copies processed : ℕ) (layout : BankLayout) (y : Data 84) :
+    (readLayer states copies (processed + 1) layout y).rows =
+      (readLayer states copies processed layout y).rows.push
+        (readState states copies layout y processed) := by
+  change (((List.range (processed + 1)).map (readState states copies layout y)).toArray) =
+    (((List.range processed).map (readState states copies layout y)).toArray).push
+      (readState states copies layout y processed)
+  simp [List.range_succ]
+
+private theorem SampledDestination.previousFrame {s y : Data 84} {x : Instance} {target : Fin
+  x.states}
+    {copies bound : ℕ} (h : SampledDestination s y x target copies bound)
+    (hCache : s.regs newCache + s.regs newCount * x.states ≤ s.regs newMeta)
+    (hMeta : s.regs newMeta + 2 * (x.states * copies) ≤ s.regs newRates)
+    (hRate : s.regs newRates + 2 * x.states ≤ s.regs stageSamples)
+    (hUpper : s.regs newCache + y.regs newCount * x.states ≤ s.regs newMeta) :
+    BankFrame (destinationLayout s) x.states copies target.val (s.regs newCount) s y := by
+  let start := s.regs newCache + s.regs newCount * x.states
+  let table := s.regs newMeta + 2 * (target.val * copies)
+  let rate := s.regs newRates + 2 * target.val
+  have h₀ : start ≤ table := hCache.trans (Nat.le_add_right ..)
+  have h₁ : table ≤ s.regs newRates := by
+    change s.regs newMeta + 2 * (target.val * copies) ≤ s.regs newRates
+    exact (Nat.add_le_add_left (Nat.mul_le_mul_left _
+      (Nat.mul_le_mul_right _ target.isLt.le)) _).trans hMeta
+  have h₂ : s.regs newRates ≤ rate := Nat.le_add_right ..
+  have h₃ : rate ≤ s.regs stageSamples := by
+    change s.regs newRates + 2 * target.val ≤ s.regs stageSamples
+    omega
+  have hAfterMeta : table + 2 * copies ≤ s.regs newRates := by
+    have hh := Nat.mul_le_mul_right copies (Nat.succ_le_of_lt target.isLt)
+    rw [Nat.succ_eq_add_one, Nat.add_mul, one_mul] at hh
+    dsimp only [table]
+    omega
+  refine ⟨?_, ?_, ?_⟩
+  · intro a _ ha
+    change a < start at ha
+    exact h.frame a (by omega) (Or.inl ha) (Or.inl (by omega)) (by omega) (by omega)
+  · intro a hLow ha
+    change a < table at ha
+    change s.regs newMeta ≤ a at hLow
+    exact h.frame a (by omega) (Or.inr (by omega)) (Or.inl ha) (by omega) (by omega)
+  · intro a hLow ha
+    change a < rate at ha
+    change s.regs newRates ≤ a at hLow
+    exact h.frame a (by omega) (Or.inr (by omega)) (Or.inr (by omega)) (by omega) (by omega)
+
+private theorem SampledDestination.push_valid {s y : Data 84} {x : Instance} {target : Fin
+  x.states}
+    {copies bound : ℕ} (h : SampledDestination s y x target copies bound)
+    (hBefore : ValidCache s (destinationLayout s) x.states copies target.val (s.regs newCount)
+      bound)
+    (hframe : BankFrame (destinationLayout s) x.states copies target.val (s.regs newCount) s y) :
+    ValidCache y (destinationLayout s) x.states copies (target.val + 1) (y.regs newCount) bound
+      := by
+  have hp := hBefore.transport hframe
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  · intro i hi j hj
+    by_cases hlt : i < s.regs newCount
+    · exact hp.words i hlt j hj
+    · exact h.words i (Nat.le_of_not_gt hlt) hi j hj
+  · intro i hi r hr
+    rcases Nat.lt_succ_iff_lt_or_eq.mp hi with hl | rfl
+    · exact (hp.bank_ends i hl r hr).trans h.stored_lo
+    · exact h.bank_ends r hr
+  · rw [Finset.sum_range_succ, hp.stored_eq, h.count]
+    exact Nat.add_sub_of_le h.stored_lo
+  · intro i hi
+    rcases Nat.lt_succ_iff_lt_or_eq.mp hi with hl | rfl
+    · exact hp.rate_matches i hl
+    · exact h.rate_matches
+  · intro i hi
+    rcases Nat.lt_succ_iff_lt_or_eq.mp hi with hl | rfl
+    · exact hp.rate_bound i hl
+    · exact h.rate_bound
+
+private def stagingSteps (states copies occupied : ℕ) : ℕ :=
+  (28 * states + 13) * copies + 18 * (2 * occupied) + 4
+
+private theorem stageAndFinish_law (x : Instance) (p t w depth : ℕ) (s : Data 84)
+    (target : Fin x.states) (prior : Rate)
+    (hp : ParametersLoaded x p t s)
+    (hwidth : countNFAWordWidth x p t ≤ w) (hBounded : s.Bounded w)
+    (hg : WorkspaceBounds s x (cubicParameters x p))
+    (hCopies : s.regs replicas = (cubicParameters x p).batchSize * (cubicParameters x p).batches)
+    (hTarget : s.regs dest = target.val) (hDepth : depth < x.length)
+    (hOld : s.regs oldCount < (cubicParameters x p).sampleCap)
+    (hNew : s.regs newCount ≤ s.regs total) (hTotal : s.regs total < (cubicParameters x
+      p).sampleCap)
+    (hCache : ValidCache s (activeLayout s) x.states
+      ((cubicParameters x p).batchSize * (cubicParameters x p).batches)
+      x.states (s.regs oldCount) (rateMultiplierBound x (cubicParameters x p) ^ depth))
+    (hRows : WitnessRows x s (s.regs oldCount))
+    (hPrior : prior.num ≤ rateMultiplierBound x (cubicParameters x p) ^ depth ∧
+      prior.den ≤ rateMultiplierBound x (cubicParameters x p) ^ depth)
+    (hNum : s.regs priorNum = prior.num) (hDen : s.regs priorDen = prior.den) :
+    let params := cubicParameters x p
+    let copies := s.regs replicas
+    let used := s.regs oldCount
+    ExecRandLaw w stageAndFinish s
+      (fun y => SampledDestination s y x target copies (rateMultiplierBound x params ^ (depth +
+        1)))
+      (stagingSteps x.states copies used + remainingDestinationSteps x.states copies used)
+      (4 * used)
+      (fun y => readState x.states copies (destinationLayout s) y target.val)
+      (ProbComp.eval (referenceState x params s target prior (cubic_batch_pos x p))) := by
+  let params := cubicParameters x p
+  let copies := s.regs replicas
+  let used := s.regs oldCount
+  let draw := stageReferences prior copies (referenceEntries x target copies s)
+  let κ (staged : List (List ℕ)) :=
+    let next := stagedRate params prior (cubic_batch_pos x p) staged
+    ProbComp.eval ((fun kept : List (List ℕ) =>
+      (⟨next, (kept.map (List.map (decodeWitness x s))).toArray⟩ :
+        StateSamples (Vector Bool x.states))) <$> finishReferences prior next staged)
+  have he := stageNative_law x p t w depth s target prior hp hwidth hBounded hg hCopies hTarget
+    hOld hCache hRows hDepth.le hPrior hNum hDen
+  have he' : ExecRandLaw w stageDestination s
+      (StagePrefix s (s.regs stageSamples) (s.regs stageMeta) (2 * used) copies)
+      (stagingSteps x.states copies used) (2 * used) (stagedPrefix (s.regs stageMeta) copies)
+      (ProbComp.eval draw) := by
+    simpa only [draw, stagingSteps, copies, used, hCopies] using he
+  have hs := ExecRandLaw.seq (κ := κ) (R₂ := 2 * used)
+    (he'.withRegisterFrame.withBounded hBounded).withSupport (fun u ⟨⟨⟨hu, hr⟩, hb⟩, hsup⟩ => by
+      have hEntries (r : ℕ) (hr : r < copies) :
+          ∀ entry ∈ referenceEntries x target copies s r, entry.1 < 2 * used :=
+        (referenceEntries_limits x target s copies used
+          (rateMultiplierBound x params ^ depth) r
+          (by simpa only [copies, used, hCopies] using hCache) hr).2
+      have hh := stageReferences_usesIDs prior copies (referenceEntries x target copies s)
+        (2 * used) (stagedPrefix (s.regs stageMeta) copies u) hEntries hsup
+      exact updateAndFinish_law x p t w depth s u target prior hp hwidth hb hg hCopies hTarget
+        hDepth hOld hNew hTotal hPrior hNum hDen
+        (fun i hi => hr i (stageDestination_fixed i hi)) hu hh)
+  have hlaw : (ProbComp.eval draw).bind κ =
+      ProbComp.eval (referenceState x params s target prior (cubic_batch_pos x p)) := by
+    simp only [referenceState, ProbComp.eval_bind, κ, draw, copies, hCopies, bind_pure_comp]
+    rfl
+  exact (hs.congr_law hlaw).mono (fun _ h => h) le_rfl (by omega)
+
+private theorem SampledDestination.transport_input {x : Instance} {target : Fin x.states}
+    {s u y : Data 84} {copies bound : ℕ}
+    (h : SampledDestination u y x target copies bound) (hmem : u.mem = s.mem)
+    (hr : ∀ i, LayerFixed i ∨ i = newCount ∨ i = total → u.regs i = s.regs i) :
+    SampledDestination s y x target copies bound := by
+  have hL (i : Fin 84) (hi : LayerFixed i) := hr i (Or.inl hi)
+  have hnc := hr newCount (by decide)
+  have ho := hL oldCount (by decide)
+  have ht := hr total (by decide)
+  have hc := hL newCache (by decide)
+  have hm := hL newMeta (by decide)
+  have hd := hL newRates (by decide)
+  have hl := hL stageSamples (by decide)
+  have hLayout := destinationLayout_fixed hL
+  exact ⟨by simpa only [hnc] using h.stored_lo,
+    by simpa only [hnc, ho] using h.stored_hi,
+    by simpa only [hnc, ht] using h.total_eq,
+    by simpa only [hnc, hLayout] using h.count,
+    by simpa only [hnc, hc] using h.words,
+    by simpa only [hLayout] using h.bank_ends,
+    by simpa only [hLayout, hd] using h.rate_matches,
+    by simpa only [hLayout] using h.rate_bound,
+    by simpa only [hmem, hl, hc, hnc, hm, hd] using h.frame⟩
+
+private def destinationSteps (states copies occupied : ℕ) : ℕ :=
+  (22 * states + 14) + (stagingSteps states copies occupied +
+    remainingDestinationSteps states copies occupied)
+
+private theorem sampleOneDestination_law (x : Instance) (p t w depth : ℕ) (s : Data 84)
+    (target : Fin x.states) (hp : ParametersLoaded x p t s)
+    (hwidth : countNFAWordWidth x p t ≤ w) (hs : s.Bounded w)
+    (hg : WorkspaceBounds s x (cubicParameters x p))
+    (hCopies : s.regs replicas = (cubicParameters x p).batchSize * (cubicParameters x p).batches)
+    (hTarget : s.regs dest = target.val) (hDepth : depth < x.length)
+    (hcols : TransitionColumns x s)
+    (hLiveFits : Fits w (s.regs liveRow + x.states))
+    (hLive : ∀ i : Fin x.states, s.mem (s.regs liveRow + i.val) =
+      (x.reachableAtLength depth i).toNat)
+    (hOld : s.regs oldCount < (cubicParameters x p).sampleCap)
+    (hNew : s.regs newCount ≤ s.regs total) (hTotal : s.regs total < (cubicParameters x
+      p).sampleCap)
+    (hBank : ValidCache s (activeLayout s) x.states (s.regs replicas) x.states (s.regs oldCount)
+      (rateMultiplierBound x (cubicParameters x p) ^ depth))
+    (hRows : WitnessRows x s (s.regs oldCount)) :
+    let params := cubicParameters x p
+    let copies := s.regs replicas
+    let used := s.regs oldCount
+    ExecRandLaw w sampleOneDestination s
+      (fun y => SampledDestination s y x target copies (rateMultiplierBound x params ^ (depth +
+        1)))
+      (destinationSteps x.states copies used) (4 * used)
+      (fun y => readState x.states copies (destinationLayout s) y target.val)
+      (ProbComp.eval (sampleCachedState x params
+        (readLayer x.states copies x.states (activeLayout s) s).rows depth target)) := by
+  let params := cubicParameters x p
+  let copies := s.regs replicas
+  let used := s.regs oldCount
+  let rows := (readLayer x.states copies x.states (activeLayout s) s).rows
+  let prior := cachedPredecessorRate x rows depth target
+  obtain ⟨u, hcode, hmem, hNum, hDen, hbound⟩ := priorNative_spec x p t w depth s target hp
+    hwidth hs
+    hg hTarget hDepth.le hcols hLiveFits hLive hBank
+  have hRegs (i : Fin 84) (hi : LayerFixed i ∨ i = newCount ∨ i = total) :
+      u.regs i = s.regs i := hcode.regs_eq (computePrior_fixed i hi)
+  have hL (i : Fin 84) (hi : LayerFixed i) := hRegs i (Or.inl hi)
+  have hrel : BankFrame (activeLayout s) x.states copies x.states used s u :=
+    ⟨fun a _ _ => congrFun hmem a, fun a _ _ => congrFun hmem a, fun a _ _ => congrFun hmem a⟩
+  have hBank' := hBank.transport hrel
+  have hRows' : WitnessRows x u (u.regs oldCount) := by
+    intro i hi b j
+    have he : readCacheRow x.states (u.regs oldCache) i u =
+        readCacheRow x.states (s.regs oldCache) i s := by
+      funext a
+      simp only [readCacheRow, hL oldCache (by decide), hmem]
+    rw [hL witnesses (by decide), hmem, he]
+    exact hRows i (by rwa [hL oldCount (by decide)] at hi) b j
+  have hCore := stageAndFinish_law x p t w depth u target prior (hp.transfer hL) hwidth
+    (hcode.bounded hs) (hg.transfer hL) ((hL replicas (by decide)).trans hCopies)
+    ((hL dest (by decide)).trans hTarget) hDepth (by rwa [hL oldCount (by decide)])
+    (by rwa [hRegs newCount (by decide), hRegs total (by decide)])
+    (by rwa [hRegs total (by decide)]) (by
+      simpa only [activeLayout_fixed hL, hL oldCount (by decide), copies, used, hCopies] using
+        hBank')
+    hRows' hbound hNum hDen
+  have hLaw : referenceState x params u target prior (cubic_batch_pos x p) =
+      sampleCachedState x params rows depth target := by
+    have hh := referenceState_eq x params u target depth (u.regs oldCount)
+      (rateMultiplierBound x params ^ depth) (cubic_batch_pos x p)
+      (by simpa only [activeLayout_fixed hL, hL oldCount (by decide), copies, used, hCopies]
+        using hBank') hRows'
+    dsimp only at hh
+    rwa [← hCopies, activeLayout_fixed hL, readLayer_rows_transport hBank hrel] at hh
+  have hLaw' := hCore.congr_law (congrArg ProbComp.eval hLaw)
+  have hpost := hLaw'.mono (fun _ h => h.transport_input hmem hRegs) le_rfl le_rfl
+  change ExecRandLaw w (.seq computePrior stageAndFinish) s _ _ _ _ _
+  simpa only [hL oldCount (by decide), hL replicas (by decide), destinationLayout_fixed hL,
+    destinationSteps] using ExecRandLaw.seq_det hcode hpost
 
 end Cslib.Complexity.SharpNFA

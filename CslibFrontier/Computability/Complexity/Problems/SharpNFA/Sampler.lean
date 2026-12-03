@@ -1225,6 +1225,21 @@ private def initialSamples (x : Instance) (count : ℕ) : CoreSamples x :=
 def initialCachedSamples (x : Instance) (count : ℕ) : SampleBanks (Vector Bool x.states) :=
   initialSamplesWith x count (PrefixSample.initial x).row
 
+/-- The initial cache stores one empty-prefix membership row per replica at the start state. -/
+theorem initialCachedSamples_layout (x : Instance) (copies : ℕ) :
+    initialCachedSamples x copies =
+      ⟨((List.range x.states).map fun i =>
+        (⟨Rate.one, Array.replicate copies (if i = x.start.val then
+          [Vector.ofFn fun j : Fin x.states => decide (x.start.val = j.val)] else [])⟩ :
+            StateSamples (Vector Bool x.states))).toArray, copies⟩ := by
+  simp only [initialCachedSamples, initialSamplesWith, List.map_toArray, PrefixSample.initial]
+  rw [← List.map_coe_finRange_eq_range, List.map_map]
+  apply congrArg (fun ls : List (StateSamples (Vector Bool x.states)) =>
+    SampleBanks.mk ls.toArray copies)
+  apply congrArg (List.map · (List.finRange x.states))
+  funext i
+  simp only [Function.comp_apply, Fin.val_inj]
+
 private theorem initialCachedSamples_eq (x : Instance) (count : ℕ) :
     initialCachedSamples x count = (initialSamples x count).map PrefixSample.row := by
   simp only [initialCachedSamples, initialSamples, initialSamplesWith, SampleBanks.map,
@@ -1266,6 +1281,29 @@ def runCoreRate (x : Instance) (params : SamplerParameters) : ProbComp (Option R
 def runCachedCoreRate (x : Instance) (params : SamplerParameters) : ProbComp (Option Rate) :=
   runCoreRateWith x params (sampleCachedLayer x params)
     (initialCachedSamples x (params.batchSize * params.batches))
+
+/-- On a nonempty slice the cached core starts with the empty prefix and iterates the capped
+layer sampler before reading the accepting state's rate. -/
+theorem runCachedCoreRate_of_live (x : Instance) (params : SamplerParameters)
+    (hlive : x.reachableAtLength x.length x.accept = true) :
+    runCachedCoreRate x params =
+      (fun last : Option (SampleBanks (Vector Bool x.states)) =>
+        last.map fun samples => (samples.rows[x.accept.val]?.map StateSamples.rate).getD Rate.one)
+      <$> (List.range x.length).foldlM (sampleCachedLayer x params)
+        (let init := initialCachedSamples x (params.batchSize * params.batches)
+         if init.total < params.sampleCap then some init else none) := by
+  simp only [runCachedCoreRate, runCoreRateWith, hlive, Bool.not_true, Bool.false_eq_true,
+    ite_false, SampleBanks.trim]
+  congr 1
+  funext last
+  apply Option.map_congr
+  intro samples _
+  cases samples.rows[x.accept.val]? <;> rfl
+
+/-- An aborted cached run draws no further samples. -/
+theorem sampleCachedLayer_none (x : Instance) (params : SamplerParameters) (d : ℕ) :
+    sampleCachedLayer x params none d = pure none := by
+  simp only [sampleCachedLayer, sampleLayerWith]
 
 /-- Erasing the words from the retained sample records preserves the core's output law.
 Extension, thinning, and the cap use only the retained reachability rows and the rates. -/
