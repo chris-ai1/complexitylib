@@ -9,6 +9,7 @@ module
 
 public import CslibFrontier.Computability.Complexity.Problems.SharpNFA.Canonical
 public import CslibFrontier.Init
+public import CslibFrontier.Languages.Probabilistic.ExpectReal
 public import CslibFrontier.Languages.Probabilistic.Rational
 public import CslibFrontier.Probability.IID
 import CslibFrontier.Probability.PMF.Expect
@@ -231,5 +232,107 @@ theorem correctedBlock_at_nfa_root_le {R : Type} [DecidableEq R] (replicas : Fin
     exact_mod_cast x.sum_lastShared_wordCounts_le u target
   refine (correctedBlock_at_root_le replicas language coeff _ (fun u _ => hsum u)).trans_eq ?_
   ring
+
+/-- The centered pair contribution with a multiplier on the product of its two atoms. -/
+noncomputable def correctedPair (factor left right : ℝ) : ℝ :=
+  factor * left * right - left - right + 1
+
+/-- Independent draws preserve the formula for a corrected pair after taking means. -/
+theorem expectReal_correctedPair_independent {α β : Type}
+    (m : ProbComp α) (n : ProbComp β) (f : α → ℝ) (g : β → ℝ) (factor : ℝ) :
+    m.expectReal (fun a => n.expectReal (fun b => correctedPair factor (f a) (g b))) =
+      correctedPair factor (m.expectReal f) (n.expectReal g) := by
+  have he (a : α) : n.expectReal (fun b => correctedPair factor (f a) (g b)) =
+      correctedPair factor (f a) (n.expectReal g) := by
+    simp only [correctedPair, ProbComp.expectReal_add, ProbComp.expectReal_sub,
+      ProbComp.expectReal_mul_left, ProbComp.expectReal_const]
+  simp only [he]
+  have hform : (fun a => correctedPair factor (f a) (n.expectReal g)) =
+      fun a => (factor * (n.expectReal g)) * f a - f a - n.expectReal g + 1 := by
+    funext a
+    unfold correctedPair
+    ring
+  rw [hform, ProbComp.expectReal_add, ProbComp.expectReal_sub, ProbComp.expectReal_sub,
+    ProbComp.expectReal_mul_left, ProbComp.expectReal_const, ProbComp.expectReal_const]
+  unfold correctedPair
+  ring
+
+/-- A normalized atom keeps its mean under one thinning phase. -/
+theorem expectReal_atom_thin {prior next : ℚ} (hp : 0 < prior) (hn : 0 < next)
+    (hle : next ≤ prior) (present : Bool) :
+    (ProbComp.bernoulliRat (next / prior)).expectReal
+      (fun keep => atom next (present && keep)) = atom prior present := by
+  rw [ProbComp.expectReal_eq_tsum, tsum_fintype]
+  exact atom_thin_mean hp hn hle present
+
+/-- A pair with separate coins transfers back with its fixed multiplier. -/
+theorem expectReal_correctedPair_thin_distinct {prior next prior' next' : ℚ}
+    (hp : 0 < prior) (hn : 0 < next) (hle : next ≤ prior)
+    (hp' : 0 < prior') (hn' : 0 < next') (hle' : next' ≤ prior')
+    (present present' : Bool) (coefficient : ℝ) :
+    (ProbComp.bernoulliRat (next / prior)).expectReal (fun keep =>
+      (ProbComp.bernoulliRat (next' / prior')).expectReal (fun keep' =>
+        correctedPair coefficient (atom next (present && keep))
+          (atom next' (present' && keep')))) =
+      correctedPair coefficient (atom prior present) (atom prior' present') := by
+  rw [expectReal_correctedPair_independent, expectReal_atom_thin hp hn hle present,
+    expectReal_atom_thin hp' hn' hle' present']
+
+private theorem correctedPair_same (p : ℚ) (hp : 0 < p) (factor : ℝ) (flag : Bool) :
+    correctedPair (factor * p) (atom p flag) (atom p flag) =
+      (factor - 2) * atom p flag + 1 := by
+  unfold correctedPair
+  calc
+    _ = factor * ((p : ℝ) * atom p flag ^ 2) - atom p flag - atom p flag + 1 := by ring
+    _ = _ := by rw [rate_mul_atom_sq p hp flag]; ring
+
+/-- A shared atom pair transfers back when the multiplier uses the current phase rate. -/
+theorem expectReal_correctedPair_thin_shared {prior next : ℚ} (hp : 0 < prior) (hn : 0 < next)
+    (hle : next ≤ prior) (present : Bool) (factor : ℝ) :
+    (ProbComp.bernoulliRat (next / prior)).expectReal (fun keep =>
+      correctedPair (factor * next) (atom next (present && keep)) (atom next (present && keep))) =
+      correctedPair (factor * prior) (atom prior present) (atom prior present) := by
+  simp only [correctedPair_same next hn factor, correctedPair_same prior hp factor,
+    ProbComp.expectReal_add, ProbComp.expectReal_mul_left, ProbComp.expectReal_const,
+    expectReal_atom_thin hp hn hle present]
+
+/-- The corrected block score is a sum of corrected pairs, with unit multipliers across replicas. -/
+theorem correctedBlock_eq_sum_pairs {R W : Type} [DecidableEq R]
+    (replicas : Finset R) (words : Finset W) (a : R → W → ℝ) (factor : W → W → ℝ) :
+    correctedBlock replicas words a factor =
+      ∑ r ∈ replicas, ∑ s ∈ replicas, ∑ w ∈ words, ∑ v ∈ words,
+        correctedPair (if r = s then factor w v else 1) (a r w) (a s v) := by
+  unfold correctedBlock
+  refine Finset.sum_congr rfl fun r hr => ?_
+  rw [← Finset.sum_erase_add _ _ hr, add_comm]
+  congr 1
+  · refine Finset.sum_congr rfl fun s hs => ?_
+    have hne : r ≠ s := Ne.symm (Finset.mem_erase.mp hs).1
+    have hpair (w v : W) : correctedPair 1 (a r w) (a s v) = (a r w - 1) * (a s v - 1) := by
+      unfold correctedPair
+      ring
+    simp only [ite_eq_right hne, hpair, ← Finset.mul_sum, ← Finset.sum_mul, centeredReplica]
+  · have hpair (w v : W) : correctedPair (factor w v) (a r w) (a r v) =
+        (factor w v * a r w - 1) * a r v - (a r w - 1) := by
+      unfold correctedPair
+      ring
+    simp only [ite_true, hpair, Finset.sum_sub_distrib, Finset.sum_const, nsmul_eq_mul,
+      ← Finset.mul_sum, centeredReplica, mul_sub]
+
+/-- Termwise transfer of corrected pairs transfers the signed block score. -/
+theorem expectReal_correctedBlock_eq_of_pairs {Ω R W : Type} [DecidableEq R]
+    (program : ProbComp Ω) (replicas : Finset R) (words : Finset W)
+    (contribution : Ω → R → W → ℝ) (factor : Ω → W → W → ℝ)
+    (previous : R → W → ℝ) (previousFactor : W → W → ℝ)
+    (hpairs : ∀ r ∈ replicas, ∀ s ∈ replicas, ∀ w ∈ words, ∀ v ∈ words,
+      program.expectReal (fun outcome => correctedPair (if r = s then factor outcome w v else 1)
+        (contribution outcome r w) (contribution outcome s v)) =
+      correctedPair (if r = s then previousFactor w v else 1) (previous r w) (previous s v)) :
+    program.expectReal (fun outcome =>
+      correctedBlock replicas words (contribution outcome) (factor outcome)) =
+      correctedBlock replicas words previous previousFactor := by
+  simp only [correctedBlock_eq_sum_pairs, ProbComp.expectReal_sum]
+  exact Finset.sum_congr rfl fun r hr => Finset.sum_congr rfl fun s hs =>
+    Finset.sum_congr rfl fun w hw => Finset.sum_congr rfl fun v hv => hpairs r hr s hs w hw v hv
 
 end Cslib.Complexity.SharpNFA

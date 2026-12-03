@@ -8,6 +8,7 @@ module
 -- upstream: candidate
 
 public import CslibFrontier.Crypto.Protocols.SSP.Basic
+import CslibFrontier.Languages.Probabilistic.ExpectReal
 import CslibFrontier.Languages.Probabilistic.Oracle.Vector
 import CslibFrontier.Languages.Probabilistic.RandomOracle
 
@@ -245,18 +246,11 @@ section LazyBridge
 
 open Probability
 
-private theorem support_finite_probComp {α : Type} (p : ProbComp α) : p.support.Finite := by
-  induction p using OracleComp.induction with
-  | pure a => simp [OracleComp.support]
-  | query_bind k cont ih =>
-    rw [OracleComp.support, OracleComp.supportWith_freeMBind, OracleComp.supportWith_query]
-    simpa only [Set.biUnion_univ] using Set.finite_iUnion ih
-
 private def EvalSupport {α : Type} (p : ProbComp α) : Type :=
   { a : α // a ∈ p.eval.support }
 
 private instance {α : Type} (p : ProbComp α) : Finite (EvalSupport p) :=
-  (ProbComp.support_eval p ▸ support_finite_probComp p).to_subtype
+  (ProbComp.support_eval p ▸ ProbComp.finite_support p).to_subtype
 
 private noncomputable def evalSupportPMF {α : Type} (p : ProbComp α) : PMF (EvalSupport p) :=
   ⟨fun x => p.eval x.val, by
