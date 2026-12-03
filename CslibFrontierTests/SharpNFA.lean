@@ -109,6 +109,21 @@ example : ∃ y, ExecWithin 4 witnessScan ambiguousCache y 53 ∧ y.regs 4 = 2 :
     (by decide +kernel) (by decide +kernel) (by decide +kernel)
   exact ⟨y, hy, hout.trans (by decide +kernel)⟩
 
+private def ambiguousRowCache : Data 14 :=
+  ⟨![0, 4, 0, 0, 0, 0, 0, 0, 0, 4, 20, 4, 0, 0],
+    fun address => if address ∈ [1, 2, 8, 12, 17, 18] then 1 else 0⟩
+
+example : ∃ y, ExecWithin 5 witnessRow ambiguousRowCache y 244 ∧
+    y.mem 20 = 0 ∧ y.mem 21 = 0 ∧ y.mem 22 = 0 ∧ y.mem 23 = 2 := by
+  let row := ambiguous.reachable [false]
+  obtain ⟨y, hy, hv, _⟩ := witnessRow_predecessors (w := 5) ambiguous row false
+    ambiguousRowCache rfl rfl (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  exact ⟨y, hy, (hv ⟨0, by decide +kernel⟩).trans (by decide +kernel),
+    (hv ⟨1, by decide +kernel⟩).trans (by decide +kernel),
+    (hv ⟨2, by decide +kernel⟩).trans (by decide +kernel),
+    (hv ⟨3, by decide +kernel⟩).trans (by decide +kernel)⟩
+
 end Cslib.Complexity.SharpNFA
 
 namespace Cslib.WordRAM
