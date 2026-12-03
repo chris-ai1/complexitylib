@@ -121,6 +121,16 @@ theorem withPreserves {i : Fin r} (h : ExecRandLaw w c x P T R f μ) (hi : c.Pre
     ExecRandLaw w c x (fun y => P y ∧ y.regs i = x.regs i) T R f μ :=
   h.withRegisterFrame.mono (fun _ ⟨hP, hframe⟩ => ⟨hP, hframe i hi⟩) le_rfl le_rfl
 
+/-- Observations that agree on all supported final states have the same law. -/
+theorem congr_observation (h : ExecRandLaw w c x P T R f μ) (g : Data r → α)
+    (hg : ∀ y, P y → g y = f y) :
+    ExecRandLaw w c x P T R g μ := by
+  obtain ⟨m, hm, hq, hsup, hlaw⟩ := h
+  refine ⟨m, hm, hq, hsup, ?_⟩
+  rw [← hlaw, ProbComp.eval_map, ProbComp.eval_map]
+  exact Probability.PMF.map_congr_on_support _ _ _ fun z hz =>
+    hg z.1 (hsup z (ProbComp.support_eval _ ▸ hz)).1
+
 /-- Renaming along an injective register map `ρ`: the renamed code observes the registers that `ρ`
 chooses and keeps the others. -/
 theorem rename {r' : ℕ} {ρ : Fin r → Fin r'} (hρ : ρ.Injective) {x' : Data r'}

@@ -201,15 +201,20 @@ private def computePrior : Code .standard 84 := ram[
   ⟪callMinimum⟫;
   priorNum ← arg0; priorDen ← arg1 ]
 
-private def stageSource : Code .standard 84 := ram[
+private def loadSourceBank : Code .standard 84 := ram[
   addr ← source + source; addr ← oldRates + addr; arg2 ← *addr; addr ← addr + one; arg3 ← *addr;
   metaAddr ← source * replicas; metaAddr ← metaAddr + replica; metaAddr ← metaAddr + metaAddr;
   metaAddr ← oldMeta + metaAddr;
   sample ← *metaAddr; metaAddr ← metaAddr + one; sampleEnd ← *metaAddr;
   sampleEnd ← sample + sampleEnd; arg8 ← sample + sample; arg11 ← sampleEnd + sampleEnd;
   arg0 ← priorNum; arg1 ← priorDen; arg9 ← stageCount; arg10 ← one;
-  arg12 ← witnesses + dest; arg13 ← m; arg14 ← source + one;
-  ⟪callThinTagged⟫; stageCount ← arg9; source ← source + one ]
+  arg12 ← witnesses + dest; arg13 ← m; arg14 ← source + one ]
+
+private def advanceSource : Code .standard 84 := ram[
+  stageCount ← arg9; source ← source + one ]
+
+private def stageSource : Code .standard 84 :=
+  .seq loadSourceBank (.seq callThinTagged advanceSource)
 
 private def stageDestination : Code .standard 84 := ram[
   replica ← zero; stageCount ← stageSamples;
@@ -1427,5 +1432,188 @@ theorem countNFAProgram_halts_empty (x : Instance) (p t w : ℕ) (hn : 0 < x.len
   obtain ⟨hhalt, _, _, hlaw⟩ := h.program 10 hb
     (fun cfg => match cfg with | .halted v _ => v | _ => 0) (fun _ _ => rfl)
   exact ⟨hhalt, hlaw.trans (congrArg PMF.pure hv)⟩
+
+private def sourceRateAddress (s : Data 84) : ℕ :=
+  s.regs oldRates + (s.regs source + s.regs source)
+
+private def sourceMetaAddress (s : Data 84) : ℕ :=
+  let slot := s.regs source * s.regs replicas + s.regs replica
+  s.regs oldMeta + (slot + slot)
+
+private structure SourceBankInputs (s y : Data 84) (start count : ℕ) : Prop where
+  priorNum_eq : y.regs arg0 = s.regs priorNum
+  priorDen_eq : y.regs arg1 = s.regs priorDen
+  rateNum_eq : y.regs arg2 = s.mem (sourceRateAddress s)
+  rateDen_eq : y.regs arg3 = s.mem (sourceRateAddress s + 1)
+  inputStart_eq : y.regs arg8 = 2 * start
+  inputEnd_eq : y.regs arg11 = 2 * (start + count)
+  outputCursor_eq : y.regs arg9 = s.regs stageCount
+  one_eq : y.regs arg10 = 1
+  tagBase_eq : y.regs arg12 = s.regs witnesses + s.regs dest
+  stride_eq : y.regs arg13 = s.regs m
+  wanted_eq : y.regs arg14 = s.regs source + 1
+
+private theorem loadSourceBank_spec (s : Data 84) (w start count : ℕ)
+    (hone : s.regs one = 1) (hstart : s.mem (sourceMetaAddress s) = start)
+    (hcount : s.mem (sourceMetaAddress s + 1) = count)
+    (hRate : Fits w (sourceRateAddress s + 1)) (hMeta : Fits w (sourceMetaAddress s + 1))
+    (hEnd : Fits w (2 * (start + count))) (hBase : Fits w (s.regs witnesses + s.regs dest))
+    (hWanted : Fits w (s.regs source + 1)) :
+    ∃ y, ExecWithin w loadSourceBank s y 22 ∧ y.mem = s.mem ∧
+      SourceBankInputs s y start count := by
+  have hFitAr := hRate.of_le (Nat.le_succ (sourceRateAddress s))
+  have hFitAm := hMeta.of_le (Nat.le_succ (sourceMetaAddress s))
+  unfold sourceRateAddress at hRate hFitAr
+  unfold sourceMetaAddress at hMeta hFitAm hstart hcount
+  have hFit : Fits w (max (sourceRateAddress s + 1)
+      (max (sourceMetaAddress s + 1) (2 * (start + count)))) :=
+    max_lt_iff.mpr ⟨hRate, max_lt_iff.mpr ⟨hMeta, hEnd⟩⟩
+  dsimp only [sourceRateAddress, sourceMetaAddress] at hFit
+  apply WP.exists_execWithin
+  unfold loadSourceBank
+  wram_exec (disch := exact hFit.of_le (by omega))
+    [hone, hFitAr, hFitAm, hstart, hcount, hBase, hWanted]
+  refine ⟨rfl, ?_⟩
+  constructor <;> wram_simp [sourceRateAddress, sourceMetaAddress, two_mul]
+
+private theorem stageSource_law (s : Data 84) (p q : Rate) (w start count output : ℕ)
+    (flags : List Bool) (retained : List ℕ)
+    (hone : s.regs one = 1) (hstart : s.mem (sourceMetaAddress s) = start)
+    (hcount : s.mem (sourceMetaAddress s + 1) = count)
+    (hpnum : s.regs priorNum = p.num) (hpden : s.regs priorDen = p.den)
+    (hqnum : s.mem (sourceRateAddress s) = q.num) (hqden : s.mem (sourceRateAddress s + 1) = q.den)
+    (hRate : Fits w (sourceRateAddress s + 1)) (hMeta : Fits w (sourceMetaAddress s + 1))
+    (hWanted : Fits w (s.regs source + 1)) (hlen : flags.length = 2 * count)
+    (hFirst : Fits w (2 * start + flags.length))
+    (hCursor : s.regs stageCount = output + retained.length)
+    (htags : ∀ i (hi : i < flags.length),
+      decide (s.mem (s.regs witnesses + s.regs dest + (2 * start + i) * s.regs m) =
+        s.regs source + 1) = flags[i])
+    (hpre : Block.HoldsList output retained s.mem)
+    (hbefore : s.regs witnesses + s.regs dest + (2 * start + flags.length) * s.regs m < output)
+    (houtput : Fits w (output + retained.length + flags.length))
+    (hn : Fits w (p.num * q.den)) (hd : Fits w (q.num * p.den)) :
+    ExecRandLaw w stageSource s (fun y =>
+      y.regs source = s.regs source + 1 ∧ output + retained.length ≤ y.regs stageCount ∧
+      y.regs stageCount ≤ output + retained.length + flags.length ∧
+      Modifies (Block.mk (output + retained.length) flags.length).footprint s.mem y.mem)
+      (26 + 18 * flags.length) flags.length (openedOutput stageCount output)
+      (thinDistribution p q (witnessReferences (2 * start) flags) retained) := by
+  have hEnd : Fits w (2 * (start + count)) := by rwa [Nat.mul_add, ← hlen]
+  have hBase : Fits w (s.regs witnesses + s.regs dest) := houtput.of_le (by omega)
+  obtain ⟨mid, hmid, hmem, hin⟩ :=
+    loadSourceBank_spec s w start count hone hstart hcount hRate hMeta hEnd hBase hWanted
+  let ρ : Fin 17 → Fin 84 := Fin.castLE (by decide)
+  have hρ : Function.Injective ρ := Fin.castLE_injective _
+  let sub := mid.comap ρ
+  have hmi : sub.mem = s.mem := hmem
+  have htin : ∀ i (hi : i < flags.length),
+      decide (sub.mem (s.regs witnesses + s.regs dest + (2 * start + i) * s.regs m) =
+        s.regs source + 1) = flags[i] := by
+    simpa only [hmi] using htags
+  have hprefix : Block.HoldsList output retained sub.mem := hmi.symm ▸ hpre
+  have hstop : sub.regs 11 = 2 * start + flags.length := by
+    change mid.regs arg11 = _
+    rw [hin.inputEnd_eq, hlen, Nat.mul_add]
+  have hcore := thinTagged_law_from p q flags retained sub
+    (hin.priorNum_eq.trans hpnum) (hin.priorDen_eq.trans hpden)
+    (hin.rateNum_eq.trans hqnum) (hin.rateDen_eq.trans hqden)
+    hin.one_eq hin.inputStart_eq hstop hin.tagBase_eq hin.stride_eq hin.wanted_eq
+    (hin.outputCursor_eq.trans hCursor) htin hprefix hFirst hbefore houtput hn hd
+  have hcall := hcore.rename hρ
+  have hmidSource : mid.regs source = s.regs source :=
+    hmid.regs_eq (by decide)
+  have hmidOne : mid.regs one = 1 := (hmid.regs_eq (by decide)).trans hone
+  have h :
+      ExecRandLaw w stageSource s (fun y =>
+        y.regs source = s.regs source + 1 ∧ output + retained.length ≤ y.regs stageCount ∧
+        y.regs stageCount ≤ output + retained.length + flags.length ∧
+        Modifies (Block.mk (output + retained.length) flags.length).footprint s.mem y.mem ∧
+        y.regs stageCount = y.regs arg9) (22 + ((18 * flags.length + 2) + 2)) flags.length
+        (openedOutput arg9 output)
+        (thinDistribution p q (witnessReferences (2 * start) flags) retained) := by
+    unfold stageSource callThinTagged
+    apply ExecRandLaw.seq_det hmid
+    apply ExecRandLaw.seq_det_right (T₁ := 18 * flags.length + 2) (T₂ := 2) hcall
+    rintro z ⟨small, ⟨_, hlo, hhi, hmodify⟩, rfl⟩
+    let extended := small.extend ρ mid
+    have hsmall : extended.regs arg9 = small.regs 9 :=
+      Data.extend_regs_of_eq hρ _ _ _ _ rfl
+    have hsrc : extended.regs source = s.regs source := by
+      exact (Data.extend_castLE_regs_of_le small mid source (by decide)).trans hmidSource
+    have hone' : extended.regs one = 1 := by
+      exact (Data.extend_castLE_regs_of_le small mid one (by decide)).trans hmidOne
+    let y := (extended.set stageCount (extended.regs arg9)).set source (s.regs source + 1)
+    have hfit : Fits w (BinOp.add.eval (extended.regs source) (extended.regs one)) := by
+      simpa only [BinOp.eval, hsrc, hone'] using hWanted
+    refine ⟨y, ?_, ?_, ?_⟩
+    · have hcpy : ExecWithin w (.op (.copy stageCount arg9) : Code .standard 84)
+          extended (extended.set stageCount (extended.regs arg9)) 1 := ExecWithin.copy
+      have hadd : ExecWithin w (.op (.bin .add source source one) : Code .standard 84)
+          (extended.set stageCount (extended.regs arg9)) y 1 := by
+        have hfit' : Fits w (BinOp.add.eval
+            ((extended.set stageCount (extended.regs arg9)).regs source)
+            ((extended.set stageCount (extended.regs arg9)).regs one)) := hfit
+        simpa only [BinOp.eval, Data.set_regs,
+          Function.update_of_ne (by decide : source ≠ stageCount),
+          Function.update_of_ne (by decide : one ≠ stageCount), hsrc, hone', y] using
+          (ExecWithin.bin (d := source) (i := source) (j := one) hfit')
+      exact hcpy.seq hadd
+    · refine ⟨rfl, ?_, ?_, ?_⟩
+      · simpa only [y, Data.set_regs, Function.update_of_ne (by decide : stageCount ≠ source),
+          Function.update_self, hsmall] using hlo
+      · simpa only [y, Data.set_regs, Function.update_of_ne (by decide : stageCount ≠ source),
+          Function.update_self, hsmall] using hhi
+      · refine ⟨?_, rfl⟩
+        simpa only [y, Data.set_mem, extended, Data.extend_mem, hmi] using hmodify
+    · rfl
+  have h' := h.congr_observation (openedOutput stageCount output) (by
+    intro y hy
+    simp [openedOutput, hy.2.2.2.2])
+  exact h'.mono (fun _ ⟨a, b, c, d, _⟩ => ⟨a, b, c, d⟩) (by omega) le_rfl
+
+private theorem computePrior_spec (s : Data 84) (w states bound : ℕ)
+    (live viaFalse viaTrue : ℕ → Bool) (rates : ℕ → Rate)
+    (hm : s.regs m = states) (h1 : Fits w 1) (hn : Fits w states)
+    (hliveFit : Fits w (s.regs liveRow + states))
+    (hfFit : Fits w (s.regs falseColumns + s.regs dest * states + states))
+    (htFit : Fits w (s.regs trueColumns + s.regs dest * states + states))
+    (hrFit : Fits w (s.regs oldRates + 2 * states))
+    (hlive : ∀ i < states, s.mem (s.regs liveRow + i) = if live i then 1 else 0)
+    (hf : ∀ i < states, s.mem (s.regs falseColumns + s.regs dest * states + i) =
+      if viaFalse i then 1 else 0)
+    (ht : ∀ i < states, s.mem (s.regs trueColumns + s.regs dest * states + i) =
+      if viaTrue i then 1 else 0)
+    (hnumbers : ∀ i < states, s.mem (s.regs oldRates + 2 * i) = (rates i).num)
+    (hdenoms : ∀ i < states, s.mem (s.regs oldRates + 2 * i + 1) = (rates i).den)
+    (hbound : 1 ≤ bound) (hproducts : Fits w (bound * bound))
+    (hrates : ∀ i < states, (rates i).num ≤ bound ∧ (rates i).den ≤ bound) :
+    ∃ y, ExecWithin w computePrior s y (22 * states + 14) ∧ y.mem = s.mem ∧
+      y.regs priorNum = (minimumLiveRate states live viaFalse viaTrue rates).num ∧
+      y.regs priorDen = (minimumLiveRate states live viaFalse viaTrue rates).den := by
+  let minimum := minimumLiveRate states live viaFalse viaTrue rates
+  have hoff := hfFit.of_le (by omega : s.regs dest * states ≤ _)
+  have hfa := hfFit.of_le (by omega : s.regs falseColumns + s.regs dest * states ≤ _)
+  have hta := htFit.of_le (by omega : s.regs trueColumns + s.regs dest * states ≤ _)
+  apply WP.exists_execWithin
+  unfold computePrior callMinimum
+  wram_exec [hm, hoff, hfa, hta]
+  have hcall (x : Data 17)
+      (hx7 : x.regs 7 = states) (hx8 : x.regs 8 = s.regs liveRow)
+      (hx9 : x.regs 9 = s.regs falseColumns + s.regs dest * states)
+      (hx10 : x.regs 10 = s.regs trueColumns + s.regs dest * states)
+      (hx11 : x.regs 11 = s.regs oldRates) (hxmem : x.mem = s.mem) :
+      ∃ y, ExecWithin w minimumRateCode x y (22 * states + 6) ∧
+        y.mem = s.mem ∧ y.regs 0 = minimum.num ∧ y.regs 1 = minimum.den := by
+    obtain ⟨y, hy, hmem, hnum, hden⟩ :=
+      minimumRateCode_spec x hx7 h1 hn (hx8 ▸ hliveFit) (hx9 ▸ hfFit) (hx10 ▸ htFit)
+        (hx11 ▸ hrFit) live viaFalse viaTrue rates
+        (by simpa only [hx8, hxmem] using hlive) (by simpa only [hx9, hxmem] using hf)
+        (by simpa only [hx10, hxmem] using ht) (by simpa only [hx11, hxmem] using hnumbers)
+        (by simpa only [hx11, hxmem] using hdenoms) hbound hproducts hrates
+    exact ⟨y, hy, hmem.trans hxmem, hnum, hden⟩
+  wram_call hcall renamed (Fin.castLE_injective _) with y ⟨⟨hmem, hnum, hden⟩, _⟩
+  wram_exec [hnum, hden]
+  exact ⟨hmem, hnum, hden⟩
 
 end Cslib.Complexity.SharpNFA

@@ -11,6 +11,7 @@ public import CslibFrontier.Computability.Complexity.Problems.SharpNFA.Basic
 public import CslibFrontier.Computability.Complexity.Problems.SharpNFA.Rate
 public import CslibFrontier.Languages.Probabilistic.Rational
 public import CslibFrontier.Languages.Probabilistic.Traverse
+import CslibFrontier.Foundations.Control.Monad.MapM
 import CslibFrontier.Languages.Probabilistic.Expect
 import CslibFrontier.Languages.Probabilistic.ExpectReal
 import CslibFrontier.Languages.Probabilistic.Vector
@@ -57,16 +58,28 @@ private structure PrefixSample (x : Instance) where
 private def PrefixSample.initial (x : Instance) : PrefixSample x :=
   ⟨[], Vector.ofFn (fun j => decide (x.start = j)), fun _ => Vector.getElem_ofFn _⟩
 
-private structure Extension (x : Instance) where
-  sample : PrefixSample x
+private structure WitnessExtension (x : Instance) (α : Type) where
+  sample : α
   witnesses : Vector (Option (Fin x.states)) x.states
+
+private abbrev Extension (x : Instance) := WitnessExtension x (PrefixSample x)
+
+private def cachedWitnesses (x : Instance) (row : Vector Bool x.states) (b : Bool) :
+    Vector (Option (Fin x.states)) x.states :=
+  Vector.ofFn (fun j => x.predecessor (fun i => row[i.val]) b j)
+
+private def extendCache {x : Instance} (row : Vector Bool x.states) (b : Bool) :
+    WitnessExtension x (Vector Bool x.states) :=
+  let witnesses := cachedWitnesses x row b
+  ⟨witnesses.map Option.isSome, witnesses⟩
 
 -- Materialize both the witness row and the next membership row before traversing destinations.
 private def PrefixSample.extend {x : Instance} (parent : PrefixSample x) (b : Bool) :
     Extension x :=
-  let witnesses := Vector.ofFn (fun j => x.predecessor (fun i => parent.row[i.val]) b j)
+  let witnesses := cachedWitnesses x parent.row b
   let row := witnesses.map Option.isSome
   ⟨⟨parent.word ++ [b], row, fun j => by
+      dsimp only [row, witnesses, cachedWitnesses]
       rw [Vector.getElem_map, Vector.getElem_ofFn, Instance.reachable_append]
       congr 2
       exact funext parent.valid⟩, witnesses⟩
@@ -74,11 +87,14 @@ private def PrefixSample.extend {x : Instance} (parent : PrefixSample x) (b : Bo
 private theorem PrefixSample.extend_witness {x : Instance} (parent : PrefixSample x)
     (b : Bool) (j : Fin x.states) :
     (parent.extend b).witnesses[j.val] = x.predecessor (x.reachable parent.word) b j := by
-  simp only [PrefixSample.extend, Vector.getElem_ofFn]
+  simp only [PrefixSample.extend, cachedWitnesses, Vector.getElem_ofFn]
   exact congrArg (fun row => x.predecessor row b j) (funext parent.valid)
 
-private structure StateSamples (α : Type) where
+/-- One state's sampling rate and retained lists, indexed by replica. -/
+structure StateSamples (α : Type) where
+  /-- Inclusion rate of the retained lists. -/
   rate : Rate
+  /-- Retained occurrences in their scan order, one list per replica. -/
   replicas : Array (List α)
 
 private def emptySamples {α : Type} : StateSamples α := ⟨Rate.one, #[]⟩
@@ -134,15 +150,19 @@ private theorem manyBad_of_median_outside {α β : Type} [LinearOrder α] [Linea
       else hsorted.rel_getElem_of_lt hrank (by omega) (by omega)
     exact decide_eq_true (Or.inr (hhi.trans_le (hscore hle)))
 
-private def prepareLayer {x : Instance} (prev : Array (StateSamples (PrefixSample x))) :
-    Array (StateSamples (Extension x)) :=
+private def prepareLayerWith {x : Instance} {α β : Type}
+    (extend : α → Bool → WitnessExtension x β) (prev : Array (StateSamples α)) :
+    Array (StateSamples (WitnessExtension x β)) :=
   prev.map fun source =>
     ⟨source.rate, source.replicas.map (·.flatMap fun parent =>
-      [parent.extend false, parent.extend true])⟩
+      [extend parent false, extend parent true])⟩
 
-private def candidates (x : Instance) (j : Fin x.states)
-    (prev : Array (StateSamples (Extension x))) (r : ℕ) :
-    List (PrefixSample x × ℚ) :=
+private def prepareLayer {x : Instance} (prev : Array (StateSamples (PrefixSample x))) :
+    Array (StateSamples (Extension x)) := prepareLayerWith PrefixSample.extend prev
+
+private def candidates {α : Type} (x : Instance) (j : Fin x.states)
+    (prev : Array (StateSamples (WitnessExtension x α))) (r : ℕ) :
+    List (α × ℚ) :=
   (List.finRange x.states).flatMap fun i =>
     let source := prev[i.val]?.getD emptySamples
     (source.replicas[r]?.getD []).filterMap fun extension =>
@@ -164,7 +184,7 @@ private theorem mem_candidates {x : Instance} (j : Fin x.states)
       (((prepareLayer prev)[i.val]?.getD emptySamples).replicas)[r]?.getD [] =
         (((prev[i.val]?.getD emptySamples).replicas)[r]?.getD []).flatMap fun parent =>
           [parent.extend false, parent.extend true] := by
-    simp only [prepareLayer, Array.getElem?_map]
+    simp only [prepareLayer, prepareLayerWith, Array.getElem?_map]
     cases hp : prev[i.val]? with
     | none => exact ⟨rfl, rfl⟩
     | some row =>
@@ -572,10 +592,12 @@ theorem rateOfSamples_has_bounded_count (params : SamplerParameters) (rho : ℚ)
     Nat.lt_succ_of_le (batchMedian_le params hsize)⟩, rfl⟩
 
 -- The block means and proposed rate are fixed before the second round of draws.
-private structure StateProposal (x : Instance) where
+private structure Proposal (α : Type) where
   prior : Rate
   proposed : Rate
-  staged : Array (List (PrefixSample x))
+  staged : Array (List α)
+
+private abbrev StateProposal (x : Instance) := Proposal (PrefixSample x)
 
 -- Only states in the reachable part of the unrolling participate in the minimum.
 private def predecessorRate (x : Instance) (depth : ℕ) (j : Fin x.states)
@@ -616,7 +638,7 @@ private theorem prepareLayer_rate {x : Instance} (prev : Array (StateSamples (Pr
     (i : Fin x.states) :
     ((prepareLayer prev)[i.val]?.getD emptySamples).rate =
       (prev[i.val]?.getD emptySamples).rate := by
-  simp only [prepareLayer, Array.getElem?_map]
+  simp only [prepareLayer, prepareLayerWith, Array.getElem?_map]
   cases prev[i.val]? <;> rfl
 
 -- The first-stage normalization uses a probability at most one for every actual candidate.
@@ -641,20 +663,20 @@ private theorem prior_le_candidate {x : Instance} (depth : ℕ) (j : Fin x.state
   exact (predecessorRate_le_of_live_edge x depth i j _ hreach' htr').trans_eq
     (congrArg Rate.value (prepareLayer_rate prev i))
 
-private def proposeRate {x : Instance} (params : SamplerParameters) (rho : Rate)
-    (staged : Array (List (PrefixSample x))) : StateProposal x :=
+private def proposeRate {α : Type} (params : SamplerParameters) (rho : Rate)
+    (staged : Array (List α)) : Proposal α :=
   let middle := median 0 (batchTotals params fun r => (staged[r]?.getD []).length)
   let rate := if h : 0 < params.batchSize then rho.update params.batchSize middle h else rho
   ⟨rho, rate, staged⟩
 
-private def stageReplica {x : Instance} (prev : Array (StateSamples (Extension x)))
-    (j : Fin x.states) (rho : Rate) (active : ℕ → Bool) (r : ℕ) :
-    ProbComp (List (PrefixSample x)) :=
+private def stageReplica {x : Instance} {α : Type}
+    (prev : Array (StateSamples (WitnessExtension x α)))
+    (j : Fin x.states) (rho : Rate) (active : ℕ → Bool) (r : ℕ) : ProbComp (List α) :=
   if active r then normalize rho.value (candidates x j prev r) else pure []
 
-private def proposeState (x : Instance) (params : SamplerParameters)
-    (prev : Array (StateSamples (Extension x))) (depth : ℕ) (j : Fin x.states)
-    (active : ℕ → Bool) : ProbComp (StateProposal x) :=
+private def proposeState {α : Type} (x : Instance) (params : SamplerParameters)
+    (prev : Array (StateSamples (WitnessExtension x α))) (depth : ℕ) (j : Fin x.states)
+    (active : ℕ → Bool) : ProbComp (Proposal α) :=
   let rho := predecessorRate x depth j (fun i => (prev[i.val]?.getD emptySamples).rate)
   proposeRate params rho <$>
     (List.range (params.batchSize * params.batches)).toArray.mapM (stageReplica prev j rho active)
@@ -671,14 +693,14 @@ private theorem eval_proposeState (x : Instance) (params : SamplerParameters)
   simp only [proposeState, List.mapM_toArray, ProbComp.eval_map, ProbComp.eval_mapM_range,
     PMF.map_comp, Function.comp_def]
 
-private def StateProposal.finish {x : Instance} (proposal : StateProposal x) (rate : Rate) :
-    ProbComp (StateSamples (PrefixSample x)) := do
+private def Proposal.finish {α : Type} (proposal : Proposal α) (rate : Rate) :
+    ProbComp (StateSamples α) := do
   let samples ← proposal.staged.mapM fun batch =>
     normalize rate.value (batch.map fun sample => (sample, proposal.prior.value))
   pure ⟨rate, samples⟩
 
 -- Only final-thinning draws remain once the proposal and its retained lists are fixed.
-private theorem StateProposal.eval_finish {x : Instance} (proposal : StateProposal x)
+private theorem Proposal.eval_finish {x : Instance} (proposal : StateProposal x)
     (rate : Rate) :
     ProbComp.eval (proposal.finish rate) =
       (Probability.PMF.piFin fun r : Fin proposal.staged.size =>
@@ -687,7 +709,7 @@ private theorem StateProposal.eval_finish {x : Instance} (proposal : StatePropos
         (fun replicas => ⟨rate, (List.ofFn replicas).toArray⟩) := by
   let thin (batch : List (PrefixSample x)) :=
     normalize rate.value (batch.map fun sample => (sample, proposal.prior.value))
-  simp only [StateProposal.finish, bind_pure_comp, Array.mapM_eq_mapM_toList, ProbComp.eval_map,
+  simp only [Proposal.finish, bind_pure_comp, Array.mapM_eq_mapM_toList, ProbComp.eval_map,
     ProbComp.eval_mapM_entries proposal.staged.toList thin (pure []), PMF.map_comp,
     Function.comp_def, Array.length_toList, Array.getElem_toList, thin]
 
@@ -696,12 +718,12 @@ private theorem getD_toArray_ofFn {α : Type} {k : ℕ} (replicas : Fin k → α
   rw [← Array.getElem?_toList, List.toList_toArray, List.getElem?_ofFn, dite_eq_left r.isLt]
   rfl
 
-private theorem StateProposal.eval_finish_replica {x : Instance} (proposal : StateProposal x)
+private theorem Proposal.eval_finish_replica {x : Instance} (proposal : StateProposal x)
     (rate : Rate) (r : Fin proposal.staged.size) :
     (ProbComp.eval (proposal.finish rate)).map (fun row => row.replicas[r.val]?.getD []) =
       ProbComp.eval (normalize rate.value
         (proposal.staged[r.val].map fun sample => (sample, proposal.prior.value))) := by
-  rw [StateProposal.eval_finish, PMF.map_comp]
+  rw [Proposal.eval_finish, PMF.map_comp]
   simpa only [Function.comp_def, getD_toArray_ofFn] using
     Probability.PMF.piFin_map_eval (fun i => ProbComp.eval (normalize rate.value
       (proposal.staged[i.val].map fun sample => (sample, proposal.prior.value)))) r
@@ -721,7 +743,7 @@ private theorem eval_proposeState_replica (x : Instance) (params : SamplerParame
 
 open scoped ENNReal in
 -- With the estimated rate fixed, final thinning preserves the rescaled expected size.
-private theorem StateProposal.expect_finish_score {x : Instance} (proposal : StateProposal x)
+private theorem Proposal.expect_finish_score {x : Instance} (proposal : StateProposal x)
     (rate : Rate) (r : Fin proposal.staged.size) (score : PrefixSample x → ℝ≥0∞)
     (hle : rate.value ≤ proposal.prior.value) :
     ProbComp.expect (proposal.finish rate)
@@ -745,11 +767,100 @@ private theorem StateProposal.expect_finish_score {x : Instance} (proposal : Sta
     obtain ⟨_, _, rfl⟩ := List.mem_map.mp hentry
     exact hle
 
-private def sampleState (x : Instance) (params : SamplerParameters)
-    (prev : Array (StateSamples (Extension x))) (depth : ℕ) (j : Fin x.states)
-    (active : ℕ → Bool := fun _ => true) : ProbComp (StateSamples (PrefixSample x)) := do
+private def sampleState {α : Type} (x : Instance) (params : SamplerParameters)
+    (prev : Array (StateSamples (WitnessExtension x α))) (depth : ℕ) (j : Fin x.states)
+    (active : ℕ → Bool := fun _ => true) : ProbComp (StateSamples α) := do
   let proposal ← proposeState x params prev depth j active
   proposal.finish proposal.proposed
+
+private def StateSamples.map {α β : Type} (f : α → β) (row : StateSamples α) : StateSamples β :=
+  ⟨row.rate, row.replicas.map (List.map f)⟩
+
+private def WitnessExtension.map {x : Instance} {α β : Type} (f : α → β)
+    (entry : WitnessExtension x α) : WitnessExtension x β :=
+  ⟨f entry.sample, entry.witnesses⟩
+
+private theorem candidates_map {x : Instance} {α β : Type} (f : α → β)
+    (prev : Array (StateSamples (WitnessExtension x α))) (j : Fin x.states) (r : ℕ) :
+    candidates x j (prev.map (StateSamples.map (WitnessExtension.map f))) r =
+      (candidates x j prev r).map (fun entry => (f entry.1, entry.2)) := by
+  unfold candidates
+  rw [List.map_flatMap]
+  apply List.flatMap_congr
+  intro i _
+  simp only [Array.getElem?_map]
+  cases hi : prev[i.val]? with
+  | none => rfl
+  | some row =>
+    simp only [Option.map_some, Option.getD_some, StateSamples.map, Array.getElem?_map]
+    cases hr : row.replicas[r]? with
+    | none => rfl
+    | some bank =>
+      simp only [Option.map_some, Option.getD_some, List.filterMap_map, List.map_filterMap]
+      apply congrArg (fun g => bank.filterMap g)
+      funext extension
+      simp only [Function.comp_apply, WitnessExtension.map]
+      split <;> simp_all
+
+private def Proposal.map {α β : Type} (f : α → β) (proposal : Proposal α) : Proposal β :=
+  ⟨proposal.prior, proposal.proposed, proposal.staged.map (List.map f)⟩
+
+private theorem proposeRate_map {α β : Type} (f : α → β) (params : SamplerParameters) (rho : Rate)
+    (staged : Array (List α)) :
+    proposeRate params rho (staged.map (List.map f)) = (proposeRate params rho staged).map f := by
+  have he (r : ℕ) : ((staged.map (List.map f))[r]?.getD []).length =
+      (staged[r]?.getD []).length := by simp [Array.getElem?_map]; cases staged[r]? <;> simp
+  simp only [proposeRate, Proposal.map, he]
+
+private theorem proposeState_map {x : Instance} {α β : Type} (f : α → β)
+    (params : SamplerParameters) (prev : Array (StateSamples (WitnessExtension x α)))
+    (d : ℕ) (j : Fin x.states) (active : ℕ → Bool) :
+    proposeState x params (prev.map (StateSamples.map (WitnessExtension.map f))) d j active =
+      Proposal.map f <$> proposeState x params prev d j active := by
+  have he (i : Fin x.states) :
+      ((prev.map (StateSamples.map (WitnessExtension.map f)))[i.val]?.getD emptySamples).rate =
+        (prev[i.val]?.getD emptySamples).rate := by
+    simp only [Array.getElem?_map]
+    cases prev[i.val]? <;> rfl
+  let rho := predecessorRate x d j (fun i => (prev[i.val]?.getD emptySamples).rate)
+  have he' (r : ℕ) :
+      stageReplica (prev.map (StateSamples.map (WitnessExtension.map f))) j rho active r =
+        List.map f <$> stageReplica prev j rho active r := by
+    simp only [stageReplica, candidates_map]
+    split
+    · exact (normalize_map _ _ _).symm
+    · simp
+  have hf := funext he'
+  simp only [proposeState, he]
+  change proposeRate params rho <$>
+      (List.range (params.batchSize * params.batches)).toArray.mapM
+        (stageReplica (prev.map (StateSamples.map (WitnessExtension.map f))) j rho active) = _
+  rw [hf]
+  simp only [List.mapM_toArray, ← List.map_mapM, Functor.map_map]
+  congr 1 with arr
+  rw [← List.map_toArray, proposeRate_map]
+
+private theorem Proposal.finish_map {α β : Type} (f : α → β) (proposal : Proposal α) (rate : Rate) :
+    (proposal.map f).finish rate = StateSamples.map f <$> proposal.finish rate := by
+  have he (batch : List α) :
+      normalize rate.value ((batch.map f).map fun a => (a, proposal.prior.value)) =
+        List.map f <$> normalize rate.value (batch.map fun a => (a, proposal.prior.value)) := by
+    rw [normalize_map, List.map_map, List.map_map]
+    rfl
+  have hf := funext he
+  simp only [Proposal.finish, Proposal.map, Array.mapM_eq_mapM_toList, Array.toList_map,
+    List.mapM_map, Function.comp_def, hf, ← List.map_mapM, Functor.map_map]
+  simp only [← bind_pure_comp, bind_assoc, pure_bind, List.map_toArray, StateSamples.map]
+
+private theorem sampleState_map {x : Instance} {α β : Type} (f : α → β)
+    (params : SamplerParameters) (prev : Array (StateSamples (WitnessExtension x α)))
+    (d : ℕ) (j : Fin x.states) (active : ℕ → Bool) :
+    sampleState x params (prev.map (StateSamples.map (WitnessExtension.map f))) d j active =
+      StateSamples.map f <$> sampleState x params prev d j active := by
+  simp only [sampleState, proposeState_map, ← bind_pure_comp, bind_assoc, pure_bind,
+    Proposal.map, ← bind_pure_comp]
+  congr 1 with proposal
+  simpa only [← bind_pure_comp, Proposal.map] using Proposal.finish_map f proposal proposal.proposed
 
 -- The same projection law is used for the state loop and the layer loop.
 private theorem eval_foldlM_project {ι α β : Type} (items : List ι)
@@ -765,22 +876,27 @@ private theorem eval_foldlM_project {ι α β : Type} (items : List ι)
       Function.comp_def, ih]
 
 -- The counter includes every occurrence stored so far, even after its layer has been retired.
-private structure CoreSamples (x : Instance) where
-  rows : Array (StateSamples (PrefixSample x))
+/-- Stored banks and the cumulative number of charged occurrences. -/
+structure SampleBanks (α : Type) where
+  /-- State entries in state-index order, possibly a prefix during construction. -/
+  rows : Array (StateSamples α)
+  /-- Every retained occurrence from the initial and subsequently generated banks. -/
   total : ℕ
 
-private def CoreSamples.trim {x : Instance} (cap : ℕ) (samples : CoreSamples x) :
-    Option (CoreSamples x) :=
+private abbrev CoreSamples (x : Instance) := SampleBanks (PrefixSample x)
+
+private def SampleBanks.trim {α : Type} (cap : ℕ) (samples : SampleBanks α) :
+    Option (SampleBanks α) :=
   if samples.total < cap then some samples else none
 
-private def CoreSamples.append {x : Instance} (samples : CoreSamples x)
-    (last : StateSamples (PrefixSample x)) : CoreSamples x :=
+private def SampleBanks.append {α : Type} (samples : SampleBanks α)
+    (last : StateSamples α) : SampleBanks α :=
   let total := last.replicas.foldl (fun s ws => s + ws.length) samples.total
   ⟨samples.rows.push last, total⟩
 
-private def layerStep (x : Instance) (params : SamplerParameters)
-    (prepared : Array (StateSamples (Extension x))) (depth : ℕ) (current : CoreSamples x)
-    (j : Fin x.states) : ProbComp (CoreSamples x) :=
+private def layerStep {α : Type} (x : Instance) (params : SamplerParameters)
+    (prepared : Array (StateSamples (WitnessExtension x α))) (depth : ℕ) (current : SampleBanks α)
+    (j : Fin x.states) : ProbComp (SampleBanks α) :=
   current.append <$> sampleState x params prepared depth j
 
 private theorem layerStep_total_le {x : Instance} {params : SamplerParameters}
@@ -801,13 +917,13 @@ private theorem layerStep_total_le {x : Instance} {params : SamplerParameters}
       simpa only [List.foldl_cons] using (Nat.le_add_right acc hd.length).trans (ih _)
   exact monotoneFold replicas current.total
 
-private def cappedStep (x : Instance) (params : SamplerParameters)
-    (prepared : Array (StateSamples (Extension x))) (depth : ℕ)
-    (current : Option (CoreSamples x)) (j : Fin x.states) : ProbComp (Option (CoreSamples x)) :=
+private def cappedStep {α : Type} (x : Instance) (params : SamplerParameters)
+    (prepared : Array (StateSamples (WitnessExtension x α))) (depth : ℕ)
+    (current : Option (SampleBanks α)) (j : Fin x.states) : ProbComp (Option (SampleBanks α)) :=
   match current with
   | none => pure none
   | some samples =>
-    CoreSamples.trim params.sampleCap <$> layerStep x params prepared depth samples j
+    SampleBanks.trim params.sampleCap <$> layerStep x params prepared depth samples j
 
 private theorem foldlM_cappedStep_none (x : Instance) (params : SamplerParameters)
     (prepared : Array (StateSamples (Extension x))) (depth : ℕ) (states : List (Fin x.states)) :
@@ -821,21 +937,33 @@ private theorem eval_cappedStep (x : Instance) (params : SamplerParameters)
     (j : Fin x.states) :
     ProbComp.eval (cappedStep x params prepared depth (current.trim params.sampleCap) j) =
       (ProbComp.eval (layerStep x params prepared depth current j)).map
-        (CoreSamples.trim params.sampleCap) := by
+        (SampleBanks.trim params.sampleCap) := by
   by_cases h : current.total < params.sampleCap
-  · simp [cappedStep, CoreSamples.trim, h, ProbComp.eval_map]
-  · simp only [cappedStep, CoreSamples.trim, ite_eq_right h, ProbComp.eval_pure]
+  · simp [cappedStep, SampleBanks.trim, h, ProbComp.eval_map]
+  · simp only [cappedStep, SampleBanks.trim, ite_eq_right h, ProbComp.eval_pure]
     rw [← PMF.map_const (ProbComp.eval (layerStep x params prepared depth current j)) none]
     refine Probability.PMF.map_congr_on_support _ _ _ (fun next hn => ?_)
     exact (ite_eq_right (not_lt_of_ge ((Nat.le_of_not_gt h).trans (layerStep_total_le hn)))).symm
 
-private def sampleLayer (x : Instance) (params : SamplerParameters)
-    (current : Option (CoreSamples x)) (depth : ℕ) : ProbComp (Option (CoreSamples x)) :=
+private def sampleLayerWith {α : Type} (x : Instance) (params : SamplerParameters)
+    (extend : α → Bool → WitnessExtension x α)
+    (current : Option (SampleBanks α)) (depth : ℕ) : ProbComp (Option (SampleBanks α)) :=
   match current with
   | none => pure none
   | some samples =>
-    (List.finRange x.states).foldlM (cappedStep x params (prepareLayer samples.rows) depth)
+    (List.finRange x.states).foldlM
+      (cappedStep x params (prepareLayerWith extend samples.rows) depth)
       (some ⟨#[], samples.total⟩)
+
+private def sampleLayer (x : Instance) (params : SamplerParameters) :
+    Option (CoreSamples x) → ℕ → ProbComp (Option (CoreSamples x)) :=
+  sampleLayerWith x params PrefixSample.extend
+
+/-- Advance one layer of the cached sampler using membership rows as sample records. -/
+def sampleCachedLayer (x : Instance) (params : SamplerParameters) :
+    Option (SampleBanks (Vector Bool x.states)) → ℕ →
+      ProbComp (Option (SampleBanks (Vector Bool x.states))) :=
+  sampleLayerWith x params extendCache
 
 private def uncappedLayer (x : Instance) (params : SamplerParameters)
     (samples : CoreSamples x) (depth : ℕ) : ProbComp (CoreSamples x) :=
@@ -846,19 +974,103 @@ private theorem eval_sampleLayer (x : Instance) (params : SamplerParameters)
     (current : CoreSamples x) (depth : ℕ) :
     ProbComp.eval (sampleLayer x params (current.trim params.sampleCap) depth) =
       (ProbComp.eval (uncappedLayer x params current depth)).map
-        (CoreSamples.trim params.sampleCap) := by
+        (SampleBanks.trim params.sampleCap) := by
   have h := eval_foldlM_project (List.finRange x.states)
     (layerStep x params (prepareLayer current.rows) depth)
     (cappedStep x params (prepareLayer current.rows) depth)
-    (CoreSamples.trim params.sampleCap) (eval_cappedStep x params _ depth) ⟨#[], current.total⟩
+    (SampleBanks.trim params.sampleCap) (eval_cappedStep x params _ depth) ⟨#[], current.total⟩
   by_cases ht : current.total < params.sampleCap
-  · simpa only [sampleLayer, uncappedLayer, CoreSamples.trim, ite_eq_left ht] using h
-  · simpa only [sampleLayer, uncappedLayer, CoreSamples.trim, ite_eq_right ht,
+  · simpa only [sampleLayer, sampleLayerWith, prepareLayer, uncappedLayer, SampleBanks.trim,
+      ite_eq_left ht] using h
+  · simpa only [sampleLayer, sampleLayerWith, uncappedLayer, SampleBanks.trim, ite_eq_right ht,
       foldlM_cappedStep_none] using h
 
-private def initialSamples (x : Instance) (count : ℕ) : CoreSamples x :=
+private def SampleBanks.map {α β : Type} (f : α → β) (samples : SampleBanks α) : SampleBanks β :=
+  ⟨samples.rows.map (StateSamples.map f), samples.total⟩
+
+private theorem prepareLayer_map {x : Instance} {α β : Type}
+    (f : α → β) (extend : α → Bool → WitnessExtension x α)
+    (extend' : β → Bool → WitnessExtension x β)
+    (he : ∀ a b, extend' (f a) b = (extend a b).map f)
+    (prev : Array (StateSamples α)) :
+    prepareLayerWith extend' (prev.map (StateSamples.map f)) =
+      (prepareLayerWith extend prev).map (StateSamples.map (WitnessExtension.map f)) := by
+  simp only [prepareLayerWith, Array.map_map, Function.comp_def, StateSamples.map]
+  apply congrArg (fun g => prev.map g)
+  funext row
+  simp only [List.map_flatMap, List.flatMap_map, he,
+    List.map_cons, List.map_nil]
+
+private theorem SampleBanks.map_append {α β : Type} (f : α → β) (samples : SampleBanks α)
+    (row : StateSamples α) :
+    (samples.append row).map f = (samples.map f).append (row.map f) := by
+  simp only [SampleBanks.append, SampleBanks.map, StateSamples.map, Array.map_push,
+    ← Array.foldl_toList, Array.toList_map, List.foldl_map, List.length_map]
+
+private theorem SampleBanks.map_trim {α β : Type} (f : α → β) (samples : SampleBanks α)
+    (cap : ℕ) :
+    (samples.map f).trim cap = (samples.trim cap).map (SampleBanks.map f) := by
+  by_cases h : samples.total < cap <;> simp [SampleBanks.trim, SampleBanks.map, h]
+
+private theorem eval_cappedStep_map {x : Instance} {α β : Type}
+    (f : α → β) (params : SamplerParameters)
+    (prepared : Array (StateSamples (WitnessExtension x α))) (d : ℕ)
+    (current : Option (SampleBanks α)) (j : Fin x.states) :
+    ProbComp.eval (cappedStep x params (prepared.map (StateSamples.map (WitnessExtension.map f)))
+      d (current.map (SampleBanks.map f)) j) =
+      (ProbComp.eval (cappedStep x params prepared d current j)).map
+        (Option.map (SampleBanks.map f)) := by
+  cases current with
+  | none => simp [cappedStep]
+  | some cur =>
+    simp only [Option.map_some, cappedStep, layerStep, sampleState_map, ProbComp.eval_map,
+      PMF.map_comp, Function.comp_def, ← SampleBanks.map_trim, SampleBanks.map_append]
+
+private theorem eval_sampleLayerWith_map {x : Instance} {α β : Type}
+    (f : α → β) (extend : α → Bool → WitnessExtension x α)
+    (extend' : β → Bool → WitnessExtension x β)
+    (he : ∀ a b, extend' (f a) b = (extend a b).map f)
+    (params : SamplerParameters) (current : Option (SampleBanks α)) (d : ℕ) :
+    ProbComp.eval (sampleLayerWith x params extend' (current.map (SampleBanks.map f)) d) =
+      (ProbComp.eval (sampleLayerWith x params extend current d)).map
+        (Option.map (SampleBanks.map f)) := by
+  cases current with
+  | none => simp [sampleLayerWith]
+  | some cur =>
+    simp only [Option.map_some, sampleLayerWith, SampleBanks.map,
+      prepareLayer_map f extend extend' he]
+    simpa only [Option.map_some, SampleBanks.map, Array.map_empty] using
+      eval_foldlM_project (List.finRange x.states)
+      (cappedStep x params (prepareLayerWith extend cur.rows) d)
+      (cappedStep x params
+        ((prepareLayerWith extend cur.rows).map (StateSamples.map (WitnessExtension.map f))) d)
+      (Option.map (SampleBanks.map f)) (eval_cappedStep_map f params _ d) (some ⟨#[], cur.total⟩)
+
+private theorem eval_sampleCachedLayer (x : Instance) (params : SamplerParameters)
+    (current : Option (CoreSamples x)) (d : ℕ) :
+    ProbComp.eval (sampleCachedLayer x params (current.map (SampleBanks.map PrefixSample.row)) d) =
+      (ProbComp.eval (sampleLayer x params current d)).map
+        (Option.map (SampleBanks.map PrefixSample.row)) :=
+  eval_sampleLayerWith_map PrefixSample.row PrefixSample.extend extendCache
+    (fun _ _ => rfl) params current d
+
+private def initialSamplesWith {α : Type} (x : Instance) (count : ℕ) (empty : α) : SampleBanks α :=
   ⟨(List.finRange x.states).toArray.map fun i =>
-    ⟨Rate.one, Array.replicate count (if i = x.start then [PrefixSample.initial x] else [])⟩, count⟩
+    ⟨Rate.one, Array.replicate count (if i = x.start then [empty] else [])⟩, count⟩
+
+private def initialSamples (x : Instance) (count : ℕ) : CoreSamples x :=
+  initialSamplesWith x count (PrefixSample.initial x)
+
+/-- Initialise each replica with the empty prefix's membership row at the start state. -/
+def initialCachedSamples (x : Instance) (count : ℕ) : SampleBanks (Vector Bool x.states) :=
+  initialSamplesWith x count (PrefixSample.initial x).row
+
+private theorem initialCachedSamples_eq (x : Instance) (count : ℕ) :
+    initialCachedSamples x count = (initialSamples x count).map PrefixSample.row := by
+  simp only [initialCachedSamples, initialSamples, initialSamplesWith, SampleBanks.map,
+    Array.map_map, Function.comp_def, StateSamples.map, Array.map_replicate]
+  congr 2 with i
+  split <;> rfl
 
 private def finalEstimate (x : Instance) (samples : CoreSamples x) : ℚ :=
   (samples.rows[x.accept.val]?.getD emptySamples).rate.value⁻¹
@@ -877,13 +1089,42 @@ def runUncapped (x : Instance) (params : SamplerParameters) : ProbComp UncappedR
     (List.range x.length).foldlM (uncappedLayer x params)
       (initialSamples x (params.batchSize * params.batches))
 
+private def runCoreRateWith {α : Type} (x : Instance) (params : SamplerParameters)
+    (layer : Option (SampleBanks α) → ℕ → ProbComp (Option (SampleBanks α)))
+    (initial : SampleBanks α) : ProbComp (Option Rate) :=
+  if !x.reachableAtLength x.length x.accept then pure none else
+    (fun last => last.map fun samples => (samples.rows[x.accept.val]?.getD emptySamples).rate) <$>
+      (List.range x.length).foldlM layer (initial.trim params.sampleCap)
+
 /-- The unreduced rate from a capped execution. Empty accepted slices and cap breaches
 produce no rate. -/
 def runCoreRate (x : Instance) (params : SamplerParameters) : ProbComp (Option Rate) :=
-  if !x.reachableAtLength x.length x.accept then pure none else
-    let initial := initialSamples x (params.batchSize * params.batches)
-    (fun last => last.map fun samples => (samples.rows[x.accept.val]?.getD emptySamples).rate) <$>
-      (List.range x.length).foldlM (sampleLayer x params) (initial.trim params.sampleCap)
+  runCoreRateWith x params (sampleLayer x params)
+    (initialSamples x (params.batchSize * params.batches))
+
+/-- The capped core with only reachability rows retained in its sample records. -/
+def runCachedCoreRate (x : Instance) (params : SamplerParameters) : ProbComp (Option Rate) :=
+  runCoreRateWith x params (sampleCachedLayer x params)
+    (initialCachedSamples x (params.batchSize * params.batches))
+
+/-- Erasing the words from the retained sample records preserves the core's output law.
+Extension, thinning, and the cap use only the retained reachability rows and the rates. -/
+theorem eval_runCachedCoreRate (x : Instance) (params : SamplerParameters) :
+    (runCachedCoreRate x params).eval = (runCoreRate x params).eval := by
+  unfold runCachedCoreRate runCoreRate runCoreRateWith
+  split <;> rename_i h
+  · simp
+  · rw [initialCachedSamples_eq, SampleBanks.map_trim]
+    simp only [ProbComp.eval_map]
+    rw [eval_foldlM_project (List.range x.length) (sampleLayer x params)
+      (sampleCachedLayer x params) (Option.map (SampleBanks.map PrefixSample.row))
+      (eval_sampleCachedLayer x params), PMF.map_comp]
+    congr 1 with outcome
+    cases outcome with
+    | none => rfl
+    | some cache =>
+      simp only [Function.comp_apply, Option.map_some, SampleBanks.map, Array.getElem?_map]
+      cases cache.rows[x.accept.val]? <;> rfl
 
 /-- One capped execution of the estimator with independent draws for distinct extensions.
 A cap breach or an empty accepted slice returns zero. -/
@@ -896,7 +1137,7 @@ private theorem runCore_eq (x : Instance) (params : SamplerParameters) :
       let initial := initialSamples x (params.batchSize * params.batches)
       let last ← (List.range x.length).foldlM (sampleLayer x params) (initial.trim params.sampleCap)
       return (last.map (finalEstimate x)).getD 0) := by
-  unfold runCore runCoreRate
+  unfold runCore runCoreRate runCoreRateWith
   split
   · simp
   · rw [bind_pure_comp, Functor.map_map]
@@ -919,7 +1160,7 @@ theorem eval_runCore (x : Instance) (params : SamplerParameters)
       (fun result => if result.total < params.sampleCap then result.estimate else 0) := by
   let initial := initialSamples x (params.batchSize * params.batches)
   have he := eval_foldlM_project (List.range x.length) (uncappedLayer x params)
-    (sampleLayer x params) (CoreSamples.trim params.sampleCap) (eval_sampleLayer x params) initial
+    (sampleLayer x params) (SampleBanks.trim params.sampleCap) (eval_sampleLayer x params) initial
   simp only [runCore_eq, h, Bool.not_true, Bool.false_eq_true, ↓reduceIte, ProbComp.eval_bind,
     ProbComp.eval_pure, runUncapped, ProbComp.eval_map]
   change ((ProbComp.eval ((List.range x.length).foldlM (sampleLayer x params)
@@ -927,7 +1168,7 @@ theorem eval_runCore (x : Instance) (params : SamplerParameters)
   rw [he, PMF.map_comp, PMF.map_comp]
   refine congrArg (fun f => (ProbComp.eval
     ((List.range x.length).foldlM (uncappedLayer x params) initial)).map f) (funext fun s => ?_)
-  by_cases hs : s.total < params.sampleCap <;> simp [CoreSamples.trim, hs]
+  by_cases hs : s.total < params.sampleCap <;> simp [SampleBanks.trim, hs]
 
 /-! ## Observing rate errors before the second thinning phase -/
 
@@ -1154,7 +1395,7 @@ private theorem expect_propose_finish_score (x : Instance) (params : SamplerPara
       refine ProbComp.expect_congr_on_support fun row hrow => ?_
       have hr : row ∈ (ProbComp.eval (proposal.finish rate)).support :=
         ProbComp.support_eval _ ▸ hrow
-      rw [StateProposal.eval_finish, PMF.mem_support_map_iff] at hr
+      rw [Proposal.eval_finish, PMF.mem_support_map_iff] at hr
       obtain ⟨_, _, rfl⟩ := hr
       rfl
     rw [hrate, proposal.expect_finish_score rate i score (hselect proposal hs), hprior]
@@ -1240,7 +1481,7 @@ private theorem observeRows_good (x : Instance) (params : SamplerParameters)
       Set.mem_singleton_iff] at hnext
     obtain ⟨proposal, _, row, hrow, rfl⟩ := hnext
     have hr : row.rate = proposal.proposed := by
-      simp only [StateProposal.finish, ProbComp.eval_bind, PMF.mem_support_bind_iff,
+      simp only [Proposal.finish, ProbComp.eval_bind, PMF.mem_support_bind_iff,
         ProbComp.eval_pure, PMF.support_pure, Set.mem_singleton_iff] at hrow
       obtain ⟨_, _, rfl⟩ := hrow
       rfl
@@ -1249,7 +1490,7 @@ private theorem observeRows_good (x : Instance) (params : SamplerParameters)
       false at hprev
     rw [Bool.or_eq_false_iff, Bool.not_eq_false'] at hprev
     refine ⟨hprev.1, row :: tail, ?_, .cons (hr ▸ hprev.2) hvalid⟩
-    simpa only [CoreSamples.append, Array.toList_push, List.append_assoc, List.singleton_append]
+    simpa only [SampleBanks.append, Array.toList_push, List.append_assoc, List.singleton_append]
       using hrows
 
 private def stopOnRateError (x : Instance) (params : SamplerParameters)
@@ -1386,13 +1627,13 @@ private theorem observeRows_floor (x : Instance) (params : SamplerParameters)
     simp only [observeStep, ProbComp.eval_bind, PMF.mem_support_bind_iff, ↓reduceIte,
       ProbComp.eval_pure, PMF.support_pure, Set.mem_singleton_iff] at hnext
     obtain ⟨proposal, hproposal, row, hrow, rfl⟩ := hnext
-    rw [StateProposal.eval_finish, PMF.mem_support_map_iff] at hrow
+    rw [Proposal.eval_finish, PMF.mem_support_map_iff] at hrow
     obtain ⟨replicas, _, rfl⟩ := hrow
     obtain ⟨tail, hrows, hvalid⟩ := ih htail
     let row : StateSamples (PrefixSample x) :=
       ⟨repairRate p (x.wordsAt (depth + 1) q).card proposal.proposed, (List.ofFn replicas).toArray⟩
     refine ⟨row :: tail, ?_, .cons (fun hq => ?_) hvalid⟩
-    · simpa only [CoreSamples.append, Array.toList_push, List.append_assoc,
+    · simpa only [SampleBanks.append, Array.toList_push, List.append_assoc,
         List.singleton_append, row] using hrows
     · exact (support_proposeState_repaired x params prepared depth p q _ hproposal hp hq hprev).1
 
@@ -1493,7 +1734,7 @@ private theorem trace_floor (x : Instance) (params : SamplerParameters) (p depth
     subst trace
     have hrate : ((initialSamples x (params.batchSize * params.batches)).rows[q.val]?.getD
         emptySamples).rate = Rate.one := by
-      simp only [initialSamples, Array.getElem?_map]
+      simp only [initialSamples, initialSamplesWith, Array.getElem?_map]
       cases ((List.finRange x.states).toArray)[q.val]? <;> rfl
     change (floorRate p (x.wordsAt 0 q).card hp hq).value ≤
       ((initialSamples x (params.batchSize * params.batches)).rows[q.val]?.getD
@@ -1858,7 +2099,7 @@ private theorem correctedProposal_error_le_of_mixedMoment (x : Instance) (p dept
     obtain ⟨array, _, rfl⟩ := hlocal
     rfl
   have hrate : proposal.proposed = (proposeRate params proposal.prior proposal.staged).proposed :=
-    congrArg StateProposal.proposed hrecipe
+    congrArg Proposal.proposed hrecipe
   rw [hrate] at hbad
   have hmany := proposeRate_failed_manyBad params proposal.prior proposal.staged hp hc hb hk hf hbad
   dsimp only at hmany
@@ -2086,11 +2327,11 @@ def estimateClipped (x : Instance) (p t : ℕ) : ProbComp ℚ :=
 
 /-! ## Word contributions along the unrolling -/
 
-private theorem StateProposal.finish_sublist_staged {x : Instance} (proposal : StateProposal x)
+private theorem Proposal.finish_sublist_staged {x : Instance} (proposal : StateProposal x)
     (rate : Rate) {row : StateSamples (PrefixSample x)}
     (hs : row ∈ (ProbComp.eval (proposal.finish rate)).support) (r : ℕ) :
     (row.replicas[r]?.getD []).Sublist (proposal.staged[r]?.getD []) := by
-  rw [StateProposal.eval_finish, PMF.mem_support_map_iff] at hs
+  rw [Proposal.eval_finish, PMF.mem_support_map_iff] at hs
   obtain ⟨replicas, hs, rfl⟩ := hs
   by_cases hr : r < proposal.staged.size
   · let i : Fin proposal.staged.size := ⟨r, hr⟩
@@ -2131,7 +2372,7 @@ private theorem proposeState_sublist_candidates {x : Instance} (params : Sampler
     change ((List.ofFn replicas).toArray[r]?.getD []).Sublist _
     simp only [hnone, Option.getD_none, List.nil_sublist]
 
-private theorem StateProposal.finish_mem_staged {x : Instance} (proposal : StateProposal x)
+private theorem Proposal.finish_mem_staged {x : Instance} (proposal : StateProposal x)
     (rate : Rate) {row : StateSamples (PrefixSample x)}
     (hs : row ∈ (ProbComp.eval (proposal.finish rate)).support)
     (r : ℕ) {sample : PrefixSample x}
@@ -2198,7 +2439,7 @@ private theorem observeRows_samples (x : Instance) (params : SamplerParameters)
     obtain ⟨proposal, hproposal, row, hrow, rfl⟩ := hnext
     obtain ⟨tail, hrows, hvalid⟩ := ih htail
     refine ⟨row :: tail, ?_, .cons (fun r sample hm => ?_) hvalid⟩
-    · simpa only [CoreSamples.append, Array.toList_push, List.append_assoc,
+    · simpa only [SampleBanks.append, Array.toList_push, List.append_assoc,
         List.singleton_append] using hrows
     · exact finish_sample_valid params rows depth q _ hproposal hrow
         (fun i r w hh => (hprev i r w hh).1) r hm
@@ -2229,7 +2470,8 @@ private theorem initialSamples_valid (x : Instance) (count : ℕ) :
   have hget : (List.finRange x.states).toArray[q.val]? = some q := by
     rw [Array.getElem?_eq_getElem hq]
     simp
-  simp only [initialSamples, Array.getElem?_map, hget, Option.map_some, Option.getD_some,
+  simp only [initialSamples, initialSamplesWith, Array.getElem?_map, hget, Option.map_some,
+    Option.getD_some,
     Array.getElem?_replicate] at hm
   by_cases hr : r < count
   · rw [ite_eq_left hr, Option.getD_some] at hm
@@ -2305,7 +2547,7 @@ private theorem matching_candidates {x : Instance} (j i : Fin x.states) (word : 
   have hbank (q : Fin x.states) :
       (((prepareLayer prev)[q.val]?.getD emptySamples).replicas[r]?.getD []) =
         (bank q).flatMap fun parent => [parent.extend false, parent.extend true] := by
-    simp only [prepareLayer, Array.getElem?_map, bank]
+    simp only [prepareLayer, prepareLayerWith, Array.getElem?_map, bank]
     cases hs : prev[q.val]? with
     | none => rfl
     | some row =>
@@ -2379,7 +2621,7 @@ private theorem expect_sampleState_word {x : Instance} (params : SamplerParamete
   change ProbComp.expect (do
       let proposal ← proposeState x params (prepareLayer prev) depth j (fun _ => true)
       proposal.finish proposal.proposed) _ = _
-  rw [expect_propose_finish_score x params prev depth j r _ StateProposal.proposed hdepth
+  rw [expect_propose_finish_score x params prev depth j r _ Proposal.proposed hdepth
     (fun proposal hs => (support_proposeState_rate x params (prepareLayer prev) depth j _ hs).2)]
   simp only [replicaScore, wordScore, div_eq_mul_inv,
     ← List.sum_map_mul_right, ite_mul, one_mul, zero_mul]
@@ -2455,7 +2697,8 @@ private theorem observedPrefix_word_mean (x : Instance) (params : SamplerParamet
     have hget : (List.finRange x.states).toArray[q.val]? = some q := by
       rw [Array.getElem?_eq_getElem hq]
       simp
-    norm_num [observedPrefix, replicaScore, initialSamples, hget, r.isLt, hstart.symm,
+    norm_num [observedPrefix, replicaScore, initialSamples, initialSamplesWith, hget, r.isLt,
+      hstart.symm,
       wordScore, PrefixSample.initial, Rate.one, Rate.value]
   | append_singleton word b ih =>
     rw [Instance.reachable_append] at hword
@@ -2614,7 +2857,7 @@ private theorem observeLayer_total {x : Instance} (params : SamplerParameters) (
   simp only [ProbComp.eval_bind, PMF.mem_support_bind_iff, ProbComp.eval_pure,
     PMF.support_pure, Set.mem_singleton_iff] at hrow
   obtain ⟨val, hv, hrows⟩ := hrow
-  rw [StateProposal.eval_finish, PMF.mem_support_map_iff] at hv
+  rw [Proposal.eval_finish, PMF.mem_support_map_iff] at hv
   obtain ⟨result, _, rfl⟩ := hv
   have hsize₂ : (rows q).1.replicas.size = params.batchSize * params.batches := by
     simp [hrows, hsize₁]
@@ -2731,7 +2974,7 @@ private theorem goodTotal_mean_le (x : Instance) (params : SamplerParameters) (p
     ProbComp.expect (observedPrefix x params p depth false) goodTotal ≤
       (params.batchSize * params.batches : ℝ≥0∞) * (1 + 2 * depth * x.states) := by
   induction depth with
-  | zero => simp [observedPrefix, goodTotal, initialSamples]
+  | zero => simp [observedPrefix, goodTotal, initialSamples, initialSamplesWith]
   | succ depth ih =>
     let previous := observedPrefix x params p depth false
     let next := (observeLayer x params p false · depth)
@@ -2888,7 +3131,8 @@ private theorem initialSamples_distinct (x : Instance) (count : ℕ) :
   have hget : (List.finRange x.states).toArray[q.val]? = some q := by
     rw [Array.getElem?_eq_getElem hq]
     simp
-  simp only [initialSamples, Array.getElem?_map, hget, Option.map_some, Option.getD_some,
+  simp only [initialSamples, initialSamplesWith, Array.getElem?_map, hget, Option.map_some,
+    Option.getD_some,
     Array.getElem?_replicate]
   by_cases hr : r < count <;> by_cases hq : q = x.start <;> simp [hr, hq]
 
@@ -3024,7 +3268,7 @@ private theorem eval_layerFinishes (x : Instance) (params : SamplerParameters)
     simp only [hdraw]
     rfl
   · intro q
-    simp only [StateProposal.finish, bind_assoc, pure_bind]
+    simp only [Proposal.finish, bind_assoc, pure_bind]
     let keep (batch : List (PrefixSample x)) :=
       normalize (rate q).value
         (batch.map fun sample => (sample, (layerPrior x start depth q).value))
@@ -3955,7 +4199,7 @@ private theorem expectReal_momentTrace_root (x : Instance) (params : SamplerPara
   have hatom (r : Fin params.batchSize) (w : Fin n → Bool) (hw : w ∈ x.wordsAt n q) :
       bankAtom (rowRate rows) bank r (siteAlong q 0 w) = 1 := by
     rw [siteAlong_root hw]
-    simp [bankAtom, rowRate, bank, rowBank, rows, initialSamples,
+    simp [bankAtom, rowRate, bank, rowBank, rows, initialSamples, initialSamplesWith,
       PrefixSample.initial, atom, Rate.one, Rate.value]
   let scale := (p : ℝ) / (p + 1)
   let coefficient (u v : Fin n → Bool) : ℝ :=
@@ -3964,7 +4208,8 @@ private theorem expectReal_momentTrace_root (x : Instance) (params : SamplerPara
   have hfactor (w v : Fin n → Bool) (hw : w ∈ x.wordsAt n q) (hv : v ∈ x.wordsAt n q) :
       pairFactor p q 0 (rowRate rows) #[] w v = coefficient w v := by
     have hrate : rowRate rows x.start = Rate.one := by
-      simp only [rowRate, rows, initialSamples, Array.getElem?_map, hstart, Option.map_some,
+      simp only [rowRate, rows, initialSamples, initialSamplesWith, Array.getElem?_map,
+        hstart, Option.map_some,
         Option.getD_some]
     simp only [pairFactor, Nat.zero_le, ite_true, siteAlong_root hw, hrate]
     have hone : Rate.one.value = 1 := by norm_num [Rate.one, Rate.value]
@@ -4014,7 +4259,8 @@ private theorem traceMoment_root_nonneg (x : Instance) (params : SamplerParamete
   let rows := (initialSamples x (params.batchSize * params.batches)).rows
   have hh : rowRate rows x.start = Rate.one := by
     have hg : (List.finRange x.states).toArray[x.start.val]? = some x.start := by simp
-    simp only [rowRate, rows, initialSamples, Array.getElem?_map, hg, Option.map_some,
+    simp only [rowRate, rows, initialSamples, initialSamplesWith, Array.getElem?_map, hg,
+      Option.map_some,
       Option.getD_some]
   unfold traceMoment bankBlockMoment
   refine (sq_nonneg _).trans (sq_centeredReplicas_le_correctedBlock _ _ _ _ ?_ ?_)
@@ -4209,13 +4455,13 @@ private theorem bankSizeBound_append {x : Instance} {samples : CoreSamples x}
     BankSizeBound (samples.append row) := by
   unfold BankSizeBound at *
   rw [append_total]
-  simpa only [CoreSamples.append, Array.toList_push, List.map_append, List.sum_append,
+  simpa only [SampleBanks.append, Array.toList_push, List.map_append, List.sum_append,
     List.map_singleton, List.sum_singleton] using Nat.add_le_add_right hs (storedSize row)
 
 private theorem bankSizeBound_initial (x : Instance) (count : ℕ) :
     BankSizeBound (initialSamples x count) := by
   unfold BankSizeBound
-  simp only [initialSamples, Array.toList_map, List.map_map,
+  simp only [initialSamples, initialSamplesWith, Array.toList_map, List.map_map,
     Function.comp_def, storedSize, Array.toList_replicate, List.map_replicate,
     List.sum_replicate, nsmul_eq_mul]
   have h (i : Fin x.states) :
@@ -4252,7 +4498,7 @@ private theorem preparedBank_length {x : Instance} (samples : CoreSamples x)
     (r : ℕ) (i : Fin x.states) :
     (((prepareLayer samples.rows)[i.val]?.getD emptySamples).replicas[r]?.getD []).length =
       (rowBank samples.rows r i).length * 2 := by
-  simp only [prepareLayer, Array.getElem?_map, rowBank]
+  simp only [prepareLayer, prepareLayerWith, Array.getElem?_map, rowBank]
   cases samples.rows[i.val]? with
   | none => rfl
   | some row =>
@@ -4335,7 +4581,7 @@ private theorem finished_replica_count {x : Instance} (proposal : StateProposal 
     {row : StateSamples (PrefixSample x)}
     (hs : row ∈ (ProbComp.eval (proposal.finish proposal.proposed)).support) :
     row.replicas.size = proposal.staged.size := by
-  rw [StateProposal.eval_finish, PMF.mem_support_map_iff] at hs
+  rw [Proposal.eval_finish, PMF.mem_support_map_iff] at hs
   obtain ⟨replicas, _, rfl⟩ := hs
   simp
 
@@ -4475,20 +4721,20 @@ private theorem cappedStep_invariant {x : Instance} {params : SamplerParameters}
     intro result hresult
     by_cases hcap : (current.append row).total < params.sampleCap
     · have he : result = current.append row := by
-        simpa [CoreSamples.trim, hcap, eq_comm] using hresult
+        simpa [SampleBanks.trim, hcap, eq_comm] using hresult
       subst result
       refine ⟨hcap, bankSizeBound_append hcur'.sizeBound row, ?_⟩
       intro entry hentry
-      simp only [CoreSamples.append, Array.toList_push, List.mem_append,
+      simp only [SampleBanks.append, Array.toList_push, List.mem_append,
         List.mem_singleton] at hentry
       rcases hentry with hold | rfl
       · exact hcur'.rateBound _ hold
       · simp only [sampleState, ProbComp.eval_bind, PMF.mem_support_bind_iff] at hrow
         obtain ⟨proposal, hproposal, hfinish⟩ := hrow
-        rw [StateProposal.eval_finish, PMF.mem_support_map_iff] at hfinish
+        rw [Proposal.eval_finish, PMF.mem_support_map_iff] at hfinish
         obtain ⟨banks, _, rfl⟩ := hfinish
         exact proposal_rate_bounded depth q hproposal hprev.belowCap hprev.sizeBound hprev.rateBound
-    · simp [CoreSamples.trim, hcap] at hresult
+    · simp [SampleBanks.trim, hcap] at hresult
 
 private theorem sampleLayer_invariant {x : Instance} {params : SamplerParameters}
     {current final : Option (CoreSamples x)} (depth : ℕ)
@@ -4499,7 +4745,8 @@ private theorem sampleLayer_invariant {x : Instance} {params : SamplerParameters
       CappedInvariant (rateMultiplierBound x params) params.sampleCap (depth + 1) result := by
   cases current with
   | none =>
-    simp only [sampleLayer, ProbComp.eval_pure, PMF.support_pure, Set.mem_singleton_iff] at hs
+    simp only [sampleLayer, sampleLayerWith, ProbComp.eval_pure, PMF.support_pure,
+      Set.mem_singleton_iff] at hs
     simp [hs]
   | some current =>
     have hcur' := hcur current (by simp)
@@ -4541,15 +4788,16 @@ private theorem cappedPrefix_invariant (x : Instance) (params : SamplerParameter
     by_cases h : init.total < params.sampleCap
     · have he : result = init := by
         have hh : result ∈ init.trim params.sampleCap := hresult
-        simpa [CoreSamples.trim, h, eq_comm] using hh
+        simpa [SampleBanks.trim, h, eq_comm] using hh
       subst result
       refine ⟨h, bankSizeBound_initial x _, ?_⟩
       intro row hrow
       obtain ⟨i, _, rfl⟩ := List.mem_map.mp (by simpa only [init, initialSamples,
+        initialSamplesWith,
         Array.toList_map, List.toList_toArray] using hrow)
       simp [Rate.one]
     · have hh : result ∈ init.trim params.sampleCap := hresult
-      simp [CoreSamples.trim, h] at hh
+      simp [SampleBanks.trim, h] at hh
   | succ depth ih =>
     rw [List.range_succ] at hs
     simp only [List.foldlM_append, List.foldlM_cons, List.foldlM_nil, bind_pure,
@@ -4563,7 +4811,7 @@ theorem runCoreRate_bound (x : Instance) (params : SamplerParameters) {rate : Ra
     (hs : some rate ∈ (ProbComp.eval (runCoreRate x params)).support) :
     rate.num ≤ rateMultiplierBound x params ^ x.length ∧
       rate.den ≤ rateMultiplierBound x params ^ x.length := by
-  unfold runCoreRate at hs
+  unfold runCoreRate runCoreRateWith at hs
   by_cases he : x.reachableAtLength x.length x.accept = true
   · simp only [he, Bool.not_true, Bool.false_eq_true, ite_false, ProbComp.eval_map,
       PMF.mem_support_map_iff] at hs
