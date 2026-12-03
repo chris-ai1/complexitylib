@@ -544,19 +544,25 @@ theorem normalize_two (rho p p' : ℚ) (w w' : List Bool) :
   rw [h, ProbComp.evalRat_bind, Fintype.sum_bool]
   simp [ProbComp.evalRat_map]
 
-private def blockTotal (params : SamplerParameters) (size : ℕ → ℕ) (b : ℕ) : ℕ :=
-  (List.range params.batchSize).foldl (fun acc r => acc + size (b * params.batchSize + r)) 0
+/-- Sum the retained list lengths from `first` through the next `count` replica indices. -/
+@[expose] def replicaLengthSum (size : ℕ → ℕ) (first count : ℕ) : ℕ :=
+  (List.range count).foldl (fun acc r => acc + size (first + r)) 0
 
-private def batchTotals (params : SamplerParameters) (size : ℕ → ℕ) : List ℕ :=
-  List.ofFn (fun b : Fin params.batches => blockTotal params size b.val)
+private def blockTotal (params : SamplerParameters) (size : ℕ → ℕ) (b : ℕ) : ℕ :=
+  replicaLengthSum size (b * params.batchSize) params.batchSize
+
+/-- One integer total per batch of replicas, in batch order. -/
+@[expose] def replicaBatchTotals (params : SamplerParameters) (size : ℕ → ℕ) : List ℕ :=
+  List.ofFn (fun b : Fin params.batches =>
+    replicaLengthSum size (b.val * params.batchSize) params.batchSize)
 
 /-- Estimate the next rate using the median of the integer totals of the replica batches. -/
 def rateOfSamples (params : SamplerParameters) (rho : ℚ) (size : ℕ → ℕ) : ℚ :=
-  rateOfCount rho params.batchSize (median 0 (batchTotals params size))
+  rateOfCount rho params.batchSize (median 0 (replicaBatchTotals params size))
 
 private theorem batchMedian_le (params : SamplerParameters) {size : ℕ → ℕ} {bound : ℕ}
     (hsize : ∀ i, size i ≤ bound) :
-    median 0 (batchTotals params size) ≤ params.batchSize * bound := by
+    median 0 (replicaBatchTotals params size) ≤ params.batchSize * bound := by
   have foldBound (b : ℕ) (xs : List ℕ) (acc : ℕ) :
       xs.foldl (fun a r => a + size (b * params.batchSize + r)) acc ≤
         acc + xs.length * bound := by
@@ -567,11 +573,11 @@ private theorem batchMedian_le (params : SamplerParameters) {size : ℕ → ℕ}
       have hr := hsize (b * params.batchSize + r)
       have hi := ih (acc + size (b * params.batchSize + r))
       omega
-  let totals := batchTotals params size
+  let totals := replicaBatchTotals params size
   have htotal : ∀ i ∈ totals, i ≤ params.batchSize * bound := by
     intro i hi
     obtain ⟨b, rfl⟩ := List.mem_ofFn.mp hi
-    simpa only [blockTotal, Nat.zero_add, List.length_range] using
+    simpa only [blockTotal, replicaLengthSum, Nat.zero_add, List.length_range] using
       foldBound b (List.range params.batchSize) 0
   have hmedian : median 0 totals ≤ params.batchSize * bound := by
     unfold median
@@ -588,7 +594,7 @@ theorem rateOfSamples_has_bounded_count (params : SamplerParameters) (rho : ℚ)
     {size : ℕ → ℕ} {bound : ℕ} (hsize : ∀ i, size i ≤ bound) :
     ∃ middle : Fin (params.batchSize * bound + 1),
       rateOfSamples params rho size = rateOfCount rho params.batchSize middle := by
-  exact ⟨⟨median 0 (batchTotals params size),
+  exact ⟨⟨median 0 (replicaBatchTotals params size),
     Nat.lt_succ_of_le (batchMedian_le params hsize)⟩, rfl⟩
 
 -- The block means and proposed rate are fixed before the second round of draws.
@@ -665,7 +671,7 @@ private theorem prior_le_candidate {x : Instance} (depth : ℕ) (j : Fin x.state
 
 private def proposeRate {α : Type} (params : SamplerParameters) (rho : Rate)
     (staged : Array (List α)) : Proposal α :=
-  let middle := median 0 (batchTotals params fun r => (staged[r]?.getD []).length)
+  let middle := median 0 (replicaBatchTotals params fun r => (staged[r]?.getD []).length)
   let rate := if h : 0 < params.batchSize then rho.update params.batchSize middle h else rho
   ⟨rho, rate, staged⟩
 
@@ -1259,19 +1265,19 @@ private theorem proposeRate_failed_manyBad {x : Instance} (params : SamplerParam
     (hp : 0 < p) (hc : 0 < count) (hb : 0 < params.batchSize) (hk : params.batches = 2 * k + 1)
     (hf : (floorRate p count hp hc).value ≤ rho.value)
     (hbad : inRateRange p count (proposeRate params rho staged).proposed = false) :
-    let totals := batchTotals params fun r => (staged[r]?.getD []).length
+    let totals := replicaBatchTotals params fun r => (staged[r]?.getD []).length
     let score := fun count : ℕ => (count : ℚ) / ((params.batchSize : ℚ) * rho.value)
     let tol := (1 / (2 * (p + 1)) : ℚ)
     k + 1 ≤ totals.countP (fun c =>
       decide (score c < (1 - tol) * count ∨ (1 + tol) * count < score c)) := by
   dsimp only
-  let totals := batchTotals params fun r => (staged[r]?.getD []).length
+  let totals := replicaBatchTotals params fun r => (staged[r]?.getD []).length
   let score := fun count : ℕ => (count : ℚ) / ((params.batchSize : ℚ) * rho.value)
   have hscore : Monotone score := fun _ _ hle =>
     div_le_div_of_nonneg_right (by exact_mod_cast hle)
       (mul_nonneg (Nat.cast_nonneg _) rho.value_pos.le)
   refine manyBad_of_median_outside 0 _ _ score hscore k totals ?_ ?_
-  · simpa only [totals, batchTotals, List.length_ofFn] using hk
+  · simpa only [totals, replicaBatchTotals, List.length_ofFn] using hk
   · intro hm
     have hh := update_inRateRange_of_middleBounds rho hp hc hb hf hm
     simp only [proposeRate, dite_eq_left hb] at hbad
@@ -2103,7 +2109,7 @@ private theorem correctedProposal_error_le_of_mixedMoment (x : Instance) (p dept
   rw [hrate] at hbad
   have hmany := proposeRate_failed_manyBad params proposal.prior proposal.staged hp hc hb hk hf hbad
   dsimp only at hmany
-  rw [batchTotals, List.countP_ofFn] at hmany
+  rw [replicaBatchTotals, List.countP_ofFn] at hmany
   refine hmany.trans (Finset.card_le_card ?_)
   intro b hb'
   simp only [Finset.mem_filter, Finset.mem_univ, true_and, decide_eq_true_eq] at hb' ⊢
@@ -4032,7 +4038,8 @@ private theorem blockTotal_sum (params : SamplerParameters) (size : ℕ → ℕ)
     induction xs generalizing acc with
     | nil => simp
     | cons hd tl ih => simp only [List.foldl_cons, List.map_cons, List.sum_cons, ih, Nat.add_assoc]
-  simp only [blockTotal, show (fun acc r => acc + size (b.val * params.batchSize + r)) =
+  simp only [blockTotal, replicaLengthSum,
+    show (fun acc r => acc + size (b.val * params.batchSize + r)) =
       (fun acc r => acc + f r) from rfl, hh, Nat.zero_add, blockIndex_val]
   rw [← List.sum_ofFn]
   congr 1
@@ -4671,7 +4678,7 @@ private theorem proposal_rate_bounded {x : Instance} {params : SamplerParameters
     exact hh.trans ((candidates_length_le hsize q r).trans (by gcongr))
   have hm := batchMedian_le params hbank
   have hleft : params.batchSize ≤ bound := (le_max_left _ _).trans (Nat.le_succ _)
-  have hright : median 0 (batchTotals params size) ≤ bound :=
+  have hright : median 0 (replicaBatchTotals params size) ≤ bound :=
     hm.trans ((le_max_right _ _).trans (Nat.le_succ _))
   have hc := prior_bounds hb hrate q
   change proposal.proposed.num ≤ bound ^ (depth + 1) ∧
@@ -4682,7 +4689,7 @@ private theorem proposal_rate_bounded {x : Instance} {params : SamplerParameters
       (proposeRate params (predecessorRate x depth q
         (fun i => ((prepareLayer prev.rows)[i.val]?.getD emptySamples).rate)) staged).proposed =
       (predecessorRate x depth q (rowRate prev.rows)).update params.batchSize
-        (median 0 (batchTotals params fun r => (staged[r]?.getD []).length)) h := by
+        (median 0 (replicaBatchTotals params fun r => (staged[r]?.getD []).length)) h := by
     simp only [proposeRate, dite_eq_left h, prepareLayer_rate]
     rfl
   by_cases h : 0 < params.batchSize

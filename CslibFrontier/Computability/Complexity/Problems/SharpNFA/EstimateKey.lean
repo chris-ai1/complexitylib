@@ -222,15 +222,8 @@ private theorem sorted_decode_eq_mergeSort
   exact (hp.trans (List.mergeSort_perm _ _).symm).eq_of_pairwise' hs
     (List.pairwise_mergeSort' (· ≤ ·) _)
 
-/-- Sort the packed keys in place across the two radix buffers and return their upper median in
-register 10. The argument list is nonempty, as it is for every amplified estimator. -/
-def estimateMedianCode : Code .standard 16 :=
-  let divisor : Fin 16 := 14
-  ram[ ⟪Cslib.Algorithms.WordRAM.RadixSort.code⟫; divisor ← #2;
-    addr ← len / divisor; addr ← src + addr; value ← *addr ]
-
 /-- Decode the radix median to the exact rational median of the completed or aborted cores. -/
-theorem estimateMedianCode_spec {w inputBase keyWidth : ℕ} (rates : List (Option Rate))
+theorem radixMedian_decode_spec {w inputBase keyWidth : ℕ} (rates : List (Option Rate))
     (x : Data 16) (hne : 0 < rates.length)
     (hn : x.regs len = rates.length) (hsrc : x.regs src = inputBase)
     (hdst : x.regs dst = inputBase + rates.length) (hbits : x.regs bits = 5 * keyWidth)
@@ -238,7 +231,7 @@ theorem estimateMedianCode_spec {w inputBase keyWidth : ℕ} (rates : List (Opti
     (hrates : ∀ p ∈ rates, ∀ rate ∈ p, rate.num < 2 ^ keyWidth ∧ rate.den < 2 ^ keyWidth)
     (hkeysFit : Fits w (2 ^ (5 * keyWidth))) (haddr : Fits w (inputBase + 2 * rates.length))
     (hbitFit : Fits w (5 * keyWidth)) (h2 : Fits w 2) :
-    ∃ y, ExecWithin w estimateMedianCode x y
+    ∃ y, ExecWithin w Cslib.Algorithms.WordRAM.RadixSort.medianCode x y
         (Cslib.Algorithms.WordRAM.RadixSort.timeBound rates.length (5 * keyWidth) + 4) ∧
       decodeEstimate (2 ^ keyWidth) (y.regs value) =
         ((rates.map estimateValue).mergeSort
@@ -251,34 +244,22 @@ theorem estimateMedianCode_spec {w inputBase keyWidth : ℕ} (rates : List (Opti
     obtain ⟨p, hp, rfl⟩ := List.mem_map.mp hv
     have h := estimateKey_lt p (show 0 < base by positivity) (hrates _ hp)
     simpa only [base, ← pow_mul, Nat.mul_comm keyWidth 5] using h
-  obtain ⟨z, he, hsorted, hperm, hord, hzbase, frame⟩ := Cslib.Algorithms.WordRAM.RadixSort.exec
-    (base := inputBase) (keyBits := 5 * keyWidth) keys x (hn.trans hlen.symm) hsrc
+  obtain ⟨y, he, hmed, frame⟩ := Cslib.Algorithms.WordRAM.RadixSort.medianCode_spec
+    (base := inputBase) (keyBits := 5 * keyWidth) keys x (hlen ▸ hne) (hn.trans hlen.symm) hsrc
     (by simpa only [hlen] using hdst) hbits hmem hk (fun v hv => hkeysFit.of_le (hk v hv).le)
     (by simpa only [hlen] using haddr) hbitFit h2
-  let sorted := Cslib.Algorithms.WordRAM.RadixSort.passes (5 * keyWidth) keys
-  have hlen' : sorted.length = rates.length := hperm.length_eq.trans hlen
-  have hzlen : z.regs len = rates.length := (he.regs_eq (i := len) (by decide)).trans hn
-  let mid := rates.length / 2
-  have hm : mid < sorted.length := hlen'.symm ▸ Nat.div_lt_self hne (by decide)
-  have hm' : Fits w mid := haddr.of_le (by dsimp only [mid]; omega)
-  have hadd : Fits w (z.regs src + mid) := haddr.of_le (by
-    rcases hzbase with heq | heq
-    · rw [heq]
-      omega
-    · rw [heq, hlen]
-      omega)
-  have hread : z.mem (z.regs src + mid) = sorted[mid] := hsorted ⟨mid, hm⟩
-  have hv : Fits w sorted[mid] := hkeysFit.of_le (hk _ (hperm.mem_iff.mp (List.getElem_mem hm))).le
-  let next := (((z.set 14 2).set addr mid).set addr (z.regs src + mid)).set value sorted[mid]
-  have hfinish : ExecWithin w (let divisor : Fin 16 := 14; ram[
-      divisor ← #2; addr ← len / divisor; addr ← src + addr; value ← *addr ]) z next 4 := by
-    dsimp only
-    wram_exec [hzlen, mid, hread, next]
-  refine ⟨next, ?_, ?_, by simpa only [next, Data.set_mem, hlen] using frame⟩
-  · simpa only [estimateMedianCode, hlen] using he.seq hfinish
-  · change decodeEstimate base sorted[mid] = _
-    rw [← sorted_decode_eq_mergeSort rates sorted hperm hord hrates,
-      List.getElem?_map, List.getElem?_eq_getElem hm]
-    rfl
+  let sorted := keys.mergeSort (fun a b => decide (a ≤ b))
+  have hslen : sorted.length = rates.length := (List.length_mergeSort _).trans hlen
+  have hm : rates.length / 2 < sorted.length := by
+    rw [hslen]
+    exact Nat.div_lt_self hne (by decide)
+  have hsorted : sorted.map (decodeEstimate base) =
+      (rates.map estimateValue).mergeSort (fun a b => decide (a ≤ b)) :=
+    sorted_decode_eq_mergeSort rates sorted (List.mergeSort_perm _ _)
+      (List.pairwise_mergeSort' (· ≤ ·) _) hrates
+  refine ⟨y, by simpa only [hlen] using he, ?_, by simpa only [hlen] using frame⟩
+  rw [hmed, hlen, ← hsorted, List.getElem?_map, List.getElem?_eq_getElem hm]
+  rfl
+
 
 end Cslib.Complexity.SharpNFA

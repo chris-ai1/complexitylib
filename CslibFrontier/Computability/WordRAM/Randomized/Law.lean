@@ -287,6 +287,38 @@ theorem loop_iter {g : Data r → β} {ν : PMF β} {κ : β → PMF α} (hc : c
   bind_codeComp hb hl (fun hmb hstep => ExecRand.loop_iter hc hmb hstep)
     fun _ _ h₁ h₂ => Nat.add_le_add_right (Nat.add_le_add h₁ h₂) 2
 
+/-- Execute a counting loop with a state-dependent observation and per-iteration allowances.
+The law is the monadic fold of the update kernels over the counted indices. -/
+theorem loop_range {index limit : Fin r} {body : Code B r} {last : ℕ}
+    (I : ℕ → Data r → Prop) (observe : Data r → α) (kernel : α → ℕ → PMF α)
+    (steps calls : ℕ → ℕ)
+    (hlimit : ∀ i y, I i y → y.regs limit = last)
+    (hbody : ∀ i < last, ∀ y, y.regs index = i → I i y →
+      ExecRandLaw w body y (fun z => I (i + 1) z ∧ z.regs index = i + 1)
+        (steps i) (calls i) observe (kernel (observe y) i))
+    {first count : ℕ} (hcount : first + count = last) (hindex : x.regs index = first)
+    (hx : I first x) :
+    let indices := List.range' first count
+    ExecRandLaw w (.loop (.lt index limit) body) x (fun y => I last y ∧ y.regs index = last)
+      ((indices.map fun i => steps i + 2).sum + 2) (indices.map calls).sum observe
+      (indices.foldlM kernel (observe x)) := by
+  induction count generalizing x first with
+  | zero =>
+    have he : first = last := by omega
+    have hex := hindex.trans he
+    have hc : ¬(Cond.lt index limit).Holds x := by
+      change ¬x.regs index < x.regs limit
+      rw [hex, hlimit first x hx]
+      exact lt_irrefl _
+    exact loop_exit hc ⟨he ▸ hx, hex⟩
+  | succ k ih =>
+    have hlt : first < last := by omega
+    have hc : (Cond.lt index limit).Holds x := by
+      simpa only [Cond.holds_lt, hindex, hlimit first x hx] using hlt
+    simp only [List.range'_succ, List.map_cons, List.sum_cons, List.foldlM_cons]
+    refine (loop_iter hc (hbody first hlt x hindex hx) fun y hy =>
+      ih (first := first + 1) (by omega) hy.2 hy.1).mono (fun _ h => h) (by omega) le_rfl
+
 /-- **Compiled programs.** Compiling `c` with `Code.program out` halts on every path within any
 fuel `T' ≥ T + 1`, makes at most `R` `rand` calls, satisfies the postcondition on the halting
 data, and every observation `F` of halting configurations that agrees with `f` has law `μ`. -/

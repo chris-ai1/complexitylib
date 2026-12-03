@@ -180,7 +180,7 @@ theorem updateCode_spec {w : ℕ} (p : Rate) (x : Data 4) (hbatch : 0 < x.regs 2
     (hnum : x.regs 0 = p.num) (hden : x.regs 1 = p.den)
     (hn : Fits w (p.num * x.regs 2)) (hd : Fits w (p.den * x.regs 3)) :
     let q := p.update (x.regs 2) (x.regs 3) hbatch
-    ∃ y, ExecWithin w updateCode x y 3 ∧ y.regs 0 = q.num ∧ y.regs 1 = q.den := by
+    ∃ y, ExecWithin w updateCode x y 3 ∧ y.mem = x.mem ∧ y.regs 0 = q.num ∧ y.regs 1 = q.den := by
   dsimp only
   by_cases h : x.regs 2 < x.regs 3
   · let mid := x.set 0 (p.num * x.regs 2)
@@ -197,11 +197,11 @@ theorem updateCode_spec {w : ℕ} (p : Rate) (x : Data 4) (hbatch : 0 < x.regs 2
           (show Fits w (BinOp.mul.eval (mid.regs 1) (mid.regs 3)) by
             rwa [BinOp.eval, hmid₁, hmid₃]))
     refine ⟨out, ExecWithin.branch_pos (show (Cond.lt 2 3).Holds x from h)
-      (hmul₀.seq hmul₁), ?_, ?_⟩
+      (hmul₀.seq hmul₁), rfl, ?_, ?_⟩
     · simp [out, mid, Data.set_regs, update, h]
     · simp [out, Data.set_regs, update, h]
   · refine ⟨x, ExecWithin.branch_neg (show ¬(Cond.lt 2 3).Holds x from h)
-      ExecWithin.copy_self, ?_, ?_⟩
+      ExecWithin.copy_self, rfl, ?_, ?_⟩
     · simp [hnum, update, h]
     · simp [hden, update, h]
 

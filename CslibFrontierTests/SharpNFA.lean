@@ -10,6 +10,7 @@ import all CslibFrontier.Computability.Complexity.Problems.SharpNFA.Sampler
 public meta import CslibFrontier.Computability.Complexity.Problems.SharpNFA.Sampler
 public meta import CslibFrontier.Languages.Probabilistic.Rational
 import CslibFrontier.Computability.WordRAM.Randomized.Threshold
+import CslibFrontier.Computability.Complexity.Problems.SharpNFA.Machine
 import CslibFrontier.Computability.Complexity.Problems.SharpNFA.WitnessScan
 
 /-! The ambiguous word, two-label thinning, and adaptive sampling. -/
@@ -123,6 +124,20 @@ example : ∃ y, ExecWithin 5 witnessRow ambiguousRowCache y 244 ∧
     (hv ⟨1, by decide +kernel⟩).trans (by decide +kernel),
     (hv ⟨2, by decide +kernel⟩).trans (by decide +kernel),
     (hv ⟨3, by decide +kernel⟩).trans (by decide +kernel)⟩
+
+-- The initial state is accepting, but with no transitions the length-one slice is empty.
+private def emptySlice : Instance where
+  states := 1
+  length := 1
+  start := 0
+  accept := 0
+  transition _ _ _ := false
+
+example : RandHaltsWithin (countNFAWordWidth emptySlice 1 1) countNFAProgram
+    ⟨0, Data.init (countNFAInput emptySlice 1 1)⟩
+    (320 * (cubicParameters emptySlice 1).sampleCap * emptySlice.states ^ 2) :=
+  (countNFAProgram_halts_empty emptySlice 1 1 _ (by decide)
+    le_rfl (by decide +kernel)).1
 
 end Cslib.Complexity.SharpNFA
 

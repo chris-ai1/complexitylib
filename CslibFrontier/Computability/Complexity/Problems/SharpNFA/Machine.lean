@@ -28,7 +28,9 @@ import Mathlib.Data.List.GetD
 The program prepares live-state rows once, then performs independent capped runs. Each run
 stores reachability rows for the current banks, computes both witness rows per occurrence,
 and compacts surviving references into the next bank. The outer median operates on exact
-packed estimates. This module defines the composed program and its input layout.
+packed estimates. This module verifies the input layout, preprocessing, witness caching,
+the source scans, and the per-state rate update. The empty accepted slice returns zero
+within the cubic sample-budget bound.
 -/
 
 public section
@@ -115,8 +117,8 @@ private def callMinimum : Code .standard 84 := minimumRateCode.rename (Fin.castL
 private def callThinTagged : Code .standard 84 := thinTagged.rename (Fin.castLE (by decide))
 private def callThinSlice : Code .standard 84 := thinSlice.rename (Fin.castLE (by decide))
 private def callUpdate : Code .standard 84 := Rate.updateCode.rename (Fin.castLE (by decide))
-private def callRadix : Code .standard 84 :=
-  Cslib.Algorithms.WordRAM.RadixSort.code.rename (Fin.castLE (by decide))
+private def callMedian : Code .standard 84 :=
+  Cslib.Algorithms.WordRAM.RadixSort.medianCode.rename (Fin.castLE (by decide))
 
 -- All arenas are disjoint. A state can temporarily cause one over-budget bank, so the two
 -- finished-cache arenas reserve three times the cap. A staged state uses at most two times it.
@@ -226,17 +228,26 @@ private def stageDestination : Code .standard 84 := ram[
     *metaAddr ← bankLength;
     replica ← replica + one ] ]
 
-private def updateDestinationRate : Code .standard 84 := ram[
+private def sumReplicaLength : Code .standard 84 := ram[
+  addr ← replica + replica; addr ← stageMeta + addr; addr ← addr + one;
+  tmp ← *addr; accum ← accum + tmp; replica ← replica + one; inGroup ← inGroup + one ]
+
+private def sumGroup : Code .standard 84 := ram[
+  accum ← zero; inGroup ← zero;
+  while inGroup < beta do [ ⟪sumReplicaLength⟫ ] ]
+
+private def saveGroupTotal : Code .standard 84 := ram[
+  ⟪sumGroup⟫;
+  addr ← totals + group; *addr ← accum; group ← group + one ]
+
+private def groupTotals : Code .standard 84 := ram[
   group ← zero; replica ← zero;
-  while group < gamma do [
-    accum ← zero; inGroup ← zero;
-    while inGroup < beta do [
-      addr ← replica + replica; addr ← stageMeta + addr; addr ← addr + one;
-      tmp ← *addr; accum ← accum + tmp; replica ← replica + one; inGroup ← inGroup + one ];
-    addr ← totals + group; *addr ← accum; group ← group + one ];
+  while group < gamma do [ ⟪saveGroupTotal⟫ ] ]
+
+private def updateDestinationRate : Code .standard 84 := ram[
+  ⟪groupTotals⟫;
   arg0 ← gamma; arg1 ← totals; arg2 ← totalsScratch; arg12 ← countBits;
-  ⟪callRadix⟫;
-  tmp ← gamma / two; addr ← arg1 + tmp; arg3 ← *addr;
+  ⟪callMedian⟫; arg3 ← arg10;
   arg0 ← priorNum; arg1 ← priorDen; arg2 ← beta;
   ⟪callUpdate⟫;
   nextNum ← arg0; nextDen ← arg1;
@@ -297,7 +308,6 @@ private abbrev arg10' := reg 10
 private def callClog : Code .standard 84 :=
   Cslib.Algorithms.WordRAM.NatClog.program.rename (Fin.castLE (by decide))
 private def callPack : Code .standard 84 := packEstimateCode.rename (Fin.castLE (by decide))
-private def callMedian : Code .standard 84 := estimateMedianCode.rename (Fin.castLE (by decide))
 
 -- Read only genuine instance data. All sampling parameters, bit widths, and workspace
 -- endpoints are computed by the program before the first random draw.
@@ -1615,5 +1625,455 @@ private theorem computePrior_spec (s : Data 84) (w states bound : ℕ)
   wram_call hcall renamed (Fin.castLE_injective _) with y ⟨⟨hmem, hnum, hden⟩, _⟩
   wram_exec [hnum, hden]
   exact ⟨hmem, hnum, hden⟩
+
+private theorem makeWitnessPair_preserves {i : Fin 84} (hi : 14 ≤ i.val)
+    (hout : i ≠ outputRow) : makeWitnessPair.Preserves i := by
+  have hw : callWitnessRow.Preserves i := by
+    unfold callWitnessRow
+    apply Code.preserves_rename_of_forall_ne
+    intro j h
+    have hj := j.isLt
+    have he := congrArg Fin.val h
+    change j.val = i.val at he
+    omega
+  simp only [makeWitnessPair, Code.Preserves, Op.dest, Op.bin, hw, true_and]
+  repeat' apply And.intro
+  all_goals
+    intro he
+    first
+    | exact hout (Option.some.inj he).symm
+    | have hv := congrArg Fin.val (Option.some.inj he)
+      norm_num [reg, arg0, arg1, arg9, arg10, arg11] at hv
+      omega
+
+private theorem prepareExtensions_preserves {i : Fin 84} (hi : 14 ≤ i.val)
+    (hs : i ≠ sample) (hc : i ≠ currentRow) (ho : i ≠ outputRow) :
+    prepareExtensions.Preserves i := by
+  have hw := makeWitnessPair_preserves hi ho
+  simp only [prepareExtensions, Code.Preserves, Op.dest, Op.bin, hw, true_and]
+  repeat' apply And.intro
+  all_goals
+    intro he
+    first
+    | exact hs (Option.some.inj he).symm
+    | exact hc (Option.some.inj he).symm
+    | exact ho (Option.some.inj he).symm
+
+private def extensionAddress (base states i : ℕ) (b : Bool) : ℕ :=
+  base + (2 * i + b.toNat) * states
+
+private def witnessPairSteps (states : ℕ) : ℕ := 2 * (states * (12 * states + 12) + 10)
+
+private theorem prepareExtensions_spec (x : Instance) (s : Data 84)
+    (w count cache witness : ℕ) (rows : ℕ → Fin x.states → Bool)
+    (hm : s.regs m = x.states) (hcount : s.regs oldCount = count) (hcache : s.regs oldCache = cache)
+    (hwitness : s.regs witnesses = witness) (hzero : s.regs zero = 0) (hone : s.regs one = 1)
+    (hrows : ∀ i < count, ∀ j : Fin x.states,
+      s.mem (cache + i * x.states + j.val) = (rows i j).toNat)
+    (hcols : TransitionColumns x s)
+    (hfalseBefore : s.regs falseColumns + x.states * x.states ≤ witness)
+    (htrueBefore : s.regs trueColumns + x.states * x.states ≤ witness)
+    (hbefore : cache + count * x.states ≤ witness)
+    (hfit : Fits w (witness + (2 * count) * x.states)) (hcountFit : Fits w count) :
+    ∃ y, ExecWithin w prepareExtensions s y (count * (witnessPairSteps x.states + 5) + 4) ∧
+      (∀ i < count, ∀ b : Bool, ∀ j : Fin x.states,
+        y.mem (extensionAddress witness x.states i b + j.val) =
+          witnessValue x (rows i) b j) ∧
+      ∀ a, a < witness ∨ witness + (2 * count) * x.states ≤ a → y.mem a = s.mem a := by
+  have keep (i : Fin 84) (hi : 14 ≤ i.val)
+      (hs : i ≠ sample) (hc : i ≠ currentRow) (ho : i ≠ outputRow) :
+      prepareExtensions.Preserves i := prepareExtensions_preserves hi hs hc ho
+  let P (k : ℕ) (u : Data 84) :=
+    (∀ i, prepareExtensions.Preserves i → u.regs i = s.regs i) ∧
+    u.regs outputRow = witness + (2 * k) * x.states ∧
+    (∀ i < k, ∀ b : Bool, ∀ j : Fin x.states,
+      u.mem (extensionAddress witness x.states i b + j.val) = witnessValue x (rows i) b j) ∧
+    ∀ a, a < witness ∨ witness + (2 * k) * x.states ≤ a → u.mem a = s.mem a
+  apply WP.exists_execWithin
+  unfold prepareExtensions
+  wram_exec [hzero, hwitness, fits_zero w]
+  refine WP.of_spec (ExecWithin.loop_count (N := count) (T := witnessPairSteps x.states + 3) P
+      (fun _ hu => (hu.1 oldCount (keep oldCount (by decide) (by decide) (by decide)
+        (by decide))).trans hcount) ?_ (by wram_simp [Nat.zero_le]) ?_) ?_
+  · intro u hu hi
+    obtain ⟨hregs, hout, hlabels, hframe⟩ := hu
+    let i := u.regs sample
+    let out := witness + (2 * i) * x.states
+    let input := cache + i * x.states
+    change ∀ a, a < witness ∨ out ≤ a → u.mem a = s.mem a at hframe
+    have hcarry : out + x.states + x.states = witness + (2 * (i + 1)) * x.states := by
+      dsimp only [out]
+      ring
+    have hnext : Fits w (out + x.states + x.states) := hfit.of_le (by
+      rw [hcarry]
+      exact Nat.add_le_add_left (Nat.mul_le_mul_right _
+        (Nat.mul_le_mul_left _ (Nat.succ_le_of_lt hi))) _)
+    have hinput : input + x.states ≤ witness := by
+      have hi' : i + 1 ≤ count := Nat.succ_le_of_lt hi
+      have hh := Nat.mul_le_mul_right x.states hi'
+      rw [Nat.add_mul, one_mul] at hh
+      dsimp only [input, i] at *
+      omega
+    have hr : ∀ q : Fin x.states, u.mem (input + q.val) = (rows i q).toNat := by
+      intro q
+      exact (hframe _ (Or.inl (by have := q.isLt; omega))).trans (hrows i hi q)
+    have keepF := keep falseColumns (by decide) (by decide) (by decide) (by decide)
+    have keepT := keep trueColumns (by decide) (by decide) (by decide) (by decide)
+    have hF := hregs falseColumns keepF
+    have hT := hregs trueColumns keepT
+    have hcu := hcols.frame hF hT hfalseBefore htrueBefore
+      (fun a ha => hframe a (Or.inl ha))
+    have hum := (hregs m (keep m (by decide) (by decide) (by decide) (by decide))).trans hm
+    have huCache :=
+      (hregs oldCache (keep oldCache (by decide) (by decide) (by decide) (by decide))).trans hcache
+    have huOne :=
+      (hregs one (keep one (by decide) (by decide) (by decide) (by decide))).trans hone
+    have hdFit : Fits w (i + 1) := hcountFit.of_le (Nat.succ_le_of_lt hi)
+    have haddress : Fits w input := hnext.of_le (by dsimp only [out]; omega)
+    have hinMul : Fits w (i * x.states) := haddress.of_le (Nat.le_add_left _ _)
+    have hBefore : input + x.states ≤ out := by dsimp only [out]; omega
+    have hbf : u.regs falseColumns + x.states * x.states ≤ out := by rw [hF]; dsimp [out]; omega
+    have hbt : u.regs trueColumns + x.states * x.states ≤ out := by rw [hT]; dsimp [out]; omega
+    let v := (u.set currentRow (i * x.states)).set currentRow input
+    have hvC : TransitionColumns x v := ⟨hcu.false_read, hcu.true_read⟩
+    apply WP.exists_execWithin
+    wram_exec [hum, huCache, ← show i = u.regs sample from rfl,
+      ← show input = cache + i * x.states from rfl, hinMul, haddress]
+    wram_call (makeWitnessPair_spec x (rows i) v w input out hum rfl hout
+        hr hvC hBefore hbf hbt hnext)
+      with y ⟨hyOut, hyF, hyT, hyFrame⟩
+    have hSample : y.regs sample = i := by regs_frame
+    have hOne : y.regs one = 1 := by regs_frame
+    wram_exec [hSample, hOne, hdFit]
+    refine ⟨by unfold witnessPairSteps; omega, ⟨?_, ?_, ?_, ?_⟩, rfl⟩
+    · intro r hr
+      have hn : r ≠ sample := fun h => hr.1 (congrArg some h.symm)
+      have hc : r ≠ currentRow := fun h => hr.2.2.1 (congrArg some h.symm)
+      have hex : ExecWithin w makeWitnessPair v y (witnessPairSteps x.states) := by assumption
+      have hv : v.regs r = u.regs r := by
+        simp only [v, Data.set_regs, Function.update_of_ne hc]
+      simpa only [Data.set_regs, Function.update_of_ne hn] using
+        (hex.regs_eq hr.2.2.2.2.1).trans (hv.trans (hregs r hr))
+    · exact hyOut.trans hcarry
+    · intro j hj b q
+      by_cases he : j = i
+      · subst j
+        cases b
+        · simpa only [extensionAddress, Bool.toNat_false, Nat.add_zero, out, Data.set_mem]
+            using hyF q
+        · have he : extensionAddress witness x.states i true = out + x.states := by
+            simp only [extensionAddress, Bool.toNat_true, out, Nat.add_mul, one_mul, Nat.add_assoc]
+          rw [he]
+          exact hyT q
+      · have hjlt : j < i := by omega
+        have hb : b.toNat ≤ 1 := by cases b <;> decide
+        have htake : (2 * j + b.toNat + 1) * x.states ≤ (2 * i) * x.states :=
+          Nat.mul_le_mul_right _ (by omega)
+        have hloc : extensionAddress witness x.states j b + q.val < out := by
+          rw [Nat.add_mul, one_mul] at htake
+          have hq := q.isLt
+          dsimp only [extensionAddress, out]
+          omega
+        exact (hyFrame _ (Or.inl hloc)).trans (hlabels j hjlt b q)
+    · intro a ha
+      change a < witness ∨ witness + (2 * (i + 1)) * x.states ≤ a at ha
+      rw [← hcarry] at ha
+      have he : witness ≤ out := Nat.le_add_right _ _
+      exact (hyFrame a (by omega)).trans (hframe a (by omega))
+  · refine ⟨?_, ?_, ?_, ?_⟩
+    · intro i hi
+      have hs : i ≠ sample := fun h => hi.1 (congrArg some h.symm)
+      have ho : i ≠ outputRow := fun h => hi.2.1 (congrArg some h.symm)
+      simp only [Data.set_regs, Function.update_of_ne hs, Function.update_of_ne ho]
+    · wram_simp [Nat.mul_zero, Nat.zero_mul, Nat.add_zero]
+    · intro i hi
+      wram_simp at hi
+    · intros
+      rfl
+  · intro y ⟨⟨_, _, hlabels, hframe⟩, _⟩
+    refine ⟨?_, hlabels, hframe⟩
+    have he : witnessPairSteps x.states + 3 + 2 = witnessPairSteps x.states + 5 := by omega
+    wram_simp [Nat.mul_zero, Nat.zero_mul, Nat.add_zero, Nat.sub_zero, he]
+    omega
+
+private theorem replicaLengthSum_succ (size : ℕ → ℕ) (first count : ℕ) :
+    replicaLengthSum size first (count + 1) =
+      replicaLengthSum size first count + size (first + count) := by
+  simp only [replicaLengthSum, List.range_succ, List.foldl_append, List.foldl_cons, List.foldl_nil]
+
+private theorem sumGroup_spec (s : Data 84) (w count first metaBase : ℕ) (size : ℕ → ℕ)
+    (hb : s.regs beta = count) (hfirst : s.regs replica = first)
+    (hmeta : s.regs stageMeta = metaBase) (hzero : s.regs zero = 0) (hone : s.regs one = 1)
+    (hsize : ∀ i < count, s.mem (metaBase + 2 * (first + i) + 1) = size (first + i))
+    (hfit : Fits w (metaBase + 2 * (first + count) + 1))
+    (hacc : ∀ i ≤ count, Fits w (replicaLengthSum size first i)) :
+    ∃ y, ExecWithin w sumGroup s y (9 * count + 4) ∧ y.mem = s.mem ∧
+      y.regs replica = first + count ∧ y.regs accum = replicaLengthSum size first count := by
+  let P (k : ℕ) (u : Data 84) :=
+    u.regs beta = count ∧ u.regs replica = first + k ∧ u.regs stageMeta = metaBase ∧
+    u.regs one = 1 ∧ u.regs accum = replicaLengthSum size first k ∧ u.mem = s.mem
+  apply WP.exists_execWithin
+  unfold sumGroup
+  wram_exec [hzero, fits_zero w]
+  refine WP.of_spec (ExecWithin.loop_count (N := count) (T := 7) P
+      (fun _ hu => hu.1) ?_ (by wram_simp [Nat.zero_le]) ?_) ?_
+  · intro u hu hi
+    obtain ⟨hub, hur, hum, huo, hua, humem⟩ := hu
+    have hr : first + u.regs inGroup + (first + u.regs inGroup) =
+        2 * (first + u.regs inGroup) := by omega
+    have haddr : Fits w (metaBase + 2 * (first + u.regs inGroup) + 1) := hfit.of_le (by omega)
+    have hread :
+        u.mem (metaBase + 2 * (first + u.regs inGroup) + 1) = size (first + u.regs inGroup) := by
+      rw [humem, hsize _ hi]
+    have hacc' : Fits w
+        (replicaLengthSum size first (u.regs inGroup) + size (first + u.regs inGroup)) :=
+      replicaLengthSum_succ size first (u.regs inGroup) ▸ hacc _ (by omega)
+    have he : first + u.regs inGroup + 1 = first + (u.regs inGroup + 1) := by omega
+    apply WP.exists_execWithin
+    unfold sumReplicaLength
+    wram_exec (disch := exact haddr.of_le (by omega))
+      [hub, hur, hum, huo, hua, hread, hacc', hr]
+    exact ⟨⟨by wram_simp [hub], by wram_simp [he], by wram_simp [hum], by wram_simp [huo],
+      (replicaLengthSum_succ ..).symm, humem⟩, rfl⟩
+  · refine ⟨?_, ?_, ?_, ?_, ?_, rfl⟩
+    · wram_simp [hb]
+    · wram_simp [hfirst, Nat.add_zero]
+    · wram_simp [hmeta]
+    · wram_simp [hone]
+    · rfl
+  · rintro y ⟨⟨_, hy, _, _, hsum, hmem⟩, _⟩
+    exact ⟨by wram_simp [Nat.sub_zero]; omega, hmem, hy, hsum⟩
+
+private theorem groupTotals_spec (s : Data 84)
+    (w batch batches metaBase totalBase : ℕ) (size : ℕ → ℕ)
+    (hb : s.regs beta = batch) (hg : s.regs gamma = batches)
+    (hm : s.regs stageMeta = metaBase) (htotal : s.regs totals = totalBase)
+    (hzero : s.regs zero = 0) (hone : s.regs one = 1)
+    (hinput : ∀ i < batch * batches, s.mem (metaBase + 2 * i + 1) = size i)
+    (hmetaFit : Fits w (metaBase + 2 * (batch * batches) + 1))
+    (htotalFit : Fits w (totalBase + batches))
+    (hBefore : metaBase + 2 * (batch * batches) ≤ totalBase)
+    (hacc : ∀ i < batches, ∀ k ≤ batch, Fits w (replicaLengthSum size (i * batch) k)) :
+    ∃ y, ExecWithin w groupTotals s y (batches * (9 * batch + 9) + 4) ∧
+      (∀ i < batches, y.mem (totalBase + i) = replicaLengthSum size (i * batch) batch) ∧
+      ∀ a, a < totalBase ∨ totalBase + batches ≤ a → y.mem a = s.mem a := by
+  let P (k : ℕ) (u : Data 84) :=
+    (∀ i, groupTotals.Preserves i → u.regs i = s.regs i) ∧
+    u.regs replica = k * batch ∧
+    (∀ i < k, u.mem (totalBase + i) = replicaLengthSum size (i * batch) batch) ∧
+    ∀ a, a < totalBase ∨ totalBase + k ≤ a → u.mem a = s.mem a
+  apply WP.exists_execWithin
+  unfold groupTotals
+  wram_exec [hzero, fits_zero w]
+  refine WP.of_spec (ExecWithin.loop_count (N := batches) (T := 9 * batch + 7) P
+      (fun _ hu => (hu.1 gamma (by decide)).trans hg)
+      ?_ (by wram_simp [Nat.zero_le]) ?_) ?_
+  · intro u hu hi
+    obtain ⟨hregs, hreplica, hrecorded, hframe⟩ := hu
+    let i := u.regs group
+    have huB : u.regs beta = batch := (hregs beta (by decide)).trans hb
+    have huM : u.regs stageMeta = metaBase := (hregs stageMeta (by decide)).trans hm
+    have huZ : u.regs zero = 0 := (hregs zero (by decide)).trans hzero
+    have huO : u.regs one = 1 := (hregs one (by decide)).trans hone
+    have huT : u.regs totals = totalBase := (hregs totals (by decide)).trans htotal
+    have hreplicaEnd : i * batch + batch ≤ batch * batches := by
+      have hh := Nat.mul_le_mul_right batch (show i + 1 ≤ batches by omega)
+      rwa [Nat.add_mul, one_mul, Nat.mul_comm batches batch] at hh
+    have hfit : Fits w (metaBase + 2 * (i * batch + batch) + 1) :=
+      hmetaFit.of_le (by omega)
+    have hread (j : ℕ) (hj : j < batch) :
+        u.mem (metaBase + 2 * (i * batch + j) + 1) = size (i * batch + j) := by
+      have hj' : i * batch + j < batch * batches := by omega
+      exact (hframe _ (Or.inl (by omega))).trans (hinput _ hj')
+    have hsFit : Fits w (i + 1) := htotalFit.of_le (by omega)
+    have haddr : Fits w (totalBase + i) := htotalFit.of_le (by omega)
+    apply WP.exists_execWithin
+    unfold saveGroupTotal
+    wram_call (sumGroup_spec u w batch (i * batch) metaBase size huB hreplica huM huZ huO
+      hread hfit (hacc i hi)) with v ⟨hmem, hvReplica, hvAccum⟩
+    have hvT : v.regs totals = totalBase := by regs_frame
+    have hvO : v.regs one = 1 := by regs_frame
+    have hvG : v.regs group = i := by regs_frame
+    wram_exec [hvT, hvO, hvG, hvAccum, hsFit, haddr]
+    refine ⟨⟨?_, ?_, ?_, ?_⟩, rfl⟩
+    · intro r hr
+      have hgrp : r ≠ group := fun he => hr.1 (congrArg some he.symm)
+      have hAddr : r ≠ addr := fun he => hr.2.2.2.1 (congrArg some he.symm)
+      have hv : ExecWithin w sumGroup u v (9 * batch + 4) := by assumption
+      simpa only [Data.set_regs, Function.update_of_ne hgrp, Function.update_of_ne hAddr,
+        Data.write_regs] using (hv.regs_eq hr.2.2.1).trans (hregs r hr)
+    · rw [Nat.add_mul, one_mul]
+      exact hvReplica
+    · intro j hj
+      change Function.update v.mem (totalBase + i) (replicaLengthSum size (i * batch) batch)
+        (totalBase + j) = _
+      by_cases he : j = i
+      · rw [he, Function.update_self]
+      · rw [Function.update_of_ne (by omega), hmem]
+        exact hrecorded j (by omega)
+    · intro a ha
+      change Function.update v.mem (totalBase + i) (replicaLengthSum size (i * batch) batch) a =
+        s.mem a
+      rw [Function.update_of_ne (by omega), hmem]
+      exact hframe a (by omega)
+  · refine ⟨?_, ?_, ?_, ?_⟩
+    · intro r hr
+      have hg' : r ≠ group := fun he => hr.1 (congrArg some he.symm)
+      have hr' : r ≠ replica := fun he => hr.2.1 (congrArg some he.symm)
+      simp only [Data.set_regs, Function.update_of_ne hg', Function.update_of_ne hr']
+    · wram_simp [Nat.zero_mul]
+    · intro i hi
+      wram_simp at hi
+    · intros
+      rfl
+  · intro y ⟨⟨_, _, hvalues, hframe⟩, _⟩
+    have he : 9 * batch + 7 + 2 = 9 * batch + 9 := by omega
+    exact ⟨by wram_simp [Nat.sub_zero, he]; omega, hvalues, hframe⟩
+
+private def upperCount (values : List ℕ) : ℕ :=
+  (values.mergeSort (fun a b => decide (a ≤ b)))[values.length / 2]?.getD 0
+
+private def destinationRateAddress (s : Data 84) : ℕ :=
+  s.regs newRates + (s.regs dest + s.regs dest)
+
+private theorem updateDestinationRate_spec (s : Data 84) (params : SamplerParameters) (p : Rate)
+    (w metaBase totalBase bits : ℕ) (size : ℕ → ℕ)
+    (hb : s.regs beta = params.batchSize) (hg : s.regs gamma = params.batches)
+    (hbatch : 0 < params.batchSize) (hbatches : 0 < params.batches)
+    (hm : s.regs stageMeta = metaBase) (htotal : s.regs totals = totalBase)
+    (hscratch : s.regs totalsScratch = totalBase + params.batches)
+    (hbReg : s.regs countBits = bits) (hzero : s.regs zero = 0) (hone : s.regs one = 1)
+    (hpnum : s.regs priorNum = p.num) (hpden : s.regs priorDen = p.den)
+    (hinput : ∀ i < params.batchSize * params.batches,
+      s.mem (metaBase + 2 * i + 1) = size i)
+    (hmetaFit : Fits w (metaBase + 2 * (params.batchSize * params.batches) + 1))
+    (htotalFit : Fits w (totalBase + 2 * params.batches))
+    (hBefore : metaBase + 2 * (params.batchSize * params.batches) ≤ totalBase)
+    (hacc : ∀ i < params.batches, ∀ k ≤ params.batchSize,
+      Fits w (replicaLengthSum size (i * params.batchSize) k))
+    (hkeys : ∀ v ∈ replicaBatchTotals params size, v < 2 ^ bits)
+    (hbitsFit : Fits w bits) (h2 : Fits w 2)
+    (hnFit : Fits w (p.num * params.batchSize))
+    (hdFit : Fits w (p.den * upperCount (replicaBatchTotals params size)))
+    (hrateFit : Fits w (destinationRateAddress s + 1)) :
+    let next := p.update params.batchSize (upperCount (replicaBatchTotals params size)) hbatch
+    ∃ y, ExecWithin w updateDestinationRate s y
+        (params.batches * (9 * params.batchSize + 9) +
+          Cslib.Algorithms.WordRAM.RadixSort.timeBound params.batches bits + 26) ∧
+      y.regs nextNum = next.num ∧ y.regs nextDen = next.den ∧
+      y.mem (destinationRateAddress s) = next.num ∧
+      y.mem (destinationRateAddress s + 1) = next.den ∧
+      ∀ a, a ≠ destinationRateAddress s → a ≠ destinationRateAddress s + 1 →
+        (a < totalBase ∨ totalBase + 2 * params.batches ≤ a) → y.mem a = s.mem a := by
+  let values := replicaBatchTotals params size
+  let middle := upperCount values
+  let next := p.update params.batchSize middle hbatch
+  have hlen : values.length = params.batches := by simp [values, replicaBatchTotals]
+  have hpositive : 0 < values.length := by simpa only [hlen] using hbatches
+  have hWords (v : ℕ) (hv : v ∈ values) : Fits w v := by
+    obtain ⟨i, hi⟩ := List.mem_ofFn.mp hv
+    exact hi ▸ hacc i.val i.isLt _ le_rfl
+  change ∃ _, _ ∧ _
+  apply WP.exists_execWithin
+  unfold updateDestinationRate callMedian callUpdate
+  wram_call (groupTotals_spec s w _ _ _ _ size hb hg hm htotal hzero hone hinput hmetaFit
+      (htotalFit.of_le (by omega)) hBefore hacc)
+    with u ⟨hgroups, huFrame⟩
+  have huG : u.regs gamma = params.batches := by regs_frame
+  have huB : u.regs countBits = bits := by regs_frame
+  have huT : u.regs totals = totalBase := by regs_frame
+  have huS : u.regs totalsScratch = totalBase + params.batches := by regs_frame
+  have hlist : Block.HoldsList totalBase values u.mem := by
+    intro i
+    have hi : i.val < params.batches := by simpa only [hlen] using i.isLt
+    change u.mem (totalBase + i.val) = values[i.val]
+    simpa only [values, replicaBatchTotals, List.getElem_ofFn] using hgroups i.val hi
+  have medianSpec (u' : Data 16) (ul : u'.regs 0 = values.length) (us : u'.regs 1 = totalBase)
+      (ud : u'.regs 2 = totalBase + values.length) (ub : u'.regs 12 = bits) (um : u'.mem = u.mem) :
+      ∃ v, ExecWithin w Cslib.Algorithms.WordRAM.RadixSort.medianCode u' v
+          (Cslib.Algorithms.WordRAM.RadixSort.timeBound params.batches bits + 4) ∧
+        v.regs 10 = middle ∧
+        ∀ a, a < totalBase ∨ totalBase + 2 * params.batches ≤ a → v.mem a = u.mem a := by
+    obtain ⟨v, hv, hmed, hframe⟩ := Cslib.Algorithms.WordRAM.RadixSort.medianCode_spec
+      values u' hpositive ul us ud ub (um.symm ▸ hlist) hkeys hWords
+      (by simpa only [hlen] using htotalFit) hbitsFit h2
+    refine ⟨v, by simpa only [hlen] using hv, hmed, fun a ha => ?_⟩
+    rw [← um]
+    apply hframe
+    simp only [Block.mem_footprint, Block.Owns, hlen]
+    omega
+  wram_exec [huG, huB, huT, huS]
+  wram_call medianSpec renamed (Fin.castLE_injective _) [hlen]
+    with v ⟨⟨hvM, hvFrame⟩, _⟩
+  have hvBeta : v.regs beta = params.batchSize := by regs_frame
+  have hvNum : v.regs priorNum = p.num := by regs_frame
+  have hvDen : v.regs priorDen = p.den := by regs_frame
+  change v.regs arg10 = middle at hvM
+  wram_exec [hvM, hvBeta, hvNum, hvDen]
+  wram_call (Rate.updateCode_spec p) renamed (Fin.castLE_injective _)
+    [hbatch, hnFit, hdFit] with z ⟨⟨hzMem, hzNum, hzDen⟩, _⟩
+  have hzOne : z.regs one = 1 := by regs_frame
+  have hzDest : z.regs dest = s.regs dest := by regs_frame
+  have hzBase : z.regs newRates = s.regs newRates := by regs_frame
+  wram_simp at hzNum hzDen
+  have hNum : z.regs arg0 = next.num := hzNum
+  have hDen : z.regs arg1 = next.den := hzDen
+  have hdbl : Fits w (s.regs dest + s.regs dest) := hrateFit.of_le (by
+    unfold destinationRateAddress
+    omega)
+  have hrate : Fits w (destinationRateAddress s) := hrateFit.of_le (Nat.le_succ _)
+  have hrateEq : s.regs newRates + (s.regs dest + s.regs dest) = destinationRateAddress s := rfl
+  wram_exec [hzOne, hzDest, hzBase, hNum, hDen, hdbl, hrateEq, hrate, hrateFit]
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  · rfl
+  · rfl
+  · wram_simp
+    rfl
+  · wram_simp
+    rfl
+  · intro a h₀ h₁ ht
+    wram_simp [Function.update_of_ne h₀, Function.update_of_ne h₁]
+    exact (congrFun hzMem a).trans ((hvFrame a ht).trans (huFrame a (by omega)))
+
+private theorem copyRetainedSample_spec (s : Data 84) (w states witness cache nStored ref : ℕ)
+    (hm : s.regs m = states) (hwitness : s.regs witnesses = witness)
+    (hcache : s.regs newCache = cache) (hnStored : s.regs newCount = nStored)
+    (href : s.mem (s.regs sample) = ref) (hzero : s.regs zero = 0) (hone : s.regs one = 1)
+    (hf : Fits w (max (witness + ref * states) (cache + nStored * states) + states))
+    (hfields : ∀ i < states, Fits w (s.mem (witness + ref * states + i)))
+    (hsep : witness + ref * states + states ≤ cache + nStored * states ∨
+      cache + nStored * states + states ≤ witness + ref * states)
+    (hnFit : Fits w (nStored + 1)) (hTotalFit : Fits w (s.regs total + 1))
+    (hSampleFit : Fits w (s.regs sample + 1)) :
+    ∃ y, ExecWithin w copyRetainedSample s y (12 * states + 12) ∧
+      y.regs newCount = nStored + 1 ∧ y.regs total = s.regs total + 1 ∧
+      y.regs sample = s.regs sample + 1 ∧
+      (∀ i < states, y.mem (cache + nStored * states + i) =
+        (decide (s.mem (witness + ref * states + i) ≠ 0)).toNat) ∧
+      ∀ a, a < cache + nStored * states ∨ cache + nStored * states + states ≤ a →
+        y.mem a = s.mem a := by
+  let src := witness + ref * states
+  let dst := cache + nStored * states
+  have he : witness + ref * states = src := rfl
+  have he' : cache + nStored * states = dst := rfl
+  have hs : Fits w src := hf.of_le (by dsimp only [src]; omega)
+  have ht : Fits w dst := hf.of_le (by dsimp only [dst]; omega)
+  have hsMul : Fits w (ref * states) := hs.of_le (Nat.le_add_left _ _)
+  have htMul : Fits w (nStored * states) := ht.of_le (Nat.le_add_left _ _)
+  have hf' : Fits w (max (max src src) dst + states) := by
+    simpa only [max_self] using hf
+  apply WP.exists_execWithin
+  unfold copyRetainedSample
+  wram_exec [hm, hwitness, hcache, hnStored, href, he, he', hs, ht, hsMul, htMul]
+  wram_call (writeMembershipRow_spec (count := states) (left := src) (right := src) (output := dst))
+    [hm, hzero, hone, hf', hsep, hfields] with v ⟨hvals, hframe⟩
+  have hvNew : v.regs newCount = nStored := by regs_frame
+  have hvTotal : v.regs total = s.regs total := by regs_frame
+  have hvS : v.regs sample = s.regs sample := by regs_frame
+  have hvOne : v.regs one = 1 := by regs_frame
+  wram_exec [hvNew, hvTotal, hvS, hvOne, hnFit, hTotalFit, hSampleFit]
+  refine ⟨rfl, rfl, rfl, ?_, hframe⟩
+  · intro i hi
+    simpa only [membershipBit, or_self, Data.set_mem, src, dst] using hvals i hi
 
 end Cslib.Complexity.SharpNFA
