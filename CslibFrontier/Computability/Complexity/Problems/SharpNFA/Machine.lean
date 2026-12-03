@@ -926,6 +926,13 @@ private structure ScratchAllocated (s : Data 84) (layout : ScratchLayout) : Prop
   live₀_eq : s.regs falseLive = layout.live₀
   live₁_eq : s.regs trueLive = layout.live₁
 
+private theorem ScratchAllocated.transfer {s y : Data 84} {layout : ScratchLayout}
+    (h : ScratchAllocated s layout)
+    (hregs : ∀ i : Fin 84, 36 ≤ i.val → i.val < 50 → y.regs i = s.regs i) :
+    ScratchAllocated y layout := by
+  cases h
+  constructor <;> simp (disch := decide) only [hregs] <;> assumption
+
 private theorem allocateCore_spec (x : Instance) (p t w : ℕ) (s : Data 84)
     (h : ParametersLoaded x p t s)
     (hfit : Fits w (scratchLayout x.states (cubicParameters x p)
@@ -1424,9 +1431,8 @@ private theorem prepareMachine_spec (x : Instance) (p t w : ℕ)
   have hp : ParametersLoaded x p t y := by
     cases hloaded'
     constructor <;> rwa [frame _ (by decide) (by decide)]
-  have ha : ScratchAllocated y layout := by
-    cases halloc
-    constructor <;> rwa [frame _ (by decide) (by decide)]
+  have ha : ScratchAllocated y layout :=
+    halloc.transfer fun i hlo hhi => frame i (by omega) (Or.inl hhi)
   refine ⟨y, h₁.seq (h₂.seq (h₃.seq h₄)), hp, ha, ?_, hcols', ?_⟩
   · rw [frame _ (by decide) (by decide)]
     exact hrep
@@ -2651,24 +2657,24 @@ private theorem StageSourceAt.transfer {s y : Data 84} {i first finish : ℕ} {p
     (hd : y.regs dest = s.regs dest) (hw : y.regs witnesses = s.regs witnesses)
     (hm : y.regs m = s.regs m) : StageSourceAt y i finish plan := by
   have ha : sourceMetaAddress (y.set source i) = sourceMetaAddress (s.set source i) := by
-    simp only [sourceMetaAddress, Data.set_regs, Function.update_self, hmeta, hR, hr,
-      Function.update_of_ne (by decide : oldMeta ≠ source),
-      Function.update_of_ne (by decide : replicas ≠ source),
-      Function.update_of_ne (by decide : replica ≠ source)]
+    simp (disch := decide) only [sourceMetaAddress, Data.set_regs, Function.update_self,
+      Function.update_of_ne, hmeta, hR, hr]
   have hb : sourceRateAddress (y.set source i) = sourceRateAddress (s.set source i) := by
-    simp only [sourceRateAddress, Data.set_regs, Function.update_self, hrates,
-      Function.update_of_ne (by decide : oldRates ≠ source)]
+    simp (disch := decide) only [sourceRateAddress, Data.set_regs, Function.update_self,
+      Function.update_of_ne, hrates]
+  have hm' := h.meta_before
+  have hr' := h.rate_before
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · simp only [ha, hmem _ (Nat.lt_of_succ_lt h.meta_before)]
+  · rw [ha, hmem _ (by omega)]
     exact h.old_start
-  · simp only [ha, hmem _ h.meta_before]
+  · rw [ha, hmem _ hm']
     exact h.old_count
-  · simp only [hb, hmem _ (Nat.lt_of_succ_lt h.rate_before)]
+  · rw [hb, hmem _ (by omega)]
     exact h.old_num
-  · simp only [hb, hmem _ h.rate_before]
+  · rw [hb, hmem _ hr']
     exact h.old_den
-  · rw [ha]; exact h.meta_before.trans_le hle
-  · rw [hb]; exact h.rate_before.trans_le hle
+  · grind only
+  · grind only
   · rw [hw, hd, hm]
     exact h.tags_before.trans_le hle
   · intro j hj
@@ -4795,6 +4801,15 @@ private theorem eval_mapM_eq {α β : Type} (xs : List α) (f : α → ProbComp 
     simp only [List.mapM_cons, ProbComp.eval_bind, ProbComp.eval_pure, ih, Function.comp_apply]
     rfl
 
+private theorem eval_foldlM_eq {α β : Type} (xs : List α) (step : β → α → ProbComp β)
+    (init : β) :
+    ProbComp.eval (xs.foldlM step init) = xs.foldlM (fun acc i => (step acc i).eval) init := by
+  induction xs generalizing init with
+  | nil => rfl
+  | cons i xs ih =>
+    simp only [List.foldlM_cons, ProbComp.eval_bind, ih]
+    rfl
+
 private def stageReferences (prior : Rate) (copies : ℕ) (entries : ℕ → List (ℕ × ℚ)) :
     ProbComp (List (List ℕ)) :=
   (List.range copies).mapM (normalize prior.value ∘ entries)
@@ -5301,25 +5316,12 @@ private theorem ParametersLoaded.transfer {x : Instance} {p t : ℕ} {s y : Data
   cases h
   constructor <;> rwa [hregs _ (by decide)]
 
-private theorem WorkspaceBounds.transfer {x : Instance} {params : SamplerParameters} {s y : Data
-  84}
-    (h : WorkspaceBounds s x params)
-    (hregs : ∀ i, LayerFixed i → y.regs i = s.regs i) : WorkspaceBounds y x params := by
+private theorem WorkspaceBounds.transfer {x : Instance} {params : SamplerParameters}
+    {s y : Data 84} (h : WorkspaceBounds s x params)
+    (hregs : ∀ i, LayerFixed i → i ≠ dest → y.regs i = s.regs i) :
+    WorkspaceBounds y x params := by
   cases h
-  have hc := hregs oldCache (by decide)
-  have hc' := hregs newCache (by decide)
-  have hm := hregs oldMeta (by decide)
-  have hm' := hregs newMeta (by decide)
-  have hr := hregs oldRates (by decide)
-  have hr' := hregs newRates (by decide)
-  have hw := hregs witnesses (by decide)
-  have hs := hregs stageSamples (by decide)
-  have hf := hregs finishSamples (by decide)
-  have ht := hregs stageMeta (by decide)
-  have hu := hregs totals (by decide)
-  have hv := hregs totalsScratch (by decide)
-  have hl := hregs falseLive (by decide)
-  constructor <;> simp only [hc, hc', hm, hm', hr, hr', hw, hs, hf, ht, hu, hv, hl] <;> assumption
+  constructor <;> simp (disch := decide) only [hregs] <;> assumption
 
 private theorem activeLayout_fixed {s y : Data 84}
     (h : ∀ i, LayerFixed i → y.regs i = s.regs i) : activeLayout y = activeLayout s := by
@@ -5438,7 +5440,8 @@ private theorem updateAndFinish_law (x : Instance) (p t w depth : ℕ) (s u : Da
   have hCopies' : copies = params.batchSize * params.batches := hCopies
   obtain ⟨v, hstep, hRate, hRateNum, hRateDen⟩ :=
     updateStageNative_spec x p t w depth u target prior size (hp.transfer hL) hwidth hBounded
-      (hg.transfer hL) ((hL dest (by decide)).trans hTarget) hDepth hPrior huN huD
+      (hg.transfer (fun i hi _ => hL i hi)) ((hL dest (by decide)).trans hTarget)
+      hDepth hPrior huN huD
       (fun r hr => by rw [huMeta]; exact (hsize r (hCopies'.symm ▸ hr)).symm)
       (hCopies' ▸ hsum.trans hScanLe)
   change StateRatePost u v next params.batches at hRate
@@ -5527,7 +5530,8 @@ private theorem updateAndFinish_law (x : Instance) (p t w depth : ℕ) (s u : Da
     rw [destinationRateAddress_fixed hvL, ← destinationRateAddress_fixed hL]
     exact hRate.den_cell
   have hl := finishedNative_law x p t w depth v target prior next (hp.transfer hvL) hwidth
-    (hstep.bounded hBounded) (hg.transfer hvL) ((hvL replicas (by decide)).trans hCopies)
+    (hstep.bounded hBounded) (hg.transfer (fun i hi _ => hvL i hi))
+    ((hvL replicas (by decide)).trans hCopies)
     ((hvL dest (by decide)).trans hTarget) hDepth hPrior ⟨hRateNum, hRateDen⟩
     ((hvReg priorNum (by decide)).trans hNum) ((hvReg priorDen (by decide)).trans hDen)
     hRate.num_reg hRate.den_reg hRateNum' hRateDen'
@@ -5926,43 +5930,53 @@ private structure BankFrame (layout : BankLayout) (states copies processed store
     y.mem a = s.mem a
   rates : ∀ a, layout.rates ≤ a → a < layout.rates + 2 * processed → y.mem a = s.mem a
 
+private theorem BankFrame.metadata_cells {s y : Data 84} {layout : BankLayout}
+    {states copies processed stored : ℕ} (h : BankFrame layout states copies processed stored s y)
+    (i : ℕ) (hi : i < processed) (r : ℕ) (hr : r < copies) :
+    y.mem (bankAddress layout copies i r) = s.mem (bankAddress layout copies i r) ∧
+      bankLengthAt layout copies i r y = bankLengthAt layout copies i r s := by
+  have hEnd := bankAddress_lt layout hi hr
+  have hStart : layout.metadata ≤ bankAddress layout copies i r := Nat.le_add_right ..
+  unfold bankLengthAt
+  grind only [BankFrame.metadata]
+
+private theorem BankFrame.rate_cells {s y : Data 84} {layout : BankLayout}
+    {states copies processed stored : ℕ} (h : BankFrame layout states copies processed stored s y)
+    (i : ℕ) (hi : i < processed) :
+    y.mem (layout.rates + 2 * i) = s.mem (layout.rates + 2 * i) ∧
+      y.mem (layout.rates + 2 * i + 1) = s.mem (layout.rates + 2 * i + 1) := by
+  grind only [BankFrame.rates]
+
+private theorem BankFrame.rate_eq {s y : Data 84} {layout : BankLayout}
+    {states copies processed stored : ℕ} (h : BankFrame layout states copies processed stored s y)
+    (i : ℕ) (hi : i < processed) : rateRead layout y i = rateRead layout s i :=
+  rateRead_congr layout i s y (h.rate_cells i hi).1 (h.rate_cells i hi).2
+
 private theorem ValidCache.transport {s y : Data 84} {layout : BankLayout}
     {states copies processed stored bound : ℕ} (h : ValidCache s layout states copies processed
       stored bound)
     (hf : BankFrame layout states copies processed stored s y) :
     ValidCache y layout states copies processed stored bound := by
-  have hmeta (i : ℕ) (hi : i < processed) (r : ℕ) (hr : r < copies) :
-      y.mem (bankAddress layout copies i r) = s.mem (bankAddress layout copies i r) ∧
-        bankLengthAt layout copies i r y = bankLengthAt layout copies i r s := by
-    have hh := bankAddress_lt layout hi hr
-    refine ⟨hf.metadata _ (Nat.le_add_right ..) (by omega), ?_⟩
-    exact hf.metadata _ (by unfold bankAddress; omega) hh
-  have hrates (i : ℕ) (hi : i < processed) :
-      y.mem (layout.rates + 2 * i) = s.mem (layout.rates + 2 * i) ∧
-        y.mem (layout.rates + 2 * i + 1) = s.mem (layout.rates + 2 * i + 1) := by
-    exact ⟨hf.rates _ (by omega) (by omega), hf.rates _ (by omega) (by omega)⟩
-  have hRate (i : ℕ) (hi : i < processed) : rateRead layout y i = rateRead layout s i :=
-    rateRead_congr layout i s y (hrates i hi).1 (hrates i hi).2
   refine ⟨?_, ?_, ?_, ?_, ?_⟩
   · intro i hi j hj
-    have hh := Nat.mul_le_mul_right states (Nat.succ_le_of_lt hi)
-    rw [Nat.succ_eq_add_one, Nat.add_mul, one_mul] at hh
+    have hh := Nat.mul_add_lt_mul_of_lt_of_lt hi hj
+    rw [Nat.mul_comm states i] at hh
     rw [hf.cache _ (by omega) (by omega)]
     exact h.words i hi j hj
   · intro i hi r hr
-    rw [(hmeta i hi r hr).1, (hmeta i hi r hr).2]
+    rw [(hf.metadata_cells i hi r hr).1, (hf.metadata_cells i hi r hr).2]
     exact h.bank_ends i hi r hr
   · rw [← h.stored_eq]
     apply Finset.sum_congr rfl
     intro i hi
     apply Finset.sum_congr rfl
     intro r hr
-    exact (hmeta i (Finset.mem_range.mp hi) r (Finset.mem_range.mp hr)).2
+    exact (hf.metadata_cells i (Finset.mem_range.mp hi) r (Finset.mem_range.mp hr)).2
   · intro i hi
-    rw [hRate i hi, (hrates i hi).1, (hrates i hi).2]
+    rw [hf.rate_eq i hi, (hf.rate_cells i hi).1, (hf.rate_cells i hi).2]
     exact h.rate_matches i hi
   · intro i hi
-    rw [hRate i hi]
+    rw [hf.rate_eq i hi]
     exact h.rate_bound i hi
 
 private theorem readState_transport {s y : Data 84} {layout : BankLayout}
@@ -5970,20 +5984,15 @@ private theorem readState_transport {s y : Data 84} {layout : BankLayout}
     (h : ValidCache s layout states copies processed stored bound)
     (hf : BankFrame layout states copies processed stored s y) (i : ℕ) (hi : i < processed) :
     readState states copies layout y i = readState states copies layout s i := by
-  have hRate : rateRead layout y i = rateRead layout s i :=
-    rateRead_congr layout i s y (hf.rates _ (by omega) (by omega)) (hf.rates _ (by omega) (by
-      omega))
-  simp only [readState, hRate]
+  simp only [readState, hf.rate_eq i hi]
   congr 2
   apply List.map_congr_left
   intro r hr
   have hr' := List.mem_range.mp hr
   let addr := bankAddress layout copies i r
-  have haddr : addr + 1 < layout.metadata + 2 * (processed * copies) := bankAddress_lt layout hi
-    hr'
-  have ha : layout.metadata ≤ addr := Nat.le_add_right ..
-  have hp := hf.metadata addr ha (by omega)
-  have hlen := hf.metadata (addr + 1) (by omega) haddr
+  obtain ⟨hp, hlen⟩ := hf.metadata_cells i hi r hr'
+  change y.mem addr = s.mem addr at hp
+  change y.mem (addr + 1) = s.mem (addr + 1) at hlen
   have hEnd : s.mem addr + s.mem (addr + 1) ≤ stored := h.bank_ends i hi r hr'
   unfold readBank
   apply congrArg (List.map Vector.ofFn)
@@ -5995,9 +6004,8 @@ private theorem readState_transport {s y : Data 84} {layout : BankLayout}
       simpa only [finishedBankAt, List.length_ofFn, hlen] using hj
     simp only [finishedBankAt, List.getElem_ofFn, hp]
     funext a
-    have hh := Nat.mul_le_mul_right states (show s.mem addr + j + 1 ≤ stored by omega)
-    rw [Nat.add_mul, one_mul] at hh
-    have hi := a.isLt
+    have hh := Nat.mul_add_lt_mul_of_lt_of_lt (show s.mem addr + j < stored by omega) a.isLt
+    rw [Nat.mul_comm states (s.mem addr + j)] at hh
     have hmem := hf.cache (layout.cache + (s.mem addr + j) * states + a.val) (by omega) (by omega)
     simp only [readCacheRow, hmem]
 
@@ -6159,23 +6167,11 @@ private theorem SampledDestination.transport_input {x : Instance} {target : Fin 
     (hr : ∀ i, LayerFixed i ∨ i = newCount ∨ i = total → u.regs i = s.regs i) :
     SampledDestination s y x target copies bound := by
   have hL (i : Fin 84) (hi : LayerFixed i) := hr i (Or.inl hi)
-  have hnc := hr newCount (by decide)
-  have ho := hL oldCount (by decide)
-  have ht := hr total (by decide)
-  have hc := hL newCache (by decide)
-  have hm := hL newMeta (by decide)
-  have hd := hL newRates (by decide)
-  have hl := hL stageSamples (by decide)
   have hLayout := destinationLayout_fixed hL
-  exact ⟨by simpa only [hnc] using h.stored_lo,
-    by simpa only [hnc, ho] using h.stored_hi,
-    by simpa only [hnc, ht] using h.total_eq,
-    by simpa only [hnc, hLayout] using h.count,
-    by simpa only [hnc, hc] using h.words,
-    by simpa only [hLayout] using h.bank_ends,
-    by simpa only [hLayout, hd] using h.rate_matches,
-    by simpa only [hLayout] using h.rate_bound,
-    by simpa only [hmem, hl, hc, hnc, hm, hd] using h.frame⟩
+  obtain ⟨hlo, hhi, htotal, hcount, hwords, hbanks, hrate, hbound, hframe⟩ := h
+  simp (disch := decide) only [hr, hLayout, hmem]
+    at hlo hhi htotal hcount hwords hbanks hrate hbound hframe
+  exact ⟨hlo, hhi, htotal, hcount, hwords, hbanks, hrate, hbound, hframe⟩
 
 private def destinationSteps (states copies occupied : ℕ) : ℕ :=
   (22 * states + 14) + (stagingSteps states copies occupied +
@@ -6230,7 +6226,8 @@ private theorem sampleOneDestination_law (x : Instance) (p t w depth : ℕ) (s :
     rw [hL witnesses (by decide), hmem, he]
     exact hRows i (by rwa [hL oldCount (by decide)] at hi) b j
   have hCore := stageAndFinish_law x p t w depth u target prior (hp.transfer hL) hwidth
-    (hcode.bounded hs) (hg.transfer hL) ((hL replicas (by decide)).trans hCopies)
+    (hcode.bounded hs) (hg.transfer (fun i hi _ => hL i hi))
+    ((hL replicas (by decide)).trans hCopies)
     ((hL dest (by decide)).trans hTarget) hDepth (by rwa [hL oldCount (by decide)])
     (by rwa [hRegs newCount (by decide), hRegs total (by decide)])
     (by rwa [hRegs total (by decide)]) (by
@@ -6381,7 +6378,7 @@ private theorem SampledDestination.protectEarly {x : Instance} {p t w depth : �
   have hr := hSource.space.rate_before
   have hr' := le_max_right (s.regs oldRates) (s.regs newRates)
   have hw := hSource.space.witness_before
-  exact h.frame a (by omega) (Or.inl (by omega)) (Or.inl (by omega)) (by omega) (by omega)
+  apply h.frame a <;> grind only
 
 private theorem SampledDestination.protectWitnesses {x : Instance} {p t w depth : ℕ}
     {s y : Data 84} {target : Fin x.states} {bound : ℕ}
@@ -6417,8 +6414,9 @@ private theorem SampledDestination.keepsLayerSource {x : Instance} {p t w depth 
   have hOld := hReg oldCount (by decide)
   have hArena := hReg arena (by decide)
   have hL := hReg liveRow (by decide)
-  refine ⟨⟨hSource.params.transfer hReg, hSource.space.transfer hReg, hcopies.trans hSource.copies,
-    hBounded, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, hOld.symm ▸ hSource.active_lt⟩, ?_⟩
+  refine ⟨⟨hSource.params.transfer hReg, hSource.space.transfer (fun i hi _ => hReg i hi),
+    hcopies.trans hSource.copies, hBounded, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_,
+    hOld.symm ▸ hSource.active_lt⟩, ?_⟩
   · exact hSource.columns.frame (hReg falseColumns (by decide)) (hReg trueColumns (by decide))
       hSource.false_before hSource.true_before (fun _ ha => h.protectEarly hSource ha)
   · intro j
@@ -6432,23 +6430,21 @@ private theorem SampledDestination.keepsLayerSource {x : Instance} {p t w depth 
   · rwa [hLayout, hcopies, hOld]
   · intro i hi b j
     have hi' : i < s.regs oldCount := by rwa [hOld] at hi
-    have hh := Nat.mul_le_mul_right x.states (Nat.succ_le_of_lt hi')
-    rw [Nat.succ_eq_add_one, Nat.add_mul, one_mul] at hh
-    have hj := j.isLt
     have hw := hSource.space.witness_before
     have hn : (2 * s.regs oldCount) * x.states ≤
         (2 * (cubicParameters x p).sampleCap) * x.states :=
       Nat.mul_le_mul_right _ (Nat.mul_le_mul_left _ hSource.active_lt.le)
     have haddr : (2 * i + b.toNat) * x.states + j.val < (2 * s.regs oldCount) * x.states := by
-      have h' := Nat.mul_le_mul_right x.states (show 2 * i + b.toNat + 1 ≤ 2 * s.regs oldCount by
+      have hRef : 2 * i + b.toNat < 2 * s.regs oldCount := by
         have := Bool.toNat_le b
-        omega)
-      rw [Nat.add_mul, one_mul] at h'
-      omega
+        omega
+      simpa only [Nat.mul_comm x.states (2 * i + b.toNat)] using
+        Nat.mul_add_lt_mul_of_lt_of_lt hRef j.isLt
     have hrow : readCacheRow x.states (y.regs oldCache) i y =
         readCacheRow x.states (s.regs oldCache) i s := by
       funext a
-      have ha := a.isLt
+      have ha := Nat.mul_add_lt_mul_of_lt_of_lt hi' a.isLt
+      rw [Nat.mul_comm x.states i] at ha
       have he := hFrame.cache (s.regs oldCache + i * x.states + a.val)
         (by change s.regs oldCache ≤ _; omega)
         (by change _ < s.regs oldCache + s.regs oldCount * x.states; omega)
@@ -6468,7 +6464,6 @@ private theorem LayerSource.cursorFrame {x : Instance} {p t w depth : ℕ} {s y 
   have hm := hReg oldMeta (by decide) (by decide)
   have hm' := hReg newMeta (by decide) (by decide)
   have hr := hReg oldRates (by decide) (by decide)
-  have hr' := hReg newRates (by decide) (by decide)
   have hw := hReg SharpNFA.witnesses (by decide) (by decide)
   have hcnt := hReg oldCount (by decide) (by decide)
   have hcopies := hReg replicas (by decide) (by decide)
@@ -6480,13 +6475,7 @@ private theorem LayerSource.cursorFrame {x : Instance} {p t w depth : ℕ} {s y 
   · have hp := h.params
     cases hp
     constructor <;> rwa [hReg _ (by decide) (by decide)]
-  · have hs := h.space
-    cases hs
-    constructor <;> simp only [hc, hc', hm, hm', hr, hr', hw,
-      hReg stageSamples (by decide) (by decide), hReg finishSamples (by decide) (by decide),
-      hReg stageMeta (by decide) (by decide), hReg totals (by decide) (by decide),
-      hReg totalsScratch (by decide) (by decide), hReg falseLive (by decide) (by decide)] <;>
-      assumption
+  · exact h.space.transfer hReg
   · exact h.columns.frame hf ht h.false_before h.true_before (fun _ _ => congrFun hMem _)
   · simpa only [hl, hMem] using h.live
   · simpa only [hl, ha] using h.live_before
@@ -6781,34 +6770,23 @@ private theorem destinationLoop_law (x : Instance) (p t w depth : ℕ) (s : Data
     change (if s.regs total < params.sampleCap then _ else none) = _
     rw [ite_eq_left hTotal]
     rfl
-  have hstep : ∀ (previous : Option (SampleBanks (Vector Bool x.states))) (j : Fin x.states),
-      kernel previous j.val = ProbComp.eval (match previous with
-        | none => pure none
-        | some samples => do
-          let bank ← sampleCachedState x params source depth j
-          pure (appendDestination params.sampleCap samples bank)) := by
-    intro previous j
-    cases previous <;> simp only [kernel, destinationTransition, dite_eq_left j.isLt]
+  let sampleStep (previous : Option (SampleBanks (Vector Bool x.states))) (j : Fin x.states) :
+      ProbComp (Option (SampleBanks (Vector Bool x.states))) :=
+    match previous with
+    | none => pure none
+    | some samples => do
+      let bank ← sampleCachedState x params source depth j
+      pure (appendDestination params.sampleCap samples bank)
+  have hStep : (fun previous (j : Fin x.states) => kernel previous j.val) =
+      fun previous j => ProbComp.eval (sampleStep previous j) := by
+    funext previous j
+    cases previous <;> simp only [kernel, destinationTransition, dite_eq_left j.isLt, sampleStep]
     rw [← bind_pure_comp]
-  have hFold (js : List (Fin x.states)) (acc : Option (SampleBanks (Vector Bool x.states))) :
-      (js.map Fin.val).foldlM kernel acc = ProbComp.eval
-        (js.foldlM (fun previous j => match previous with
-          | none => pure none
-          | some samples => do
-            let bank ← sampleCachedState x params source depth j
-            pure (appendDestination params.sampleCap samples bank)) acc) := by
-    induction js generalizing acc with
-    | nil => rfl
-    | cons j js ih =>
-      simp only [List.map_cons, List.foldlM_cons, hstep, ProbComp.eval_bind]
-      congr 1
-      funext a
-      exact ih a
   have hLaw : (List.range' 0 x.states).foldlM kernel (read u) = ProbComp.eval
       (sampleCachedLayer x params (some (readLayer x.states copies x.states (activeLayout s) s))
         depth) := by
-    rw [hStart, ← List.range_eq_range', ← List.map_coe_finRange_eq_range, hFold,
-      sampleCachedLayer_some]
+    rw [hStart, ← List.range_eq_range', ← List.map_coe_finRange_eq_range, List.foldlM_map,
+      hStep, ← eval_foldlM_eq, sampleCachedLayer_some]
     rfl
   have hSeq := ExecRandLaw.seq_det hinit (hloop.congr_law hLaw)
   refine hSeq.mono (fun _ h => h) ?_ ?_
@@ -6831,12 +6809,11 @@ private structure CoreEnvironment (x : Instance) (p t w : ℕ) (s : Data 84) : P
 private theorem SettingsRegister.layerFixed {i : Fin 84} (hi : SettingsRegister i) : LayerFixed i :=
   ⟨hi.1, hi.2.elim (fun h => Or.inl (by omega)) (fun h => Or.inr (Or.inr (Or.inr (Or.inr h))))⟩
 
-private theorem ScratchAllocated.transferCursor {s y : Data 84} {layout : ScratchLayout}
-    (h : ScratchAllocated s layout)
-    (hregs : ∀ i, LayerFixed i → i ≠ dest → y.regs i = s.regs i) :
-    ScratchAllocated y layout := by
-  cases h
-  constructor <;> rwa [hregs _ (by decide) (by decide)]
+private theorem ScratchAllocated.transferOrientation {s y : Data 84} {layout : ScratchLayout}
+    (h : ScratchAllocated s layout ∨ ScratchAllocated s layout.swapped)
+    (hregs : ∀ i : Fin 84, 36 ≤ i.val → i.val < 50 → y.regs i = s.regs i) :
+    ScratchAllocated y layout ∨ ScratchAllocated y layout.swapped :=
+  h.imp (fun a => a.transfer hregs) (fun a => a.transfer hregs)
 
 private theorem CoreEnvironment.cache_after {x : Instance} {p t w : ℕ} {s : Data 84}
     (h : CoreEnvironment x p t w s) : s.regs arena ≤ min (s.regs oldCache) (s.regs newCache) := by
@@ -6979,7 +6956,8 @@ private theorem prepareLayer_spec (x : Instance) (p t w done : ℕ) (s : Data 84
     simp only [readCacheRow, hL oldCache (by decide)]
     rw [hframe _ (Or.inl (by have := j.isLt; omega))]
   have hSource : LayerSource x p t w done y := by
-    refine ⟨h.env.params.transfer hL, hs.transfer hL, (hL _ (by decide)).trans h.env.copies,
+    refine ⟨h.env.params.transfer hL, hs.transfer (fun i hi _ => hL i hi),
+      (hL _ (by decide)).trans h.env.copies,
       he.bounded h.env.bounded, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
     · exact h.env.columns.frame (hL _ (by decide)) (hL _ (by decide))
         h.env.false_before h.env.true_before hMem
@@ -7243,8 +7221,10 @@ private theorem activeLayer_law (x : Instance) (p t w done : ℕ) (s : Data 84)
     obtain ⟨z, he, hz⟩ := swapBanks_spec y w hy.1.source.params.one_eq
       (hDepthY.symm ▸ (input_lengthParameter_fits hw).of_le (Nat.succ_le_of_lt hd))
         (hRowNext.symm ▸ hFits)
-    have hAllocY := h.env.allocated.imp (fun a => a.transferCursor hr)
-      (fun a => a.transferCursor hr)
+    have hAllocY := ScratchAllocated.transferOrientation h.env.allocated fun i hlo hhi =>
+      hr i ⟨by omega, Or.inl (by omega)⟩ (by
+        rintro rfl
+        contradiction)
     have hAllocZ : ScratchAllocated z (machineLayout x p t) ∨
         ScratchAllocated z (machineLayout x p t).swapped := by
       obtain ha | ha := hAllocY
@@ -7411,13 +7391,11 @@ private theorem startCore_spec (x : Instance) (p t w : ℕ) (s : Data 84)
       (hl : i ≠ liveRow) (hDest : i ≠ dest) : y.regs i = s.regs i := by
     simpa only [y, Data.set_regs, Function.update_of_ne hd, Function.update_of_ne hl]
       using hU i hi hc hDest
-  have hAlloc : ScratchAllocated y (machineLayout x p t) ∨
-      ScratchAllocated y (machineLayout x p t).swapped := by
-    have changeLayout (layout : ScratchLayout) (hLayout : ScratchAllocated s layout) :
-        ScratchAllocated y layout := by
-      cases hLayout
-      constructor <;> rwa [hY _ (by decide) (by decide) (by decide) (by decide) (by decide)]
-    exact h.allocated.imp (changeLayout _) (changeLayout _)
+  have hAlloc := ScratchAllocated.transferOrientation h.allocated fun i hlo hhi => by
+    apply hY i ⟨by omega, Or.inl (by omega)⟩
+    all_goals
+      rintro rfl
+      contradiction
   have hyReg (i : Fin 84) (hi : SettingsRegister i) : y.regs i = s.regs i := by
     apply hY i hi.layerFixed
     all_goals rintro rfl; exact (by decide : ¬SettingsRegister _) hi
@@ -7470,12 +7448,12 @@ private theorem skipLayer_spec (x : Instance) (p t w done : ℕ) (s : Data 84)
   have hZ (i) (hi : SettingsRegister i) : z.regs i = s.regs i := by
     apply hReg i
     all_goals rintro rfl; exact (by decide : ¬SettingsRegister _) hi
-  have hAlloc : ScratchAllocated z (machineLayout x p t) ∨
-      ScratchAllocated z (machineLayout x p t).swapped := by
-    have hh (l : ScratchLayout) (hL : ScratchAllocated s l) : ScratchAllocated z l := by
-      cases hL
-      constructor <;> rwa [hReg _ (by decide) (by decide)]
-    exact h.env.allocated.imp (hh _) (hh _)
+  have hAlloc := ScratchAllocated.transferOrientation (y := z) h.env.allocated (fun i hlo hhi =>
+    hReg i (by
+      rintro rfl
+      exact (by decide : ¬depth.val < 50) hhi) (by
+      rintro rfl
+      exact (by decide : ¬liveRow.val < 50) hhi))
   have hT : z.regs total = s.regs total := rfl
   have hO : z.regs oldCount = s.regs oldCount := rfl
   have hView : coreView x p z = none := by
@@ -7582,20 +7560,10 @@ private theorem cachedCore_loop (x : Instance) (p t w : ℕ) (s : Data 84)
     (Nat.zero_add _) hdepth (show I 0 s from ⟨h, fun _ _ => rfl, fun _ _ => rfl⟩)
   have hPot : pot 0 s ≤ 320 * params.sampleCap * x.states ^ 2 := by
     simpa only [pot, htotal, hcount, h.env.copies] using cubicCorePotential_le x p
-  have hEval (indices : List ℕ) (initial : Option (SampleBanks (Vector Bool x.states))) :
-      indices.foldlM kernel initial =
-        ProbComp.eval (indices.foldlM (sampleCachedLayer x params) initial) := by
-    induction indices generalizing initial with
-    | nil => rfl
-    | cons d ds ih =>
-      simp only [List.foldlM_cons, kernel, ProbComp.eval_bind]
-      congr 1
-      funext value
-      exact ih value
   have hL : (List.range' 0 x.length).foldlM kernel (coreView x p s) =
       (ProbComp.eval ((List.range x.length).foldlM (sampleCachedLayer x params)
         (coreView x p s))) := by
-    rw [← List.range_eq_range', hEval]
+    rw [← List.range_eq_range', eval_foldlM_eq]
   exact (hLoop.congr_law hL).mono (fun _ h => h.1) (Nat.add_le_add_right hPot _) hPot
 
 private def finalRateView (x : Instance) (last : Option (SampleBanks (Vector Bool x.states))) :
@@ -7698,14 +7666,10 @@ private theorem executeCore_law (x : Instance) (p t w : ℕ) (s : Data 84)
       have hEarly (a) (ha : a < s.regs arena) : z.mem a = s.mem a := by
         rw [hzMem, hyM a (hArena.symm ▸ ha), huMem a ha]
       have hzEnv : CoreEnvironment x p t w z := by
-        have hAlloc : ScratchAllocated z (machineLayout x p t) ∨
-            ScratchAllocated z (machineLayout x p t).swapped := by
-          have transf (layout : ScratchLayout) (hL : ScratchAllocated y layout) :
-              ScratchAllocated z layout := by
-            cases hL
-            constructor
-            all_goals rwa [he.regs_eq (show readCoreResult.Preserves _ by decide)]
-          exact hy.env.allocated.imp (transf _) (transf _)
+        have hKeep : ∀ i : Fin 84, 36 ≤ i.val → i.val < 50 → readCoreResult.Preserves i := by
+          decide +kernel
+        have hAlloc := ScratchAllocated.transferOrientation hy.env.allocated fun i lo hi =>
+          he.regs_eq (hKeep i lo hi)
         exact hy.env.transfer (he.bounded hy.env.bounded) hAlloc (fun i hi _ => hzReg i hi)
           (fun a _ => congrFun hzMem a)
       have hs' (i) (hi : SettingsRegister i) :=
@@ -7827,14 +7791,10 @@ private theorem executeAndSave_law (x : Instance) (p t w idx : ℕ) (s : Data 84
         have hKeep : ∀ i : Fin 84, SettingsRegister i → i ≠ run → saveRawKey.Preserves i := by
           decide +kernel
         exact fun hn => he.regs_eq (hKeep i hi hn)
-      have hAlloc : ScratchAllocated z (machineLayout x p t) ∨
-          ScratchAllocated z (machineLayout x p t).swapped := by
-        have hTrans (lay : ScratchLayout) (hLay : ScratchAllocated y lay)
-          : ScratchAllocated z lay := by
-          cases hLay
-          constructor
-          all_goals rwa [he.regs_eq (show saveRawKey.Preserves _ by decide)]
-        exact hyEnv.allocated.imp (hTrans _) (hTrans _)
+      have hKeep : ∀ i : Fin 84, 36 ≤ i.val → i.val < 50 → saveRawKey.Preserves i := by
+        decide +kernel
+      have hAlloc := ScratchAllocated.transferOrientation hyEnv.allocated fun i lo hi =>
+        he.regs_eq (hKeep i lo hi)
       have hEnv := hyEnv.transfer (he.bounded hyEnv.bounded) hAlloc hFixed (fun a ha => by
         rw [hzMem, Function.update_of_ne (show a ≠ addr + idx by
           change a < addr at ha
@@ -7910,12 +7870,10 @@ private theorem repeatCores_law (x : Instance) (p t w : ℕ) (s : Data 84)
     simpa only [h.params.zero_eq] using (ExecWithin.copy (B := .standard) (x := s)
       (w := w) (d := run) (s := zero))
   have hFrame (i) (hi : i ≠ run) : u.regs i = s.regs i := Function.update_of_ne hi ..
-  have hAlloc : ScratchAllocated u (machineLayout x p t) ∨
-      ScratchAllocated u (machineLayout x p t).swapped := by
-    have ha (l : ScratchLayout) (hL : ScratchAllocated s l) : ScratchAllocated u l := by
-      cases hL
-      constructor <;> rwa [hFrame _ (by decide)]
-    exact h.allocated.imp (ha _) (ha _)
+  have hAlloc := ScratchAllocated.transferOrientation h.allocated fun i hlo hhi =>
+    hFrame i (by
+      rintro rfl
+      contradiction)
   have hSeed : RepeatInv x p t w 0 u :=
     ⟨h.transfer (hu.bounded h.bounded) hAlloc (fun i _ => hFrame i) (fun _ _ => rfl),
       [], rfl, nofun, Block.holdsList_nil _ _⟩
@@ -8044,13 +8002,10 @@ private theorem readLiveFlag_spec (x : Instance) (p t w : ℕ) (s : Data 84)
   have hRegs (i : Fin 84) (hi : SettingsRegister i) : y.regs i = s.regs i := by
     have hPres : ∀ i : Fin 84, SettingsRegister i → readLiveFlag.Preserves i := by decide +kernel
     exact hIns.regs_eq (hPres i hi)
-  have hAlloc : ScratchAllocated y (machineLayout x p t) ∨
-      ScratchAllocated y (machineLayout x p t).swapped := by
-    have hFrame (layout : ScratchLayout) (hA : ScratchAllocated s layout) :
-        ScratchAllocated y layout := by
-      cases hA
-      constructor <;> rwa [hIns.regs_eq (show readLiveFlag.Preserves _ by decide)]
-    exact h.allocated.imp (hFrame _) (hFrame _)
+  have hKeep : ∀ i : Fin 84, 36 ≤ i.val → i.val < 50 → readLiveFlag.Preserves i := by
+    decide +kernel
+  have hAlloc := ScratchAllocated.transferOrientation h.allocated fun i lo hi =>
+    hIns.regs_eq (hKeep i lo hi)
   have hEnv := h.transfer (hIns.bounded h.bounded) hAlloc (fun i hi _ => hRegs i hi)
     (fun _ _ => rfl)
   have he : ¬(Cond.eq flag zero).Holds y := by
