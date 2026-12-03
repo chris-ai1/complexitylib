@@ -59,9 +59,9 @@ private def twoWords : Instance where
 -- encode this observation.
 private def adaptiveTrial : ProbComp (Bool × Bool) := do
   let first ← sampleState twoWords ⟨1, 1, 8⟩ (prepareLayer (initialSamples twoWords 1).rows)
-    ⟨1, by decide +kernel⟩
+    0 ⟨1, by decide +kernel⟩
   let last ← sampleState twoWords ⟨1, 1, 8⟩ (prepareLayer #[emptySamples, first])
-    ⟨2, by decide +kernel⟩
+    1 ⟨2, by decide +kernel⟩
   pure (last.rate.value == 1 / 4, (last.replicas[0]?.getD []).length == 2)
 
 #guard ProbComp.evalRat (Prod.fst <$> adaptiveTrial) true == 1 / 4

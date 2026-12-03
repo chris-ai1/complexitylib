@@ -138,26 +138,44 @@ theorem Instance.card_wordsAt_mul_card_le (x : Instance) {depth remaining : ℕ}
     · funext i
       simpa only [Fin.append_right] using congrFun h (Fin.natAdd depth i)
 
+/-- Appending a fixed enabled letter injects the source's words into the destination's
+words. -/
+theorem Instance.card_wordsAt_le_of_transition (x : Instance) (depth : ℕ)
+    (source dest : Fin x.states) (b : Bool) (h : x.transition source b dest = true) :
+    (x.wordsAt depth source).card ≤ (x.wordsAt (depth + 1) dest).card := by
+  let z : Fin 1 → Bool := fun _ => b
+  have hz : List.ofFn z = [b] := by simp [z, List.ofFn_succ]
+  simpa only [Finset.card_singleton, Nat.mul_one] using
+    x.card_wordsAt_mul_card_le source dest {z} (fun w hw => by
+      obtain rfl := Finset.mem_singleton.mp hw
+      rw [hz, LTS.MTr.singleton_iff]
+      exact h)
+
 /-- Count accepted words of the given length, counting each word once. -/
 def acceptedWordCount (x : Instance) : ℕ :=
   (x.wordsAt x.length x.accept).card
 
-/-- The sampler's length-only reachability test detects exactly the nonzero counts. -/
-theorem acceptedWordCount_pos_iff (x : Instance) :
-    0 < acceptedWordCount x ↔ x.reachableAtLength x.length x.accept = true := by
-  rw [acceptedWordCount, Finset.card_pos, x.reachableAtLength_iff]
+/-- Length-only reachability detects exactly the nonempty state languages. -/
+theorem Instance.card_wordsAt_pos_iff (x : Instance) (depth : ℕ) (q : Fin x.states) :
+    0 < (x.wordsAt depth q).card ↔ x.reachableAtLength depth q = true := by
+  rw [Finset.card_pos, x.reachableAtLength_iff]
   constructor
   · rintro ⟨word, hword⟩
     exact ⟨List.ofFn word, List.length_ofFn, x.mem_wordsAt_iff.mp hword⟩
   · rintro ⟨word, hlen, hword⟩
-    let letters := fun i : Fin x.length => word.get (Fin.cast hlen.symm i)
+    let letters := fun i : Fin depth => word.get (Fin.cast hlen.symm i)
     have hletters : List.ofFn letters = word := by
       let reindex (n : ℕ) (h : word.length = n) : Fin n → Bool :=
         fun i => word.get (Fin.cast h.symm i)
       have hh (n : ℕ) (h : word.length = n) : List.ofFn (reindex n h) = word := by
         subst n
         exact List.ofFn_get word
-      exact hh x.length hlen
+      exact hh depth hlen
     exact ⟨letters, x.mem_wordsAt_iff.mpr (hletters.symm ▸ hword)⟩
+
+/-- The sampler's length-only reachability test detects exactly the nonzero accepted counts. -/
+theorem acceptedWordCount_pos_iff (x : Instance) :
+    0 < acceptedWordCount x ↔ x.reachableAtLength x.length x.accept = true :=
+  x.card_wordsAt_pos_iff x.length x.accept
 
 end Cslib.Complexity.SharpNFA

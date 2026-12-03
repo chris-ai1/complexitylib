@@ -9,7 +9,9 @@ module
 
 public import CslibFrontier.Init
 public import CslibFrontier.Languages.Probabilistic.Rational
+public import CslibFrontier.Probability.IID
 import CslibFrontier.Probability.PMF.Expect
+import Mathlib.Algebra.BigOperators.Ring.Finset
 
 /-!
 # Moments of one thinning phase
@@ -111,5 +113,34 @@ theorem atom_thin_divergence_mean {prior next next' : ℚ} (hp : 0 < prior)
   calc
     _ = factor * ((prior : ℝ) * atom prior present ^ 2) - atom prior present := by ring
     _ = _ := by rw [rate_mul_atom_sq prior hp present, sub_mul, one_mul]
+
+private theorem productMean {k : ℕ} (p : Fin k → PMF Bool) (score : Fin k → Bool → ℝ) :
+    (∑ flags : Fin k → Bool, (Probability.PMF.piFin p flags).toReal *
+      ∏ i, score i (flags i)) =
+    ∏ i, ∑ b : Bool, (p i b).toReal * score i b := by
+  classical
+  simp only [Probability.PMF.piFin_apply, ENNReal.toReal_prod, ← Finset.prod_mul_distrib]
+  simpa only [Fintype.piFinset_univ] using
+    Finset.sum_prod_piFinset (Finset.univ : Finset Bool)
+      (fun i (b : Bool) => (p i b).toReal * score i b)
+
+/-- At fixed incoming history the mean of a product of affine atom scores from distinct coins
+is the same product on the incoming contributions. A future step may use a shared rate because
+the identity only fixes the rates within the current thinning phase. -/
+theorem atom_thin_mixed_mean {k : ℕ} (prior next : Fin k → ℚ)
+    (hp : ∀ i, 0 < prior i) (hn : ∀ i, 0 < next i) (hle : ∀ i, next i ≤ prior i)
+    (present : Fin k → Bool) (scale shift : Fin k → ℝ) :
+    (∑ keep : Fin k → Bool, (Probability.PMF.piFin
+      (fun i => ProbComp.eval (ProbComp.bernoulliRat (next i / prior i))) keep).toReal *
+      ∏ i, (scale i * atom (next i) (present i && keep i) + shift i)) =
+      ∏ i, (scale i * atom (prior i) (present i) + shift i) := by
+  rw [productMean (fun i => ProbComp.eval (ProbComp.bernoulliRat (next i / prior i)))
+    (fun i b => scale i * atom (next i) (present i && b) + shift i)]
+  refine Finset.prod_congr rfl fun i _ => ?_
+  let p := ProbComp.eval (ProbComp.bernoulliRat (next i / prior i))
+  change (∑ b : Bool, (p b).toReal *
+      (scale i * atom (next i) (present i && b) + shift i)) = _
+  simp only [add_comm (_ * _) (shift i), Probability.PMF.sum_affine, p]
+  rw [atom_thin_mean (hp i) (hn i) (hle i)]
 
 end Cslib.Complexity.SharpNFA
