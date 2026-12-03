@@ -4233,24 +4233,26 @@ private theorem rowBank_length_le {x : Instance} {samples : CoreSamples x}
       exact bankSizeBound_length hs (by simpa using Array.mem_of_getElem? hrow)
         (by simpa using Array.mem_of_getElem? hbank)
 
+private theorem preparedBank_length {x : Instance} (samples : CoreSamples x)
+    (r : ℕ) (i : Fin x.states) :
+    (((prepareLayer samples.rows)[i.val]?.getD emptySamples).replicas[r]?.getD []).length =
+      (rowBank samples.rows r i).length * 2 := by
+  simp only [prepareLayer, Array.getElem?_map, rowBank]
+  cases samples.rows[i.val]? with
+  | none => rfl
+  | some row =>
+    simp only [Option.map_some, Option.getD_some, Array.getElem?_map]
+    cases row.replicas[r]? with
+    | none => rfl
+    | some bank =>
+      simp only [Option.map_some, Option.getD_some, List.length_flatMap, List.length_cons,
+        List.length_nil, List.map_const', List.sum_replicate, nsmul_eq_mul]
+      rfl
+
 private theorem candidates_length_le {x : Instance} {samples : CoreSamples x}
     (hs : BankSizeBound samples) (q : Fin x.states) (r : ℕ) :
     (candidates x q (prepareLayer samples.rows) r).length ≤
       x.states * (2 * samples.total) := by
-  have hlen (i : Fin x.states) :
-      (((prepareLayer samples.rows)[i.val]?.getD emptySamples).replicas[r]?.getD []).length =
-        (rowBank samples.rows r i).length * 2 := by
-    simp only [prepareLayer, Array.getElem?_map, rowBank]
-    cases samples.rows[i.val]? with
-    | none => rfl
-    | some row =>
-      simp only [Option.map_some, Option.getD_some, Array.getElem?_map]
-      cases row.replicas[r]? with
-      | none => rfl
-      | some bank =>
-        simp only [Option.map_some, Option.getD_some, List.length_flatMap, List.length_cons,
-          List.length_nil, List.map_const', List.sum_replicate, nsmul_eq_mul]
-        rfl
   unfold candidates
   rw [List.length_flatMap]
   have hb : ∀ length ∈ (List.finRange x.states).map (fun i =>
@@ -4261,11 +4263,49 @@ private theorem candidates_length_le {x : Instance} {samples : CoreSamples x}
     intro k hk
     obtain ⟨i, _, rfl⟩ := List.mem_map.mp hk
     refine (List.length_filterMap_le _ _).trans ?_
-    rw [hlen i, Nat.mul_comm]
+    rw [preparedBank_length samples r i, Nat.mul_comm]
     exact Nat.mul_le_mul_left _ (rowBank_length_le hs r i)
   have hh := List.sum_le_length_nsmul _ _ hb
   simp only [List.length_map, List.length_finRange] at hh
   exact hh
+
+-- Even with duplicates across states or replicas, each old occurrence contributes at most
+-- two candidates to one destination over all replica banks.
+private theorem candidates_total_le {x : Instance} {params : SamplerParameters}
+    {samples : CoreSamples x} (hcap : BankSizeBound samples)
+    (hrows : samples.rows.size = x.states)
+    (hreplicas : ∀ row ∈ samples.rows.toList,
+      row.replicas.size = params.batchSize * params.batches) (q : Fin x.states) :
+    (∑ r : Fin (params.batchSize * params.batches),
+      (candidates x q (prepareLayer samples.rows) r.val).length) ≤ 2 * samples.total := by
+  let bank (i : Fin x.states) (r : Fin (params.batchSize * params.batches)) :=
+    (rowBank samples.rows r.val i).length
+  have hc (r : Fin (params.batchSize * params.batches)) :
+      (candidates x q (prepareLayer samples.rows) r.val).length ≤ ∑ i, 2 * bank i r := by
+    unfold candidates
+    rw [List.length_flatMap, ← List.ofFn_id, List.map_ofFn, List.sum_ofFn]
+    apply Finset.sum_le_sum
+    intro i _
+    exact List.length_filterMap_le _ _ |>.trans_eq (by
+      simp only [id_eq, preparedBank_length, bank, Nat.mul_comm])
+  have hs : (samples.rows.toList.map storedSize).sum =
+      ∑ i : Fin x.states, ∑ r : Fin (params.batchSize * params.batches), bank i r := by
+    rw [← List.ofFn_getElem (xs := samples.rows.toList), List.map_ofFn, List.sum_ofFn]
+    have hlen : samples.rows.toList.length = x.states := by simpa using hrows
+    refine Fintype.sum_equiv (finCongr hlen) _ _ ?_
+    intro i
+    have hu : i.val < samples.rows.size := by simp
+    have hentry : samples.rows[i.val] ∈ samples.rows.toList := by
+      exact List.getElem_mem (l := samples.rows.toList) (by simp)
+    rw [Function.comp_apply, Array.getElem_toList, storedSize_eq_sum params _ (hreplicas _ hentry)]
+    simp only [bank, rowBank, finCongr_apply, Fin.val_cast, Array.getElem?_eq_getElem hu,
+      Option.getD_some]
+  calc
+    _ ≤ ∑ r, ∑ i, 2 * bank i r := Finset.sum_le_sum fun r _ => hc r
+    _ = 2 * (∑ i, ∑ r, bank i r) := by
+      simp only [← Finset.mul_sum]
+      rw [Finset.sum_comm]
+    _ ≤ 2 * samples.total := Nat.mul_le_mul_left _ (hs ▸ hcap)
 
 -- A state's raw estimate can require no more than one bounded update factor per layer.
 private def BoundedRates {x : Instance} (bound depth : ℕ)
