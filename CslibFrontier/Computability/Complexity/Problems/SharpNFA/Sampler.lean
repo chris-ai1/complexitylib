@@ -519,12 +519,9 @@ private def batchTotals (params : SamplerParameters) (size : ℕ → ℕ) : List
 def rateOfSamples (params : SamplerParameters) (rho : ℚ) (size : ℕ → ℕ) : ℚ :=
   rateOfCount rho params.batchSize (median 0 (batchTotals params size))
 
-/-- Bounded-size replicas give at most `batchSize * bound + 1` possible next rates for a
-fixed predecessor rate, since the only new input to the update is a bounded integer. -/
-theorem rateOfSamples_has_bounded_count (params : SamplerParameters) (rho : ℚ)
-    {size : ℕ → ℕ} {bound : ℕ} (hsize : ∀ i, size i ≤ bound) :
-    ∃ middle : Fin (params.batchSize * bound + 1),
-      rateOfSamples params rho size = rateOfCount rho params.batchSize middle := by
+private theorem batchMedian_le (params : SamplerParameters) {size : ℕ → ℕ} {bound : ℕ}
+    (hsize : ∀ i, size i ≤ bound) :
+    median 0 (batchTotals params size) ≤ params.batchSize * bound := by
   have foldBound (b : ℕ) (xs : List ℕ) (acc : ℕ) :
       xs.foldl (fun a r => a + size (b * params.batchSize + r)) acc ≤
         acc + xs.length * bound := by
@@ -548,7 +545,16 @@ theorem rateOfSamples_has_bounded_count (params : SamplerParameters) (rho : ℚ)
     | some i =>
       have hm := List.mem_of_getElem? h
       exact htotal _ ((List.mergeSort_perm _ _).mem_iff.mp hm)
-  exact ⟨⟨median 0 totals, Nat.lt_succ_of_le hmedian⟩, rfl⟩
+  exact hmedian
+
+/-- Bounded-size replicas give at most `batchSize * bound + 1` possible next rates for a
+fixed predecessor rate, since the only new input to the update is a bounded integer. -/
+theorem rateOfSamples_has_bounded_count (params : SamplerParameters) (rho : ℚ)
+    {size : ℕ → ℕ} {bound : ℕ} (hsize : ∀ i, size i ≤ bound) :
+    ∃ middle : Fin (params.batchSize * bound + 1),
+      rateOfSamples params rho size = rateOfCount rho params.batchSize middle := by
+  exact ⟨⟨median 0 (batchTotals params size),
+    Nat.lt_succ_of_le (batchMedian_le params hsize)⟩, rfl⟩
 
 -- The block means and proposed rate are fixed before the second round of draws.
 private structure StateProposal (x : Instance) where
@@ -856,20 +862,39 @@ def runUncapped (x : Instance) (params : SamplerParameters) : ProbComp UncappedR
     (List.range x.length).foldlM (uncappedLayer x params)
       (initialSamples x (params.batchSize * params.batches))
 
+/-- The unreduced rate from a capped execution. Empty accepted slices and cap breaches
+produce no rate. -/
+def runCoreRate (x : Instance) (params : SamplerParameters) : ProbComp (Option Rate) :=
+  if !x.reachableAtLength x.length x.accept then pure none else
+    let initial := initialSamples x (params.batchSize * params.batches)
+    (fun last => last.map fun samples => (samples.rows[x.accept.val]?.getD emptySamples).rate) <$>
+      (List.range x.length).foldlM (sampleLayer x params) (initial.trim params.sampleCap)
+
 /-- One capped execution of the estimator with independent draws for distinct extensions.
 A cap breach or an empty accepted slice returns zero. -/
-def runCore (x : Instance) (params : SamplerParameters) : ProbComp ℚ := do
-  if !x.reachableAtLength x.length x.accept then return 0
-  let initial := initialSamples x (params.batchSize * params.batches)
-  let last ← (List.range x.length).foldlM (sampleLayer x params) (initial.trim params.sampleCap)
-  return (last.map (finalEstimate x)).getD 0
+def runCore (x : Instance) (params : SamplerParameters) : ProbComp ℚ :=
+  (fun rate => (rate.map fun p => p.value⁻¹).getD 0) <$> runCoreRate x params
+
+private theorem runCore_eq (x : Instance) (params : SamplerParameters) :
+    runCore x params = (do
+      if !x.reachableAtLength x.length x.accept then return 0
+      let initial := initialSamples x (params.batchSize * params.batches)
+      let last ← (List.range x.length).foldlM (sampleLayer x params) (initial.trim params.sampleCap)
+      return (last.map (finalEstimate x)).getD 0) := by
+  unfold runCore runCoreRate
+  split
+  · simp
+  · rw [bind_pure_comp, Functor.map_map]
+    congr 1
+    funext value
+    cases value <;> rfl
 
 /-- The reachability precheck returns the exact count on an empty accepted slice. -/
 theorem runCore_of_count_zero (x : Instance) (params : SamplerParameters)
     (h : acceptedWordCount x = 0) : runCore x params = pure 0 := by
   have he : x.reachableAtLength x.length x.accept = false := Bool.eq_false_of_not_eq_true
     (fun hreach => (Nat.ne_of_gt ((acceptedWordCount_pos_iff x).mpr hreach)) h)
-  simp [runCore, he]
+  simp [runCore_eq, he]
 
 /-- The implementation can stop at the first state that reaches the cap. Its output law equals
 that of an uninterrupted run with every cap breach replaced by zero. -/
@@ -880,7 +905,7 @@ theorem eval_runCore (x : Instance) (params : SamplerParameters)
   let initial := initialSamples x (params.batchSize * params.batches)
   have he := eval_foldlM_project (List.range x.length) (uncappedLayer x params)
     (sampleLayer x params) (CoreSamples.trim params.sampleCap) (eval_sampleLayer x params) initial
-  simp only [runCore, h, Bool.not_true, Bool.false_eq_true, ↓reduceIte, ProbComp.eval_bind,
+  simp only [runCore_eq, h, Bool.not_true, Bool.false_eq_true, ↓reduceIte, ProbComp.eval_bind,
     ProbComp.eval_pure, runUncapped, ProbComp.eval_map]
   change ((ProbComp.eval ((List.range x.length).foldlM (sampleLayer x params)
       (initial.trim params.sampleCap))).map (fun last => (last.map (finalEstimate x)).getD 0)) = _
@@ -1613,7 +1638,7 @@ def estimate (x : Instance) (params : SamplerParameters) (repetitions : ℕ) : P
 `1 / (p + 1)`. The block size uses the revised mixed-moment constant from Algorithm 4
 of the December 2026 manuscript of Meel and de Colnet. The block count uses a binary
 logarithm and is odd. -/
-def cubicParameters (x : Instance) (p : ℕ) : SamplerParameters :=
+@[expose] def cubicParameters (x : Instance) (p : ℕ) : SamplerParameters :=
   let states := 1 + x.length * x.states
   let batchSize := 128 * (x.length + 1) * (p + 1)^2
   let batches := 8 * Nat.clog 2 (16 * states) + 1
@@ -4159,5 +4184,295 @@ theorem estimateCapped_error_le (x : Instance) (p t : ℕ) (hn : 0 < x.length) (
   dsimp only
   intro depth hd q hc blocks hsize
   simpa only [hsize] using correctedProposal_mixedMoment x p depth hp hd q hc blocks
+
+private def BankSizeBound {x : Instance} (samples : CoreSamples x) : Prop :=
+  ∀ row ∈ samples.rows.toList, ∀ bank ∈ row.replicas.toList, bank.length ≤ samples.total
+
+private theorem bankSizeBound_append {x : Instance} {samples : CoreSamples x}
+    (hs : BankSizeBound samples) (row : StateSamples (PrefixSample x)) :
+    BankSizeBound (samples.append row) := by
+  intro selected hsel bank hbank
+  rw [append_total]
+  simp only [CoreSamples.append, Array.toList_push, List.mem_append, List.mem_singleton] at hsel
+  rcases hsel with hold | rfl
+  · exact (hs selected hold bank hbank).trans (Nat.le_add_right _ _)
+  · have hm := List.mem_map_of_mem (f := List.length) hbank
+    exact (List.le_sum_of_mem hm).trans (Nat.le_add_left _ _)
+
+private theorem bankSizeBound_initial (x : Instance) (count : ℕ) :
+    BankSizeBound (initialSamples x count) := by
+  intro row hrow bank hbank
+  obtain ⟨i, _, rfl⟩ := List.mem_map.mp (by simpa only [initialSamples, Array.toList_map,
+    List.toList_toArray] using hrow)
+  have hc : bank = if i = x.start then [PrefixSample.initial x] else [] := by
+    exact List.eq_of_mem_replicate (by simpa only [Array.toList_replicate] using hbank)
+  have hcount : 0 < count := by
+    by_contra hn
+    simp [Nat.eq_zero_of_not_pos hn] at hbank
+  rw [hc]
+  split
+  · exact Nat.succ_le_iff.mpr hcount
+  · exact Nat.zero_le _
+
+private theorem rowBank_length_le {x : Instance} {samples : CoreSamples x}
+    (hs : BankSizeBound samples) (r : ℕ) (q : Fin x.states) :
+    (rowBank samples.rows r q).length ≤ samples.total := by
+  unfold rowBank
+  cases hrow : samples.rows[q.val]? with
+  | none => exact Nat.zero_le _
+  | some row =>
+    simp only [Option.getD_some]
+    cases hbank : row.replicas[r]? with
+    | none => exact Nat.zero_le _
+    | some bank =>
+      exact hs row (by simpa using Array.mem_of_getElem? hrow) bank
+        (by simpa using Array.mem_of_getElem? hbank)
+
+private theorem candidates_length_le {x : Instance} {samples : CoreSamples x}
+    (hs : BankSizeBound samples) (q : Fin x.states) (r : ℕ) :
+    (candidates x q (prepareLayer samples.rows) r).length ≤
+      x.states * (2 * samples.total) := by
+  have hlen (i : Fin x.states) :
+      (((prepareLayer samples.rows)[i.val]?.getD emptySamples).replicas[r]?.getD []).length =
+        (rowBank samples.rows r i).length * 2 := by
+    simp only [prepareLayer, Array.getElem?_map, rowBank]
+    cases samples.rows[i.val]? with
+    | none => rfl
+    | some row =>
+      simp only [Option.map_some, Option.getD_some, Array.getElem?_map]
+      cases row.replicas[r]? with
+      | none => rfl
+      | some bank =>
+        simp only [Option.map_some, Option.getD_some, List.length_flatMap, List.length_cons,
+          List.length_nil, List.map_const', List.sum_replicate, nsmul_eq_mul]
+        rfl
+  unfold candidates
+  rw [List.length_flatMap]
+  have hb : ∀ length ∈ (List.finRange x.states).map (fun i =>
+      (let source := (prepareLayer samples.rows)[i.val]?.getD emptySamples
+       (source.replicas[r]?.getD []).filterMap fun extension =>
+         if extension.witnesses[q.val] == some i then some (extension.sample, source.rate.value)
+         else none).length), length ≤ 2 * samples.total := by
+    intro k hk
+    obtain ⟨i, _, rfl⟩ := List.mem_map.mp hk
+    refine (List.length_filterMap_le _ _).trans ?_
+    rw [hlen i, Nat.mul_comm]
+    exact Nat.mul_le_mul_left _ (rowBank_length_le hs r i)
+  have hh := List.sum_le_length_nsmul _ _ hb
+  simp only [List.length_map, List.length_finRange] at hh
+  exact hh
+
+-- A state's raw estimate can require no more than one bounded update factor per layer.
+private def BoundedRates {x : Instance} (bound depth : ℕ)
+    (samples : Array (StateSamples (PrefixSample x))) : Prop :=
+  ∀ row ∈ samples.toList, row.rate.num ≤ bound ^ depth ∧ row.rate.den ≤ bound ^ depth
+
+private theorem rowRate_bounded {x : Instance} {bound depth : ℕ}
+    {rows : Array (StateSamples (PrefixSample x))} (hbound : 0 < bound)
+    (hs : BoundedRates bound depth rows) (q : Fin x.states) :
+    (rowRate rows q).num ≤ bound ^ depth ∧ (rowRate rows q).den ≤ bound ^ depth := by
+  unfold rowRate
+  cases hq : rows[q.val]? with
+  | none => exact ⟨pow_pos hbound _, pow_pos hbound _⟩
+  | some row => exact hs row (by simpa using Array.mem_of_getElem? hq)
+
+private theorem prior_bounds {x : Instance} {bound depth : ℕ}
+    {rows : Array (StateSamples (PrefixSample x))} (hbound : 0 < bound)
+    (hs : BoundedRates bound depth rows) (q : Fin x.states) :
+    (predecessorRate x depth q (rowRate rows)).num ≤ bound ^ depth ∧
+      (predecessorRate x depth q (rowRate rows)).den ≤ bound ^ depth := by
+  let Good (p : Rate) := p.num ≤ bound ^ depth ∧ p.den ≤ bound ^ depth
+  let f (p : Rate) (i : Fin x.states) :=
+    if x.reachableAtLength depth i && (x.transition i false q || x.transition i true q) then
+      p.smaller (rowRate rows i) else p
+  have h (ds : List (Fin x.states)) (p : Rate) (hp : Good p) : Good (ds.foldl f p) := by
+    induction ds generalizing p with
+    | nil => exact hp
+    | cons i ds ih =>
+      apply ih
+      unfold f
+      split
+      · unfold Rate.smaller
+        split
+        · exact hp
+        · exact rowRate_bounded hbound hs _
+      · exact hp
+  exact h _ Rate.one ⟨pow_pos hbound _, pow_pos hbound _⟩
+
+/-- Each layer multiplies the two unreduced rate components by at most this integer.
+The factor accounts for both possible extensions of every incoming sample. -/
+@[expose] def rateMultiplierBound (x : Instance) (params : SamplerParameters) : ℕ :=
+  max params.batchSize (params.batchSize * (x.states * (2 * params.sampleCap))) + 1
+
+private theorem proposal_rate_bounded {x : Instance} {params : SamplerParameters}
+    {prev : CoreSamples x} (depth : ℕ) (q : Fin x.states) {proposal : StateProposal x}
+    (hs : proposal ∈ (ProbComp.eval (proposeState x params (prepareLayer prev.rows)
+      depth q (fun _ => true))).support)
+    (hcap : prev.total < params.sampleCap) (hsize : BankSizeBound prev)
+    (hrate : BoundedRates (rateMultiplierBound x params) depth prev.rows) :
+    proposal.proposed.num ≤ rateMultiplierBound x params ^ (depth + 1) ∧
+      proposal.proposed.den ≤ rateMultiplierBound x params ^ (depth + 1) := by
+  let bound := rateMultiplierBound x params
+  have hb : 0 < bound := Nat.succ_pos _
+  let size (r : ℕ) := (proposal.staged[r]?.getD []).length
+  have hbank (r : ℕ) : size r ≤ x.states * (2 * params.sampleCap) := by
+    have hh := (proposeState_sublist_candidates params (prepareLayer prev.rows) depth q
+      (fun _ => true) hs r).length_le
+    simp only [List.length_map] at hh
+    exact hh.trans ((candidates_length_le hsize q r).trans (by gcongr))
+  have hm := batchMedian_le params hbank
+  have hleft : params.batchSize ≤ bound := (le_max_left _ _).trans (Nat.le_succ _)
+  have hright : median 0 (batchTotals params size) ≤ bound :=
+    hm.trans ((le_max_right _ _).trans (Nat.le_succ _))
+  have hc := prior_bounds hb hrate q
+  change proposal.proposed.num ≤ bound ^ (depth + 1) ∧
+    proposal.proposed.den ≤ bound ^ (depth + 1)
+  simp only [proposeState, ProbComp.eval_map, PMF.mem_support_map_iff] at hs
+  obtain ⟨staged, _, rfl⟩ := hs
+  have he (h : 0 < params.batchSize) :
+      (proposeRate params (predecessorRate x depth q
+        (fun i => ((prepareLayer prev.rows)[i.val]?.getD emptySamples).rate)) staged).proposed =
+      (predecessorRate x depth q (rowRate prev.rows)).update params.batchSize
+        (median 0 (batchTotals params fun r => (staged[r]?.getD []).length)) h := by
+    simp only [proposeRate, dite_eq_left h, prepareLayer_rate]
+    rfl
+  by_cases h : 0 < params.batchSize
+  · rw [he h]
+    exact Rate.update_components_le _ h hleft hright hc.1 hc.2
+  · simp only [proposeRate, dite_eq_right h, prepareLayer_rate]
+    have hpow : bound ^ depth ≤ bound ^ (depth + 1) :=
+      Nat.pow_le_pow_right (Nat.succ_le_of_lt hb) (Nat.le_succ _)
+    have hpre := prior_bounds hb hrate q
+    exact ⟨hpre.1.trans hpow, hpre.2.trans hpow⟩
+
+private structure CappedInvariant {x : Instance} (bound cap depth : ℕ) (value : CoreSamples x) :
+    Prop where
+  belowCap : value.total < cap
+  sizeBound : BankSizeBound value
+  rateBound : BoundedRates bound depth value.rows
+
+private theorem cappedStep_invariant {x : Instance} {params : SamplerParameters}
+    {prev : CoreSamples x} {current final : Option (CoreSamples x)} (depth : ℕ) (q : Fin x.states)
+    (hprev : CappedInvariant (rateMultiplierBound x params) params.sampleCap depth prev)
+    (hcur : ∀ s ∈ current,
+      CappedInvariant (rateMultiplierBound x params) params.sampleCap (depth + 1) s)
+    (hs : final ∈ (ProbComp.eval
+      (cappedStep x params (prepareLayer prev.rows) depth current q)).support) :
+    ∀ result ∈ final,
+      CappedInvariant (rateMultiplierBound x params) params.sampleCap (depth + 1) result := by
+  cases current with
+  | none =>
+    simp only [cappedStep, ProbComp.eval_pure, PMF.support_pure, Set.mem_singleton_iff] at hs
+    simp [hs]
+  | some current =>
+    have hcur' := hcur current (by simp)
+    simp only [cappedStep, ProbComp.eval_map, PMF.mem_support_map_iff, layerStep] at hs
+    obtain ⟨next, hnext, rfl⟩ := hs
+    obtain ⟨row, hrow, rfl⟩ := hnext
+    intro result hresult
+    by_cases hcap : (current.append row).total < params.sampleCap
+    · have he : result = current.append row := by
+        simpa [CoreSamples.trim, hcap, eq_comm] using hresult
+      subst result
+      refine ⟨hcap, bankSizeBound_append hcur'.sizeBound row, ?_⟩
+      intro entry hentry
+      simp only [CoreSamples.append, Array.toList_push, List.mem_append,
+        List.mem_singleton] at hentry
+      rcases hentry with hold | rfl
+      · exact hcur'.rateBound _ hold
+      · simp only [sampleState, ProbComp.eval_bind, PMF.mem_support_bind_iff] at hrow
+        obtain ⟨proposal, hproposal, hfinish⟩ := hrow
+        rw [StateProposal.eval_finish, PMF.mem_support_map_iff] at hfinish
+        obtain ⟨banks, _, rfl⟩ := hfinish
+        exact proposal_rate_bounded depth q hproposal hprev.belowCap hprev.sizeBound hprev.rateBound
+    · simp [CoreSamples.trim, hcap] at hresult
+
+private theorem sampleLayer_invariant {x : Instance} {params : SamplerParameters}
+    {current final : Option (CoreSamples x)} (depth : ℕ)
+    (hcur : ∀ s ∈ current,
+      CappedInvariant (rateMultiplierBound x params) params.sampleCap depth s)
+    (hs : final ∈ (ProbComp.eval (sampleLayer x params current depth)).support) :
+    ∀ result ∈ final,
+      CappedInvariant (rateMultiplierBound x params) params.sampleCap (depth + 1) result := by
+  cases current with
+  | none =>
+    simp only [sampleLayer, ProbComp.eval_pure, PMF.support_pure, Set.mem_singleton_iff] at hs
+    simp [hs]
+  | some current =>
+    have hcur' := hcur current (by simp)
+    let step := cappedStep x params (prepareLayer current.rows) depth
+    let P (out : Option (CoreSamples x)) :=
+      ∀ s ∈ out, CappedInvariant (rateMultiplierBound x params) params.sampleCap (depth + 1) s
+    have h (states : List (Fin x.states)) {start next : Option (CoreSamples x)}
+        (hstart : P start) (hs : next ∈ (ProbComp.eval (states.foldlM step start)).support) :
+        P next := by
+      induction states generalizing start with
+      | nil =>
+        simp only [List.foldlM_nil, ProbComp.eval_pure, PMF.support_pure,
+          Set.mem_singleton_iff] at hs
+        rwa [hs]
+      | cons q qs ih =>
+        rw [List.foldlM_cons, ProbComp.eval_bind, PMF.mem_support_bind_iff] at hs
+        obtain ⟨mid, hmid, hnext⟩ := hs
+        exact ih (cappedStep_invariant depth q hcur' hstart hmid) hnext
+    apply h (List.finRange x.states) _ hs
+    intro start hstart
+    have he : start = ⟨#[], current.total⟩ := by
+      simpa only [Option.mem_def, Option.some.injEq, eq_comm] using hstart
+    subst start
+    exact ⟨hcur'.belowCap, by simp [BankSizeBound], by simp [BoundedRates]⟩
+
+private theorem cappedPrefix_invariant (x : Instance) (params : SamplerParameters) (depth : ℕ)
+    {out : Option (CoreSamples x)}
+    (hs : out ∈ (ProbComp.eval ((List.range depth).foldlM (sampleLayer x params)
+      ((initialSamples x (params.batchSize * params.batches)).trim params.sampleCap))).support) :
+    ∀ result ∈ out,
+      CappedInvariant (rateMultiplierBound x params) params.sampleCap depth result := by
+  induction depth generalizing out with
+  | zero =>
+    simp only [List.range_zero, List.foldlM_nil, ProbComp.eval_pure, PMF.support_pure,
+      Set.mem_singleton_iff] at hs
+    subst out
+    let init := initialSamples x (params.batchSize * params.batches)
+    intro result hresult
+    by_cases h : init.total < params.sampleCap
+    · have he : result = init := by
+        have hh : result ∈ init.trim params.sampleCap := hresult
+        simpa [CoreSamples.trim, h, eq_comm] using hh
+      subst result
+      refine ⟨h, bankSizeBound_initial x _, ?_⟩
+      intro row hrow
+      obtain ⟨i, _, rfl⟩ := List.mem_map.mp (by simpa only [init, initialSamples,
+        Array.toList_map, List.toList_toArray] using hrow)
+      simp [Rate.one]
+    · have hh : result ∈ init.trim params.sampleCap := hresult
+      simp [CoreSamples.trim, h] at hh
+  | succ depth ih =>
+    rw [List.range_succ] at hs
+    simp only [List.foldlM_append, List.foldlM_cons, List.foldlM_nil, bind_pure,
+      ProbComp.eval_bind, PMF.mem_support_bind_iff] at hs
+    obtain ⟨mid, hmid, hout⟩ := hs
+    exact sampleLayer_invariant depth (ih hmid) hout
+
+/-- On every successful capped execution, both raw output components have one factor of the
+parameter bound per layer. An aborted or empty-word-set execution returns no rate. -/
+theorem runCoreRate_bound (x : Instance) (params : SamplerParameters) {rate : Rate}
+    (hs : some rate ∈ (ProbComp.eval (runCoreRate x params)).support) :
+    rate.num ≤ rateMultiplierBound x params ^ x.length ∧
+      rate.den ≤ rateMultiplierBound x params ^ x.length := by
+  unfold runCoreRate at hs
+  by_cases he : x.reachableAtLength x.length x.accept = true
+  · simp only [he, Bool.not_true, Bool.false_eq_true, ite_false, ProbComp.eval_map,
+      PMF.mem_support_map_iff] at hs
+    obtain ⟨out, hout, hmap⟩ := hs
+    cases out with
+    | none => simp at hmap
+    | some result =>
+      simp only [Option.map_some, Option.some.injEq] at hmap
+      subst rate
+      exact rowRate_bounded (Nat.succ_pos _) ((cappedPrefix_invariant x params _ hout result
+        (by simp)).rateBound) x.accept
+  · have hh := Bool.eq_false_of_not_eq_true he
+    simp [hh] at hs
 
 end Cslib.Complexity.SharpNFA
