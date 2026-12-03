@@ -5907,6 +5907,7 @@ public import CslibFrontier.Foundations.Data.Nat.Min
 public import CslibFrontier.Logics.FirstOrder.Raw.Interpret
 public import CslibFrontier.Computability.Complexity.Classes.AWPP.WPP
 public import CslibFrontier.Computability.Complexity.Problems.Graph.RotationSystem.Recognition.SubdivisionEdges
+public import CslibFrontier.Computability.Complexity.Problems.SharpNFA.Machine
 public import CslibFrontier.Probability.LogisticGrid
 public import CslibFrontier.DataStructure.Dictionary.CellProbe.LowerBound.Base
 public import CslibFrontier.Computability.Circuit.Monotone.BipartiteMatching.Approximator
@@ -10553,6 +10554,7 @@ public import CslibFrontier.Computability.Complexity.Reduction.LocalSelfReducibi
 public import CslibFrontier.Computability.Circuit.SpanProgram.Elimination
 public import CslibFrontier.Crypto.Protocols.MPC.IKNP
 public import CslibFrontier.Crypto.Computational.MLDSA.RandomXofMask
+public import CslibFrontier.Computability.Complexity.Problems.SharpNFA.RateMinimum
 public import CslibFrontier.Foundations.Combinatorics.SimpleGraph.EdgeSubgraph
 public import CslibFrontier.Probability.PMF.Finiteness
 public import CslibFrontier.Computability.Circuit.Basic

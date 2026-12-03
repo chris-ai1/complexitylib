@@ -4185,34 +4185,39 @@ theorem estimateCapped_error_le (x : Instance) (p t : ℕ) (hn : 0 < x.length) (
   intro depth hd q hc blocks hsize
   simpa only [hsize] using correctedProposal_mixedMoment x p depth hp hd q hc blocks
 
+-- The cap charges all banks in the current layer, including all replicas.
 private def BankSizeBound {x : Instance} (samples : CoreSamples x) : Prop :=
-  ∀ row ∈ samples.rows.toList, ∀ bank ∈ row.replicas.toList, bank.length ≤ samples.total
+  (samples.rows.toList.map storedSize).sum ≤ samples.total
 
 private theorem bankSizeBound_append {x : Instance} {samples : CoreSamples x}
     (hs : BankSizeBound samples) (row : StateSamples (PrefixSample x)) :
     BankSizeBound (samples.append row) := by
-  intro selected hsel bank hbank
+  unfold BankSizeBound at *
   rw [append_total]
-  simp only [CoreSamples.append, Array.toList_push, List.mem_append, List.mem_singleton] at hsel
-  rcases hsel with hold | rfl
-  · exact (hs selected hold bank hbank).trans (Nat.le_add_right _ _)
-  · have hm := List.mem_map_of_mem (f := List.length) hbank
-    exact (List.le_sum_of_mem hm).trans (Nat.le_add_left _ _)
+  simpa only [CoreSamples.append, Array.toList_push, List.map_append, List.sum_append,
+    List.map_singleton, List.sum_singleton] using Nat.add_le_add_right hs (storedSize row)
 
 private theorem bankSizeBound_initial (x : Instance) (count : ℕ) :
     BankSizeBound (initialSamples x count) := by
-  intro row hrow bank hbank
-  obtain ⟨i, _, rfl⟩ := List.mem_map.mp (by simpa only [initialSamples, Array.toList_map,
-    List.toList_toArray] using hrow)
-  have hc : bank = if i = x.start then [PrefixSample.initial x] else [] := by
-    exact List.eq_of_mem_replicate (by simpa only [Array.toList_replicate] using hbank)
-  have hcount : 0 < count := by
-    by_contra hn
-    simp [Nat.eq_zero_of_not_pos hn] at hbank
-  rw [hc]
-  split
-  · exact Nat.succ_le_iff.mpr hcount
-  · exact Nat.zero_le _
+  unfold BankSizeBound
+  simp only [initialSamples, Array.toList_map, List.map_map,
+    Function.comp_def, storedSize, Array.toList_replicate, List.map_replicate,
+    List.sum_replicate, nsmul_eq_mul]
+  have h (i : Fin x.states) :
+      count * (if i = x.start then [PrefixSample.initial x] else []).length =
+        if i = x.start then count else 0 := by split <;> simp
+  rw [← List.ofFn_id, List.map_ofFn, List.sum_ofFn]
+  change (∑ i : Fin x.states, count *
+    (if i = x.start then [PrefixSample.initial x] else []).length) ≤ count
+  simp [h]
+
+private theorem bankSizeBound_length {x : Instance} {samples : CoreSamples x}
+    (hs : BankSizeBound samples) {row : StateSamples (PrefixSample x)}
+    (hrow : row ∈ samples.rows.toList)
+    {bank : List (PrefixSample x)} (hbank : bank ∈ row.replicas.toList) :
+    bank.length ≤ samples.total := by
+  exact (List.le_sum_of_mem (List.mem_map_of_mem (f := List.length) hbank)).trans
+    ((List.le_sum_of_mem (List.mem_map_of_mem (f := storedSize) hrow)).trans hs)
 
 private theorem rowBank_length_le {x : Instance} {samples : CoreSamples x}
     (hs : BankSizeBound samples) (r : ℕ) (q : Fin x.states) :
@@ -4225,7 +4230,7 @@ private theorem rowBank_length_le {x : Instance} {samples : CoreSamples x}
     cases hbank : row.replicas[r]? with
     | none => exact Nat.zero_le _
     | some bank =>
-      exact hs row (by simpa using Array.mem_of_getElem? hrow) bank
+      exact bankSizeBound_length hs (by simpa using Array.mem_of_getElem? hrow)
         (by simpa using Array.mem_of_getElem? hbank)
 
 private theorem candidates_length_le {x : Instance} {samples : CoreSamples x}
