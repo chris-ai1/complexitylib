@@ -142,4 +142,22 @@ theorem Instance.card_wordsAt_mul_card_le (x : Instance) {depth remaining : ℕ}
 def acceptedWordCount (x : Instance) : ℕ :=
   (x.wordsAt x.length x.accept).card
 
+/-- The sampler's length-only reachability test detects exactly the nonzero counts. -/
+theorem acceptedWordCount_pos_iff (x : Instance) :
+    0 < acceptedWordCount x ↔ x.reachableAtLength x.length x.accept = true := by
+  rw [acceptedWordCount, Finset.card_pos, x.reachableAtLength_iff]
+  constructor
+  · rintro ⟨word, hword⟩
+    exact ⟨List.ofFn word, List.length_ofFn, x.mem_wordsAt_iff.mp hword⟩
+  · rintro ⟨word, hlen, hword⟩
+    let letters := fun i : Fin x.length => word.get (Fin.cast hlen.symm i)
+    have hletters : List.ofFn letters = word := by
+      let reindex (n : ℕ) (h : word.length = n) : Fin n → Bool :=
+        fun i => word.get (Fin.cast h.symm i)
+      have hh (n : ℕ) (h : word.length = n) : List.ofFn (reindex n h) = word := by
+        subst n
+        exact List.ofFn_get word
+      exact hh x.length hlen
+    exact ⟨letters, x.mem_wordsAt_iff.mpr (hletters.symm ▸ hword)⟩
+
 end Cslib.Complexity.SharpNFA

@@ -10,6 +10,7 @@ import all CslibFrontier.Computability.Complexity.Problems.SharpNFA.Sampler
 public meta import CslibFrontier.Computability.Complexity.Problems.SharpNFA.Sampler
 public meta import CslibFrontier.Languages.Probabilistic.Rational
 import CslibFrontier.Computability.WordRAM.Randomized.Threshold
+import CslibFrontier.Computability.Complexity.Problems.SharpNFA.WitnessScan
 
 /-! The ambiguous word, two-label thinning, and adaptive sampling. -/
 
@@ -57,7 +58,7 @@ private def twoWords : Instance where
 -- at that state before the final thinning. A separately generated sample of rate 1/4 does not
 -- encode this observation.
 private def adaptiveTrial : ProbComp (Bool × Bool) := do
-  let first ← sampleState twoWords ⟨1, 1, 8⟩ (prepareLayer (initialSamples twoWords 1))
+  let first ← sampleState twoWords ⟨1, 1, 8⟩ (prepareLayer (initialSamples twoWords 1).rows)
     ⟨1, by decide +kernel⟩
   let last ← sampleState twoWords ⟨1, 1, 8⟩ (prepareLayer #[emptySamples, first])
     ⟨2, by decide +kernel⟩
@@ -88,6 +89,17 @@ example :
     (by decide +kernel) (by decide +kernel)
   have he := (law.program 7 (T' := 9) (by decide) RandCfg.accepts (fun _ _ => rfl)).2.2.2
   rw [he, show p.value / q.value = 1 / 2 by decide +kernel]
+
+-- The RAM must return state 1 rather than state 2 when both are eligible predecessors.
+private def ambiguousCache : Data 9 :=
+  ⟨![0, 4, 4, 0, 0, 0, 0, 0, 0], fun address => if address ∈ [1, 2, 5, 6] then 1 else 0⟩
+
+example : ∃ y, ExecWithin 4 witnessScan ambiguousCache y 53 ∧ y.regs 4 = 2 := by
+  let row := ambiguous.reachable [false]
+  obtain ⟨y, hy, _, _, _, hout⟩ := witnessScan_predecessor (w := 4) ambiguous row false
+    ⟨3, by decide +kernel⟩ ambiguousCache rfl (by decide +kernel) (by decide +kernel)
+    (by decide +kernel) (by decide +kernel) (by decide +kernel)
+  exact ⟨y, hy, hout.trans (by decide +kernel)⟩
 
 end Cslib.Complexity.SharpNFA
 

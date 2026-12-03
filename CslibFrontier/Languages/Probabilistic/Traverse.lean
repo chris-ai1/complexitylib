@@ -75,4 +75,25 @@ theorem eval_mapM_range {β : Type} :
     rw [eval_mapM_range k (fun n => f (n + 1)), PMF.map_comp]
     exact congrArg (PMF.map · _) (funext fun _ => by simp [List.ofFn_succ])
 
+/-- Traversing an arbitrary list has the product law indexed by its positions. -/
+theorem eval_mapM_entries {α β : Type} (xs : List α) (program : α → ProbComp β)
+    (fallback : ProbComp β) :
+    eval (xs.mapM program) =
+      (Cslib.Probability.PMF.piFin
+        fun i : Fin xs.length => eval (program xs[i.val])).map List.ofFn := by
+  let lookup (i : ℕ) := (xs[i]?.map program).getD fallback
+  have hlookup (i : ℕ) (hi : i < xs.length) : lookup i = program xs[i] := by
+    simp [lookup, List.getElem?_eq_getElem hi]
+  have hlist : (List.range xs.length).map lookup = xs.map program := by
+    apply List.ext_getElem
+    · simp
+    · intro i hi _
+      simp only [List.length_map, List.length_range] at hi
+      simp only [List.getElem_map, List.getElem_range, hlookup i hi]
+  have hm : (List.range xs.length).mapM lookup = xs.mapM program := by
+    simpa only [List.mapM_map, Function.comp_def, id_eq] using
+      congrArg (List.mapM (m := ProbComp) id) hlist
+  rw [← hm, eval_mapM_range]
+  simp only [hlookup _ (Fin.isLt _)]
+
 end Cslib.ProbComp

@@ -2417,6 +2417,7 @@ public import CslibFrontier.Crypto.Computational.SIS.MLKEM.Family
 public import CslibFrontier.Computability.WordRAM.MemoryView
 public import CslibFrontier.Crypto.Protocols.SigmaProtocol.Lyubashevsky.Signature.Extraction
 public import CslibFrontier.Algorithms.PlantedClique.PolyTime
+public import CslibFrontier.Computability.Complexity.Problems.SharpNFA.Concentration
 public import CslibFrontier.Computability.LogSpaceDerandomization.HierarchyChildRootMoment
 public import CslibFrontier.Computability.QueryComplexity.SensitivitySeparation.Internal.QuantitativeProfiles
 public import CslibFrontier.Algorithms.WordRAM.TreeDecomposition.CSP.ConstraintScan
@@ -7887,6 +7888,7 @@ public import CslibFrontier.Computability.Circuit.Frontier.TensorNetwork.Schedul
 public import CslibFrontier.DataStructure.VanEmdeBoas.Insert
 public import CslibFrontier.Logics.Propositional.CNF.ExactOne.Blocks
 public import CslibFrontier.Computability.Circuit.Boolean.BatchLookup
+public import CslibFrontier.Computability.Complexity.Problems.SharpNFA.WitnessScan
 public import CslibFrontier.Computability.MCSP.SuccinctNP
 public import CslibFrontier.Computability.Machines.Turing.MultiTape.Complexity.PolyTime.Option
 public import CslibFrontier.Algorithms.WordRAM.ThreeSum.ChanHe.TraversalVisit
@@ -11078,6 +11080,7 @@ public import CslibFrontier.Foundations.Data.MvPolynomial.Support
 public import CslibFrontier.DataStructure.SearchTree.PointerMachine.Graft
 public import CslibFrontier.Foundations.Data.TreeMap.SortedAssoc
 public import CslibFrontier.Computability.Complexity.Problems.CSP.RotationSystem.ArityOccurrence
+public import CslibFrontier.Computability.Complexity.Problems.SharpNFA.Canonical
 public import CslibFrontier.Foundations.LinearAlgebra.Matrix.LinearMeasurements
 public import CslibFrontier.Computability.Complexity.Classes.PP.Oracle
 public import CslibFrontier.Crypto.Computational.Lattice.MR07Shorten
