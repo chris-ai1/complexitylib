@@ -325,11 +325,16 @@ private def stageAndFinish : Code .standard 84 :=
 
 private def sampleOneDestination : Code .standard 84 := .seq computePrior stageAndFinish
 
-private def sampleDestinations : Code .standard 84 := ram[
-  dest ← zero; newCount ← zero;
-  while dest < m do [
-    ⟪sampleOneDestination⟫;
-    if total < cap then [ dest ← dest + one ] else [ dest ← m ] ] ]
+private def advanceDestination : Code .standard 84 :=
+  .op (.bin .add dest dest one)
+
+private def destinationLoopStep : Code .standard 84 :=
+  .seq (.branch (.lt total cap) sampleOneDestination (.op (.copy tmp tmp))) advanceDestination
+
+private def startDestinations : Code .standard 84 := ram[ dest ← zero; newCount ← zero ]
+
+private def sampleDestinations : Code .standard 84 :=
+  .seq startDestinations (.loop (.lt dest m) destinationLoopStep)
 
 private def swapBanks : Code .standard 84 := ram[
   tmp ← oldCache; oldCache ← newCache; newCache ← tmp;
@@ -6253,5 +6258,569 @@ private theorem sampleOneDestination_law (x : Instance) (p t w depth : ℕ) (s :
   change ExecRandLaw w (.seq computePrior stageAndFinish) s _ _ _ _ _
   simpa only [hL oldCount (by decide), hL replicas (by decide), destinationLayout_fixed hL,
     destinationSteps] using ExecRandLaw.seq_det hcode hpost
+
+private theorem WorkspaceBounds.oldCache_before_meta {s : Data 84} {x : Instance}
+    {params : SamplerParameters} (h : WorkspaceBounds s x params) :
+    s.regs oldCache + 3 * params.sampleCap * x.states ≤ s.regs oldMeta :=
+  (Nat.add_le_add_right (le_max_left ..) _).trans (h.cache_before.trans (min_le_left ..))
+
+private theorem WorkspaceBounds.newCache_before_meta {s : Data 84} {x : Instance}
+    {params : SamplerParameters} (h : WorkspaceBounds s x params) :
+    s.regs newCache + 3 * params.sampleCap * x.states ≤ s.regs newMeta :=
+  (Nat.add_le_add_right (le_max_right ..) _).trans (h.cache_before.trans (min_le_right ..))
+
+private theorem WorkspaceBounds.oldMeta_before_rate {s : Data 84} {x : Instance}
+    {params : SamplerParameters} (h : WorkspaceBounds s x params) :
+    s.regs oldMeta + 2 * (x.states * (params.batchSize * params.batches)) ≤ s.regs oldRates :=
+  (Nat.add_le_add_right (le_max_left ..) _).trans (h.meta_before.trans (min_le_left ..))
+
+private theorem WorkspaceBounds.newMeta_before_rate {s : Data 84} {x : Instance}
+    {params : SamplerParameters} (h : WorkspaceBounds s x params) :
+    s.regs newMeta + 2 * (x.states * (params.batchSize * params.batches)) ≤ s.regs newRates :=
+  (Nat.add_le_add_right (le_max_right ..) _).trans (h.meta_before.trans (min_le_right ..))
+
+private theorem SampledDestination.protectActive {s y : Data 84} {x : Instance}
+    {target : Fin x.states} {params : SamplerParameters} {copies bound : ℕ}
+    (h : SampledDestination s y x target copies bound) (hSpace : WorkspaceBounds s x params)
+    (hOld : s.regs oldCount ≤ params.sampleCap) (hNew : y.regs newCount ≤ 3 * params.sampleCap)
+    (hCopies : copies = params.batchSize * params.batches) :
+    BankFrame (activeLayout s) x.states copies x.states (s.regs oldCount) s y := by
+  let cap := params.sampleCap
+  let buf := 3 * cap * x.states
+  let region := 2 * (x.states * copies)
+  let newTable := s.regs newMeta + 2 * (target.val * copies)
+  let newRate := s.regs newRates + 2 * target.val
+  have hC : max (s.regs oldCache) (s.regs newCache) + buf ≤
+      min (s.regs oldMeta) (s.regs newMeta) :=
+    hSpace.cache_before
+  have hM : max (s.regs oldMeta) (s.regs newMeta) + region ≤
+      min (s.regs oldRates) (s.regs newRates) := by
+    simpa only [region, hCopies] using hSpace.meta_before
+  have hR : max (s.regs oldRates) (s.regs newRates) + 2 * x.states ≤ s.regs witnesses :=
+    hSpace.rate_before
+  have hW : s.regs witnesses ≤ s.regs stageSamples := by
+    have := hSpace.witness_before
+    omega
+  have hC₀ := le_max_left (s.regs oldCache) (s.regs newCache)
+  have hC₁ := le_max_right (s.regs oldCache) (s.regs newCache)
+  have hM₀ := le_max_left (s.regs oldMeta) (s.regs newMeta)
+  have hM₁ := le_max_right (s.regs oldMeta) (s.regs newMeta)
+  have hR₀ := le_max_left (s.regs oldRates) (s.regs newRates)
+  have hR₁ := le_max_right (s.regs oldRates) (s.regs newRates)
+  have c₀ := min_le_left (s.regs oldMeta) (s.regs newMeta)
+  have c₁ := min_le_right (s.regs oldMeta) (s.regs newMeta)
+  have m₀ := min_le_left (s.regs oldRates) (s.regs newRates)
+  have m₁ := min_le_right (s.regs oldRates) (s.regs newRates)
+  have ht := target.isLt
+  have hTbl : newTable + 2 * copies ≤ s.regs newMeta + region := by
+    have hh := Nat.mul_le_mul_right copies (Nat.succ_le_of_lt ht)
+    rw [Nat.succ_eq_add_one, Nat.add_mul, one_mul] at hh
+    dsimp only [newTable, region]
+    omega
+  have hBuf₀ : s.regs oldCount * x.states ≤ buf :=
+    Nat.mul_le_mul_right _ (hOld.trans (by dsimp only [cap]; omega))
+  have hBuf₁ : y.regs newCount * x.states ≤ buf := Nat.mul_le_mul_right _ hNew
+  have hCacheSide : s.regs oldCache + buf ≤ s.regs newCache ∨
+      s.regs newCache + buf ≤ s.regs oldCache := hSpace.cache_side
+  have hMetaSide : s.regs oldMeta + region ≤ s.regs newMeta ∨
+      s.regs newMeta + region ≤ s.regs oldMeta := by
+    simpa only [region, hCopies] using hSpace.meta_side
+  have hRateSide := hSpace.rate_side
+  refine ⟨?_, ?_, ?_⟩
+  · intro a ha hb
+    change s.regs oldCache ≤ a at ha
+    change a < s.regs oldCache + s.regs oldCount * x.states at hb
+    have hstart : s.regs newMeta ≤ newTable := Nat.le_add_right ..
+    have hlast : s.regs newRates ≤ newRate := Nat.le_add_right ..
+    exact h.frame a (by omega) (by omega) (Or.inl (by omega)) (by omega) (by omega)
+  · intro a ha hb
+    change s.regs oldMeta ≤ a at ha
+    change a < s.regs oldMeta + region at hb
+    have hstart : s.regs newMeta ≤ newTable := Nat.le_add_right ..
+    have hlast : s.regs newRates ≤ newRate := Nat.le_add_right ..
+    exact h.frame a (by omega) (Or.inr (by omega)) (by omega) (by omega) (by omega)
+  · intro a ha hb
+    change s.regs oldRates ≤ a at ha
+    change a < s.regs oldRates + 2 * x.states at hb
+    have hr : newRate + 1 < s.regs newRates + 2 * x.states := by
+      dsimp only [newRate]
+      omega
+    exact h.frame a (by omega) (Or.inr (by omega)) (Or.inr (by omega)) (by omega) (by omega)
+
+private theorem SampledDestination.newCounts_le {s y : Data 84} {x : Instance}
+    {target : Fin x.states} {params : SamplerParameters} {copies bound : ℕ}
+    (h : SampledDestination s y x target copies bound)
+    (hOld : s.regs oldCount < params.sampleCap) (hTot : s.regs total < params.sampleCap)
+    (hNew : s.regs newCount ≤ s.regs total) :
+    y.regs newCount ≤ y.regs total ∧ y.regs total ≤ 3 * params.sampleCap := by
+  have h₀ := h.stored_lo
+  have h₁ := h.stored_hi
+  have h₂ := h.total_eq
+  omega
+
+private structure LayerSource (x : Instance) (p t w depth : ℕ) (s : Data 84) : Prop where
+  params : ParametersLoaded x p t s
+  space : WorkspaceBounds s x (cubicParameters x p)
+  copies : s.regs replicas = (cubicParameters x p).batchSize * (cubicParameters x p).batches
+  bounded : s.Bounded w
+  columns : TransitionColumns x s
+  live : ∀ i : Fin x.states, s.mem (s.regs liveRow + i.val) = (x.reachableAtLength depth i).toNat
+  live_before : s.regs liveRow + x.states ≤ s.regs arena
+  false_before : s.regs falseColumns + x.states * x.states ≤ s.regs arena
+  true_before : s.regs trueColumns + x.states * x.states ≤ s.regs arena
+  cache_before : s.regs arena ≤ min (s.regs oldCache) (s.regs newCache)
+  active : ValidCache s (activeLayout s) x.states (s.regs replicas) x.states (s.regs oldCount)
+    (rateMultiplierBound x (cubicParameters x p) ^ depth)
+  witnesses : WitnessRows x s (s.regs oldCount)
+  active_lt : s.regs oldCount < (cubicParameters x p).sampleCap
+
+private theorem LayerSource.liveFits {x : Instance} {p t w depth : ℕ} {s : Data 84}
+    (h : LayerSource x p t w depth s) : Fits w (s.regs liveRow + x.states) :=
+  (h.bounded.1 arena).of_le h.live_before
+
+private theorem SampledDestination.protectEarly {x : Instance} {p t w depth : ℕ}
+    {s y : Data 84} {target : Fin x.states} {bound : ℕ}
+    (h : SampledDestination s y x target (s.regs replicas) bound)
+    (hSource : LayerSource x p t w depth s) {a : ℕ} (ha : a < s.regs arena) :
+    y.mem a = s.mem a := by
+  have hc := hSource.cache_before.trans (min_le_right ..)
+  have hc' := hSource.space.newCache_before_meta
+  have hm := hSource.space.newMeta_before_rate
+  have hr := hSource.space.rate_before
+  have hr' := le_max_right (s.regs oldRates) (s.regs newRates)
+  have hw := hSource.space.witness_before
+  exact h.frame a (by omega) (Or.inl (by omega)) (Or.inl (by omega)) (by omega) (by omega)
+
+private theorem SampledDestination.protectWitnesses {x : Instance} {p t w depth : ℕ}
+    {s y : Data 84} {target : Fin x.states} {bound : ℕ}
+    (h : SampledDestination s y x target (s.regs replicas) bound)
+    (hSource : LayerSource x p t w depth s)
+    (hNew : y.regs newCount ≤ 3 * (cubicParameters x p).sampleCap)
+    {a : ℕ} (ha : s.regs witnesses ≤ a) (hb : a < s.regs stageSamples) :
+    y.mem a = s.mem a := by
+  have hc := hSource.space.newCache_before_meta
+  have hm := hSource.space.newMeta_before_rate
+  have hr := hSource.space.rate_before
+  have hr' := le_max_right (s.regs oldRates) (s.regs newRates)
+  have hh := Nat.mul_le_mul_right x.states hNew
+  have ht := target.isLt
+  have hp := Nat.mul_le_mul_right (s.regs replicas) (Nat.succ_le_of_lt ht)
+  rw [Nat.succ_eq_add_one, Nat.add_mul, one_mul] at hp
+  rw [← hSource.copies] at hm
+  exact h.frame a hb (Or.inr (by omega)) (Or.inr (by omega)) (by omega) (by omega)
+
+private theorem SampledDestination.keepsLayerSource {x : Instance} {p t w depth : ℕ}
+    {s y : Data 84} {target : Fin x.states} {bound : ℕ}
+    (h : SampledDestination s y x target (s.regs replicas) bound)
+    (hSource : LayerSource x p t w depth s)
+    (hReg : ∀ i, LayerFixed i → y.regs i = s.regs i) (hBounded : y.Bounded w)
+    (hNew : y.regs newCount ≤ 3 * (cubicParameters x p).sampleCap) :
+    LayerSource x p t w depth y ∧
+      (readLayer x.states (y.regs replicas) x.states (activeLayout y) y).rows =
+        (readLayer x.states (s.regs replicas) x.states (activeLayout s) s).rows := by
+  have hFrame := h.protectActive hSource.space hSource.active_lt.le hNew hSource.copies
+  have hBank := hSource.active.transport hFrame
+  have hLayout := activeLayout_fixed hReg
+  have hcopies := hReg replicas (by decide)
+  have hOld := hReg oldCount (by decide)
+  have hArena := hReg arena (by decide)
+  have hL := hReg liveRow (by decide)
+  refine ⟨⟨hSource.params.transfer hReg, hSource.space.transfer hReg, hcopies.trans hSource.copies,
+    hBounded, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, hOld.symm ▸ hSource.active_lt⟩, ?_⟩
+  · exact hSource.columns.frame (hReg falseColumns (by decide)) (hReg trueColumns (by decide))
+      hSource.false_before hSource.true_before (fun _ ha => h.protectEarly hSource ha)
+  · intro j
+    rw [hL, h.protectEarly hSource (by have := hSource.live_before; have := j.isLt; omega)]
+    exact hSource.live j
+  · simpa only [hL, hArena] using hSource.live_before
+  · simpa only [hReg falseColumns (by decide), hArena] using hSource.false_before
+  · simpa only [hReg trueColumns (by decide), hArena] using hSource.true_before
+  · simpa only [hReg oldCache (by decide), hReg newCache (by decide), hArena]
+      using hSource.cache_before
+  · rwa [hLayout, hcopies, hOld]
+  · intro i hi b j
+    have hi' : i < s.regs oldCount := by rwa [hOld] at hi
+    have hh := Nat.mul_le_mul_right x.states (Nat.succ_le_of_lt hi')
+    rw [Nat.succ_eq_add_one, Nat.add_mul, one_mul] at hh
+    have hj := j.isLt
+    have hw := hSource.space.witness_before
+    have hn : (2 * s.regs oldCount) * x.states ≤
+        (2 * (cubicParameters x p).sampleCap) * x.states :=
+      Nat.mul_le_mul_right _ (Nat.mul_le_mul_left _ hSource.active_lt.le)
+    have haddr : (2 * i + b.toNat) * x.states + j.val < (2 * s.regs oldCount) * x.states := by
+      have h' := Nat.mul_le_mul_right x.states (show 2 * i + b.toNat + 1 ≤ 2 * s.regs oldCount by
+        have := Bool.toNat_le b
+        omega)
+      rw [Nat.add_mul, one_mul] at h'
+      omega
+    have hrow : readCacheRow x.states (y.regs oldCache) i y =
+        readCacheRow x.states (s.regs oldCache) i s := by
+      funext a
+      have ha := a.isLt
+      have he := hFrame.cache (s.regs oldCache + i * x.states + a.val)
+        (by change s.regs oldCache ≤ _; omega)
+        (by change _ < s.regs oldCache + s.regs oldCount * x.states; omega)
+      simp only [readCacheRow, hReg oldCache (by decide), he]
+    rw [hReg witnesses (by decide), hrow]
+    exact (h.protectWitnesses hSource hNew (by unfold extensionAddress; omega)
+      (by unfold extensionAddress; omega)).trans (hSource.witnesses i hi' b j)
+  · rw [hLayout, hcopies]
+    exact readLayer_rows_transport hSource.active hFrame
+
+private theorem LayerSource.cursorFrame {x : Instance} {p t w depth : ℕ} {s y : Data 84}
+    (h : LayerSource x p t w depth s) (hBounded : y.Bounded w) (hMem : y.mem = s.mem)
+    (hReg : ∀ i, LayerFixed i → i ≠ dest → y.regs i = s.regs i) :
+    LayerSource x p t w depth y := by
+  have hc := hReg oldCache (by decide) (by decide)
+  have hc' := hReg newCache (by decide) (by decide)
+  have hm := hReg oldMeta (by decide) (by decide)
+  have hm' := hReg newMeta (by decide) (by decide)
+  have hr := hReg oldRates (by decide) (by decide)
+  have hr' := hReg newRates (by decide) (by decide)
+  have hw := hReg SharpNFA.witnesses (by decide) (by decide)
+  have hcnt := hReg oldCount (by decide) (by decide)
+  have hcopies := hReg replicas (by decide) (by decide)
+  have hf := hReg falseColumns (by decide) (by decide)
+  have ht := hReg trueColumns (by decide) (by decide)
+  have hl := hReg liveRow (by decide) (by decide)
+  have ha := hReg arena (by decide) (by decide)
+  refine ⟨?_, ?_, hcopies.trans h.copies, hBounded, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · have hp := h.params
+    cases hp
+    constructor <;> rwa [hReg _ (by decide) (by decide)]
+  · have hs := h.space
+    cases hs
+    constructor <;> simp only [hc, hc', hm, hm', hr, hr', hw,
+      hReg stageSamples (by decide) (by decide), hReg finishSamples (by decide) (by decide),
+      hReg stageMeta (by decide) (by decide), hReg totals (by decide) (by decide),
+      hReg totalsScratch (by decide) (by decide), hReg falseLive (by decide) (by decide)] <;>
+      assumption
+  · exact h.columns.frame hf ht h.false_before h.true_before (fun _ _ => congrFun hMem _)
+  · simpa only [hl, hMem] using h.live
+  · simpa only [hl, ha] using h.live_before
+  · simpa only [hf, ha] using h.false_before
+  · simpa only [ht, ha] using h.true_before
+  · simpa only [hc, hc', ha] using h.cache_before
+  · have hL : activeLayout y = activeLayout s := by simp only [activeLayout, hc, hm, hr]
+    rw [hL, hcopies, hcnt]
+    exact h.active.transport ⟨fun _ _ _ => congrFun hMem _, fun _ _ _ => congrFun hMem _,
+      fun _ _ _ => congrFun hMem _⟩
+  · have hrow (i : ℕ) :
+        readCacheRow x.states (y.regs oldCache) i y =
+          readCacheRow x.states (s.regs oldCache) i s := by
+      funext j
+      simp only [readCacheRow, hc, hMem]
+    simpa only [WitnessRows, hw, hMem, hcnt, hrow] using h.witnesses
+  · simpa only [hcnt] using h.active_lt
+
+private theorem LayerSource.setDest {x : Instance} {p t w depth : ℕ} {s : Data 84}
+    (h : LayerSource x p t w depth s) (i : ℕ) (hi : Fits w i) :
+    LayerSource x p t w depth (s.set dest i) :=
+  h.cursorFrame (h.bounded.set hi) rfl fun _ _ hne => Function.update_of_ne hne ..
+
+private def cappedLayerView (x : Instance) (params : SamplerParameters) (copies processed : ℕ)
+    (layout : BankLayout) (s : Data 84) : Option (SampleBanks (Vector Bool x.states)) :=
+  if s.regs total < params.sampleCap then some (readLayer x.states copies processed layout s)
+  else none
+
+private def appendDestination {α : Type} (cap : ℕ) (samples : SampleBanks α)
+    (bank : StateSamples α) : Option (SampleBanks α) :=
+  let total := bank.replicas.foldl (fun n ws => n + ws.length) samples.total
+  if total < cap then some ⟨samples.rows.push bank, total⟩ else none
+
+private def destinationTransition (x : Instance) (params : SamplerParameters)
+    (source : Array (StateSamples (Vector Bool x.states))) (depth : ℕ)
+    (previous : Option (SampleBanks (Vector Bool x.states))) (dest : ℕ) :
+    ProbComp (Option (SampleBanks (Vector Bool x.states))) :=
+  if hi : dest < x.states then
+    match previous with
+    | none => pure none
+    | some samples => appendDestination params.sampleCap samples <$>
+        sampleCachedState x params source depth ⟨dest, hi⟩
+  else pure none
+
+private theorem sumLengths_fold {α : Type} (banks : List (List α)) (initial : ℕ) :
+    banks.foldl (fun n ws => n + ws.length) initial = initial + (banks.map List.length).sum := by
+  induction banks generalizing initial with
+  | nil => simp
+  | cons head tail ih =>
+    simp only [List.foldl_cons, List.map_cons, List.sum_cons, ih, Nat.add_assoc]
+
+private theorem readState_foldl (states copies : ℕ) (layout : BankLayout)
+    (s : Data 84) (idx initial : ℕ) :
+    ((readState states copies layout s idx).replicas.foldl (fun n b => n + b.length) initial) =
+      initial + ∑ r ∈ Finset.range copies, bankLengthAt layout copies idx r s := by
+  rw [← Array.foldl_toList]
+  simp only [readState, List.toList_toArray, sumLengths_fold, List.map_map, Function.comp_def,
+    readBank_length, ← replicaLengthSum_eq_sum, replicaLengthSum_finset]
+
+private theorem SampledDestination.appendView {s y : Data 84} {x : Instance}
+    {target : Fin x.states} {params : SamplerParameters} {copies bound : ℕ}
+    (h : SampledDestination s y x target copies bound)
+    (hBefore :
+      ValidCache s (destinationLayout s) x.states copies target.val (s.regs newCount) bound)
+    (hframe : BankFrame (destinationLayout s) x.states copies target.val (s.regs newCount) s y) :
+    cappedLayerView x params copies (target.val + 1) (destinationLayout s) y =
+      appendDestination params.sampleCap
+        (readLayer x.states copies target.val (destinationLayout s) s)
+        (readState x.states copies (destinationLayout s) y target.val) := by
+  have hh : (readLayer x.states copies target.val (destinationLayout s) s).total =
+      s.regs total := rfl
+  unfold appendDestination
+  rw [readState_foldl, hh, h.count, ← h.total_eq]
+  unfold cappedLayerView
+  have he : (readLayer x.states copies (target.val + 1) (destinationLayout s) y).total =
+      y.regs total := rfl
+  have hr := readLayer_push x.states copies target.val (destinationLayout s) y
+  rw [readLayer_rows_transport hBefore hframe] at hr
+  rw [← hr]
+  split_ifs with hcap
+  · cases hbank : readLayer x.states copies (target.val + 1) (destinationLayout s) y
+    simp only [hbank] at he
+    simp only [he, ite_eq_left hcap]
+  · simp only [ite_eq_right hcap]
+
+private structure DestinationLoopInv (x : Instance) (p t w depth : ℕ) (s y : Data 84)
+    (processed : ℕ) : Prop where
+  source : LayerSource x p t w depth y
+  fixed : ∀ i, LayerFixed i → i ≠ dest → y.regs i = s.regs i
+  source_rows : (readLayer x.states (y.regs replicas) x.states (activeLayout y) y).rows =
+    (readLayer x.states (s.regs replicas) x.states (activeLayout s) s).rows
+  active_cache : y.regs total < (cubicParameters x p).sampleCap →
+    ValidCache y (destinationLayout s) x.states (s.regs replicas) processed (y.regs newCount)
+      (rateMultiplierBound x (cubicParameters x p) ^ (depth + 1))
+  total_eq : y.regs total = s.regs total + y.regs newCount
+  total_bound : y.regs total ≤ 3 * (cubicParameters x p).sampleCap
+  early_mem : ∀ a < s.regs arena, y.mem a = s.mem a
+
+private theorem sampleOneDestination_fixed :
+    ∀ i : Fin 84, LayerFixed i → sampleOneDestination.Preserves i := by
+  intro i hi
+  exact ⟨computePrior_fixed i (Or.inl hi), stageDestination_fixed i (Or.inl hi),
+    updateDestinationRate_fixed i (Or.inl (Or.inl hi)),
+    finishDestination_fixed i (Or.inl hi)⟩
+
+private theorem advanceDestination_spec (u : Data 84) (w idx : ℕ)
+    (hi : u.regs dest = idx) (hone : u.regs one = 1) (hf : Fits w (idx + 1)) :
+    ExecWithin w advanceDestination u (u.set dest (idx + 1)) 1 := by
+  unfold advanceDestination
+  wram_exec [hi, hone, hf]
+
+private theorem destinationLoop_law (x : Instance) (p t w depth : ℕ) (s : Data 84)
+    (hwidth : countNFAWordWidth x p t ≤ w) (hDepth : depth < x.length)
+    (hSource : LayerSource x p t w depth s)
+    (hTotal : s.regs total < (cubicParameters x p).sampleCap) :
+    let params := cubicParameters x p
+    let copies := s.regs replicas
+    let occupied := s.regs oldCount
+    let read := fun y => cappedLayerView x params copies (y.regs dest) (destinationLayout s) y
+    ExecRandLaw w sampleDestinations s
+      (fun y => DestinationLoopInv x p t w depth s y x.states ∧ y.regs dest = x.states)
+      (x.states * (destinationSteps x.states copies occupied + 5) + 4)
+      (x.states * (4 * occupied)) read
+      (ProbComp.eval (sampleCachedLayer x params
+        (some (readLayer x.states copies x.states (activeLayout s) s)) depth)) := by
+  let params := cubicParameters x p
+  let copies := s.regs replicas
+  let occupied := s.regs oldCount
+  let I (i : ℕ) (y : Data 84) := DestinationLoopInv x p t w depth s y i
+  let read (y : Data 84) := cappedLayerView x params copies (y.regs dest) (destinationLayout s) y
+  let source := (readLayer x.states copies x.states (activeLayout s) s).rows
+  let kernel (acc : Option (SampleBanks (Vector Bool x.states))) (i : ℕ) :=
+    ProbComp.eval (destinationTransition x params source depth acc i)
+  let step := destinationSteps x.states copies occupied
+  let u := (s.set dest 0).set newCount 0
+  have hinit : ExecWithin w startDestinations s u 2 := by
+    unfold startDestinations
+    wram_exec [hSource.params.zero_eq]
+  have hu : I 0 u := by
+    have hFixed (i : Fin 84) (hi : LayerFixed i) (hn : i ≠ dest) :
+        u.regs i = s.regs i := by
+      have hnc : i ≠ newCount := by rintro rfl; exact (by decide : ¬LayerFixed newCount) hi
+      simp only [u, Data.set_regs, Function.update_of_ne hnc, Function.update_of_ne hn]
+    refine ⟨hSource.cursorFrame (hinit.bounded hSource.bounded) rfl hFixed,
+      hFixed, rfl, ?_, ?_, ?_, fun _ _ => rfl⟩
+    · intro _
+      have hCount : u.regs newCount = 0 := rfl
+      rw [hCount]
+      exact ⟨fun _ h _ _ => (Nat.not_lt_zero _ h).elim, fun _ h => (Nat.not_lt_zero _ h).elim,
+        by simp, fun _ h => (Nat.not_lt_zero _ h).elim, fun _ h => (Nat.not_lt_zero _ h).elim⟩
+    · change s.regs total = s.regs total + 0
+      omega
+    · change s.regs total ≤ 3 * (cubicParameters x p).sampleCap
+      omega
+  have hbody (i : ℕ) (hi : i < x.states) (y : Data 84) (hyD : y.regs dest = i) (hy : I i y) :
+      ExecRandLaw w destinationLoopStep y (fun z => I (i + 1) z ∧ z.regs dest = i + 1)
+        (step + 3) (4 * occupied) read (kernel (read y) i) := by
+    let target : Fin x.states := ⟨i, hi⟩
+    have hCopies := hy.fixed replicas (by decide) (by decide)
+    have hOld := hy.fixed oldCount (by decide) (by decide)
+    have hArea := hy.fixed arena (by decide) (by decide)
+    have hLayout : destinationLayout y = destinationLayout s :=
+      by
+        unfold destinationLayout
+        rw [hy.fixed newCache (by decide) (by decide),
+          hy.fixed newMeta (by decide) (by decide), hy.fixed newRates (by decide) (by decide)]
+    have hCap : y.regs cap = params.sampleCap := hy.source.params.cap_eq
+    have hFits : Fits w (i + 1) := (hy.source.params.states_eq ▸ hy.source.bounded.1 m).of_le
+      (Nat.succ_le_of_lt hi)
+    by_cases hlt : y.regs total < params.sampleCap
+    · have hcond : (Cond.lt total cap).Holds y := by simpa only [Cond.holds_lt, hCap] using hlt
+      have hyNew : y.regs newCount ≤ y.regs total := by have := hy.total_eq; omega
+      have hl := sampleOneDestination_law x p t w depth y target hy.source.params hwidth
+        hy.source.bounded hy.source.space hy.source.copies hyD hDepth hy.source.columns
+        hy.source.liveFits hy.source.live hy.source.active_lt hyNew hlt hy.source.active
+        hy.source.witnesses
+      let acc := readLayer x.states copies i (destinationLayout s) y
+      have hKernel : kernel (read y) i =
+          ((ProbComp.eval (sampleCachedState x params source depth target)).map
+            (appendDestination params.sampleCap acc)) := by
+        simp only [kernel, read, cappedLayerView, ite_eq_left hlt, destinationTransition,
+          dite_eq_left hi, acc, ProbComp.eval_map, target, hyD]
+      have hObs : ExecRandLaw w sampleOneDestination y
+          (fun z => SampledDestination y z x target (y.regs replicas)
+              (rateMultiplierBound x params ^ (depth + 1)) ∧
+            (∀ r, sampleOneDestination.Preserves r → z.regs r = y.regs r) ∧ z.Bounded w)
+          step (4 * occupied)
+          (fun z => readState x.states copies (destinationLayout s) z i)
+          (ProbComp.eval (sampleCachedState x params source depth target)) := by
+        have h := hl.withRegisterFrame.withBounded hy.source.bounded
+        have hAssoc := h.mono (fun _ hh => and_assoc.mp hh) le_rfl le_rfl
+        have hSrc : (readLayer x.states (y.regs replicas) x.states (activeLayout y) y).rows =
+            source := hy.source_rows
+        rw [hSrc] at hAssoc
+        simpa only [hOld, hLayout, hCopies, step, target, copies, occupied, params] using hAssoc
+      have hb := ExecRandLaw.branch_pos (neg := .op (.copy tmp tmp)) hcond hObs
+      have hNext := (hb.map (appendDestination params.sampleCap acc)).congr_law hKernel.symm
+      have hPrevious (z : Data 84)
+          (hz : SampledDestination y z x target (y.regs replicas)
+            (rateMultiplierBound x params ^ (depth + 1))) :
+          BankFrame (destinationLayout y) x.states (y.regs replicas) i
+            (y.regs newCount) y z := by
+        have hOldBuf := Nat.mul_le_mul_right x.states
+          (show y.regs newCount ≤ 3 * (cubicParameters x p).sampleCap by
+            change y.regs total < (cubicParameters x p).sampleCap at hlt
+            omega)
+        have hNew := hz.newCounts_le hy.source.active_lt hlt hyNew
+        have hNewBuf := Nat.mul_le_mul_right x.states
+          (hNew.1.trans hNew.2)
+        have hc := hy.source.space.newCache_before_meta
+        have hm := hy.source.space.newMeta_before_rate
+        have hr := hy.source.space.rate_before
+        have hw := hy.source.space.witness_before
+        have hm' := hm
+        rw [← hy.source.copies] at hm'
+        exact hz.previousFrame (by omega) hm'
+          (by have := le_max_right (y.regs oldRates) (y.regs newRates); omega) (by omega)
+      have hBefore : ValidCache y (destinationLayout y) x.states (y.regs replicas) i
+          (y.regs newCount) (rateMultiplierBound x params ^ (depth + 1)) := by
+        rw [hLayout, hCopies]
+        exact hy.active_cache hlt
+      have hTail : ExecRandLaw w destinationLoopStep y
+          (fun z => I (i + 1) z ∧ z.regs dest = i + 1)
+          (step + 1 + 1) (4 * occupied)
+          (fun z => cappedLayerView x params copies (i + 1) (destinationLayout s) z)
+          (kernel (read y) i) := by
+        have hmapped := hNext.congr_observation
+          (cappedLayerView x params copies (i + 1) (destinationLayout s)) (by
+            intro z ⟨hz, _, _⟩
+            have hv := hz.appendView (params := params) hBefore (hPrevious z hz)
+            rwa [hLayout, hCopies] at hv)
+        apply ExecRandLaw.seq_det_right hmapped
+        intro z ⟨hz, hr, hb⟩
+        have hzR (r : Fin 84) (hr' : LayerFixed r) :=
+          hr r (sampleOneDestination_fixed r hr')
+        have hN := hz.newCounts_le hy.source.active_lt hlt hyNew
+        have hsourceZ := hz.keepsLayerSource hy.source hzR hb (hN.1.trans hN.2)
+        let z' := z.set dest (i + 1)
+        have hex := advanceDestination_spec z w i ((hzR dest (by decide)).trans hyD)
+          ((hzR one (by decide)).trans hy.source.params.one_eq) hFits
+        refine ⟨z', hex, ⟨?_, rfl⟩, rfl⟩
+        refine ⟨hsourceZ.1.setDest _ hFits, ?_, ?_, ?_, ?_, hN.2, ?_⟩
+        · intro r hr' hne
+          simp only [z', Data.set_regs, Function.update_of_ne hne]
+          exact (hzR r hr').trans (hy.fixed r hr' hne)
+        · exact hsourceZ.2.trans hy.source_rows
+        · intro _
+          have hv := hz.push_valid hBefore (hPrevious z hz)
+          rw [hLayout, hCopies] at hv
+          have hmem : BankFrame (destinationLayout s) x.states (s.regs replicas) (i + 1)
+              (z.regs newCount) z z' := ⟨fun _ _ _ => rfl, fun _ _ _ => rfl, fun _ _ _ => rfl⟩
+          exact hv.transport hmem
+        · change z.regs total = s.regs total + z.regs newCount
+          have ht := hz.total_eq
+          have hLo := hz.stored_lo
+          have hY := hy.total_eq
+          omega
+        · intro a ha
+          exact (hz.protectEarly hy.source (hArea.symm ▸ ha)).trans (hy.early_mem a ha)
+      have hFinal := hTail.congr_observation read (by intro z hz; simp only [read, hz.2])
+      exact hFinal.mono (fun _ h => h) (by omega) le_rfl
+    · have hcond : ¬(Cond.lt total cap).Holds y := by simpa only [Cond.holds_lt, hCap] using hlt
+      have hskip : ExecWithin w
+          (.branch (.lt total cap) sampleOneDestination (.op (.copy tmp tmp))) y y 3 :=
+        ExecWithin.branch_neg hcond ExecWithin.copy_self
+      let z := y.set dest (i + 1)
+      have hz := advanceDestination_spec y w i hyD hy.source.params.one_eq hFits
+      have hZ : I (i + 1) z ∧ z.regs dest = i + 1 := by
+        refine ⟨⟨hy.source.setDest _ hFits, ?_, hy.source_rows, ?_,
+          hy.total_eq, hy.total_bound, hy.early_mem⟩, rfl⟩
+        · intro r hr hn
+          simpa only [z, Data.set_regs, Function.update_of_ne hn] using hy.fixed r hr hn
+        · intro hlt'
+          exact (hlt hlt').elim
+      have hread : read z = none := by
+        change (if y.regs total < params.sampleCap then _ else none) = none
+        rw [ite_eq_right hlt]
+      have hreadY : read y = none := by simp only [read, cappedLayerView, ite_eq_right hlt]
+      have hK : kernel (read y) i = PMF.pure none := by
+        rw [hreadY]
+        simp only [kernel, destinationTransition, dite_eq_left hi, ProbComp.eval_pure]
+      rw [hK, ← hread]
+      exact (ExecRandLaw.of_execWithin (hskip.seq hz) hZ).mono
+        (fun _ h => h) (by
+          change 4 ≤ destinationSteps x.states copies occupied + 3
+          unfold destinationSteps
+          omega) (Nat.zero_le _)
+  have hloop := ExecRandLaw.loop_range I read kernel (fun _ => step + 3) (fun _ => 4 * occupied)
+    (fun _ _ h => h.source.params.states_eq) hbody
+    (first := 0) (count := x.states) (Nat.zero_add _) (show u.regs dest = 0 from rfl) hu
+  have hStart : read u = some ⟨#[], s.regs total⟩ := by
+    change (if s.regs total < params.sampleCap then _ else none) = _
+    rw [ite_eq_left hTotal]
+    rfl
+  have hstep : ∀ (previous : Option (SampleBanks (Vector Bool x.states))) (j : Fin x.states),
+      kernel previous j.val = ProbComp.eval (match previous with
+        | none => pure none
+        | some samples => do
+          let bank ← sampleCachedState x params source depth j
+          pure (appendDestination params.sampleCap samples bank)) := by
+    intro previous j
+    cases previous <;> simp only [kernel, destinationTransition, dite_eq_left j.isLt]
+    rw [← bind_pure_comp]
+  have hFold (js : List (Fin x.states)) (acc : Option (SampleBanks (Vector Bool x.states))) :
+      (js.map Fin.val).foldlM kernel acc = ProbComp.eval
+        (js.foldlM (fun previous j => match previous with
+          | none => pure none
+          | some samples => do
+            let bank ← sampleCachedState x params source depth j
+            pure (appendDestination params.sampleCap samples bank)) acc) := by
+    induction js generalizing acc with
+    | nil => rfl
+    | cons j js ih =>
+      simp only [List.map_cons, List.foldlM_cons, hstep, ProbComp.eval_bind]
+      congr 1
+      funext a
+      exact ih a
+  have hLaw : (List.range' 0 x.states).foldlM kernel (read u) = ProbComp.eval
+      (sampleCachedLayer x params (some (readLayer x.states copies x.states (activeLayout s) s))
+        depth) := by
+    rw [hStart, ← List.range_eq_range', ← List.map_coe_finRange_eq_range, hFold,
+      sampleCachedLayer_some]
+    rfl
+  have hSeq := ExecRandLaw.seq_det hinit (hloop.congr_law hLaw)
+  refine hSeq.mono (fun _ h => h) ?_ ?_
+  · simp [Nat.add_comm 2, Nat.add_assoc, Nat.left_distrib, step, copies, occupied]
+  · simp [occupied]
 
 end Cslib.Complexity.SharpNFA
