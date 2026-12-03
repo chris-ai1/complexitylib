@@ -203,4 +203,39 @@ theorem cubicCountWidth_le (x : Instance) (p : ℕ) :
     _ = 2 ^ (15 + 3 * b + 2 * x.states) := by rw [← pow_add, ← pow_add, ← pow_mul]; ring_nf
     _ ≤ _ := Nat.pow_le_pow_right (by decide) (by change _ ≤ 20 * (b + x.states); omega)
 
+/-- Accumulating all replica lengths, taking the integer radix median and updating a state
+rate costs at most a constant times the replica count times the state count. -/
+theorem cubicRateUpdateSteps_le (x : Instance) (p : ℕ) :
+    let params := cubicParameters x p
+    params.batches * (9 * params.batchSize + 9) +
+      Cslib.Algorithms.WordRAM.RadixSort.timeBound params.batches
+        (Nat.clog 2 (2 * params.sampleCap + 1)) + 26 ≤
+      1530 * (params.batchSize * params.batches) * x.states := by
+  let params := cubicParameters x p
+  let b := params.batchSize
+  let g := params.batches
+  have hb : 1 ≤ b := by
+    change 0 < 128 * (x.length + 1) * (p + 1)^2
+    exact Nat.mul_pos (Nat.mul_pos (by decide) (Nat.succ_pos _)) (Nat.pow_pos (Nat.succ_pos _))
+  have hg : 1 ≤ g := by change 1 ≤ 8 * _ + 1; omega
+  have hm : 1 ≤ x.states := x.start.isLt.pos
+  have hbM : b ≤ b * x.states := Nat.le_mul_of_pos_right _ hm
+  have hmB : x.states ≤ b * x.states := Nat.le_mul_of_pos_left _ hb
+  have hbits : Nat.clog 2 (2 * params.sampleCap + 1) ≤ 40 * (b * x.states) :=
+    (cubicCountWidth_le x p).trans (by change 20 * (b + x.states) ≤ _; omega)
+  have hc : 22 * g + 15 ≤ 37 * g := by omega
+  have hG : 9 * b + 9 ≤ 18 * b := by omega
+  have hl := Nat.mul_le_mul_left g hG
+  have hk := Nat.mul_le_mul hbits hc
+  have h1 : 1 ≤ b * g * x.states := Nat.mul_pos (Nat.mul_pos hb hg) hm
+  have hbg : b * g ≤ b * g * x.states := Nat.le_mul_of_pos_right _ hm
+  change g * (9 * b + 9) +
+    Cslib.Algorithms.WordRAM.RadixSort.timeBound g (Nat.clog 2 (2 * params.sampleCap + 1)) + 26 ≤
+    1530 * (b * g) * x.states
+  unfold Cslib.Algorithms.WordRAM.RadixSort.timeBound
+  rw [show 40 * (b * x.states) * (37 * g) = 1480 * (b * g * x.states) by ring] at hk
+  rw [show g * (18 * b) = 18 * (b * g) by ring] at hl
+  rw [show 1530 * (b * g) * x.states = 1530 * (b * g * x.states) by ring]
+  omega
+
 end Cslib.Complexity.SharpNFA

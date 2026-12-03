@@ -29,8 +29,8 @@ The program prepares live-state rows once, then performs independent capped runs
 stores reachability rows for the current banks, computes both witness rows per occurrence,
 and compacts surviving references into the next bank. The outer median operates on exact
 packed estimates. This module verifies the input layout, preprocessing, witness caching,
-the source scans, and the per-state rate update. The empty accepted slice returns zero
-within the cubic sample-budget bound.
+the staging pass, the per-state rate update, and copying retained bank references. The empty
+accepted slice returns zero within the cubic sample-budget bound.
 -/
 
 public section
@@ -218,15 +218,25 @@ private def advanceSource : Code .standard 84 := ram[
 private def stageSource : Code .standard 84 :=
   .seq loadSourceBank (.seq callThinTagged advanceSource)
 
-private def stageDestination : Code .standard 84 := ram[
-  replica ← zero; stageCount ← stageSamples;
-  while replica < replicas do [
-    bankStart ← stageCount; source ← zero;
-    while source < m do [ ⟪stageSource⟫ ];
-    metaAddr ← replica + replica; metaAddr ← stageMeta + metaAddr;
-    *metaAddr ← bankStart; metaAddr ← metaAddr + one; bankLength ← stageCount - bankStart;
-    *metaAddr ← bankLength;
-    replica ← replica + one ] ]
+private def stageBank : Code .standard 84 := .loop (.lt source m) stageSource
+
+private def prepareStageBank : Code .standard 84 := ram[
+  bankStart ← stageCount; source ← zero ]
+
+private def saveStageBank : Code .standard 84 := ram[
+  metaAddr ← replica + replica; metaAddr ← stageMeta + metaAddr;
+  *metaAddr ← bankStart; metaAddr ← metaAddr + one; bankLength ← stageCount - bankStart;
+  *metaAddr ← bankLength;
+  replica ← replica + one ]
+
+private def stageReplicaPass : Code .standard 84 :=
+  .seq prepareStageBank (.seq stageBank saveStageBank)
+
+private def startStageDestination : Code .standard 84 := ram[
+  replica ← zero; stageCount ← stageSamples ]
+
+private def stageDestination : Code .standard 84 :=
+  .seq startStageDestination (.loop (.lt replica replicas) stageReplicaPass)
 
 private def sumReplicaLength : Code .standard 84 := ram[
   addr ← replica + replica; addr ← stageMeta + addr; addr ← addr + one;
@@ -260,6 +270,8 @@ private def copyRetainedSample : Code .standard 84 := ram[
   sampleEnd ← currentRow; ⟪writeMembershipRow⟫;
   newCount ← newCount + one; total ← total + one; sample ← sample + one ]
 
+private def copyFinishedBank : Code .standard 84 := .loop (.lt sample finishEnd) copyRetainedSample
+
 private def finishDestination : Code .standard 84 := ram[
   replica ← zero;
   while replica < replicas do [
@@ -269,7 +281,7 @@ private def finishDestination : Code .standard 84 := ram[
     arg9 ← finishSamples; arg10 ← one;
     ⟪callThinSlice⟫;
     sample ← finishSamples; finishEnd ← arg9; bankStart ← newCount;
-    while sample < finishEnd do [ ⟪copyRetainedSample⟫ ];
+    ⟪copyFinishedBank⟫;
     metaAddr ← dest * replicas; metaAddr ← metaAddr + replica; metaAddr ← metaAddr + metaAddr;
     metaAddr ← newMeta + metaAddr;
     *metaAddr ← bankStart; metaAddr ← metaAddr + one; bankLength ← newCount - bankStart;
@@ -334,12 +346,15 @@ private def setParameters : Code .standard 84 := ram[
   tmp ← n + one; tmp ← tmp * m; keys ← liveTable + tmp;
   tmp ← runs + runs; arena ← keys + tmp ]
 
+private def saveRawKey : Code .standard 84 := ram[
+  arg2 ← arg1; arg1 ← arg0; arg0 ← keyBase; ⟪callPack⟫;
+  addr ← keys + run; *addr ← arg4; run ← run + one ]
+
+private def executeAndSave : Code .standard 84 := .seq executeCore saveRawKey
+
 private def repeatCores : Code .standard 84 := ram[
   run ← zero;
-  while run < runs do [
-    ⟪executeCore⟫;
-    arg2 ← arg1; arg1 ← arg0; arg0 ← keyBase; ⟪callPack⟫;
-    addr ← keys + run; *addr ← arg4; run ← run + one ];
+  while run < runs do [ ⟪executeAndSave⟫ ];
   tmp ← #5; arg12 ← tmp * keyWidth;
   arg0 ← runs; arg1 ← keys; arg2 ← keys + runs; ⟪callMedian⟫ ]
 
@@ -2075,5 +2090,906 @@ private theorem copyRetainedSample_spec (s : Data 84) (w states witness cache nS
   refine ⟨rfl, rfl, rfl, ?_, hframe⟩
   · intro i hi
     simpa only [membershipBit, or_self, Data.set_mem, src, dst] using hvals i hi
+
+private structure SourcePlan where
+  start : ℕ
+  count : ℕ
+  rate : Rate
+  flags : List Bool
+  count_eq : flags.length = 2 * count
+
+private abbrev StageInputRegister (i : Fin 84) : Prop :=
+  20 ≤ i.val ∧ (i.val < 50 ∨ i = dest ∨ i = replica ∨ i = priorNum ∨ i = priorDen ∨
+      i = bankStart)
+
+private theorem stageSource_preserves {i : Fin 84} (hi : StageInputRegister i) :
+    stageSource.Preserves i := by
+  obtain ⟨hl, hh⟩ := hi
+  have ht : callThinTagged.Preserves i := by
+    unfold callThinTagged
+    apply Code.preserves_rename_of_forall_ne
+    intro j he
+    have hij := congrArg Fin.val he
+    change j.val = i.val at hij
+    have := j.isLt
+    omega
+  have hu : i.val < 50 ∨ i.val = 54 ∨ i.val = 55 ∨ i.val = 61 ∨ i.val = 62 ∨ i.val = 74 := by
+    rcases hh with hh | rfl | rfl | rfl | rfl | rfl
+    · exact Or.inl hh
+    all_goals decide
+  simp only [stageSource, loadSourceBank, advanceSource, Code.Preserves, Op.dest, Op.bin, ht,
+    true_and]
+  repeat' apply And.intro
+  all_goals
+    intro he
+    have hv := congrArg Fin.val (Option.some.inj he)
+    norm_num [reg, addr, arg0, arg1, arg2, arg3, arg8, arg9, arg10, arg11, arg12, arg13, arg14,
+      metaAddr, sample, sampleEnd, stageCount, source] at hv
+    omega
+
+private structure StageSourceAt (s : Data 84) (i output : ℕ) (b : SourcePlan) : Prop where
+  old_start : s.mem (sourceMetaAddress (s.set source i)) = b.start
+  old_count : s.mem (sourceMetaAddress (s.set source i) + 1) = b.count
+  old_num : s.mem (sourceRateAddress (s.set source i)) = b.rate.num
+  old_den : s.mem (sourceRateAddress (s.set source i) + 1) = b.rate.den
+  meta_before : sourceMetaAddress (s.set source i) + 1 < output
+  rate_before : sourceRateAddress (s.set source i) + 1 < output
+  tags_before : s.regs witnesses + s.regs dest + (2 * b.start + b.flags.length) * s.regs m < output
+  tags_eq : ∀ j (hj : j < b.flags.length),
+    decide (s.mem (s.regs witnesses + s.regs dest + (2 * b.start + j) * s.regs m) = i + 1) =
+      b.flags[j]
+
+private noncomputable def stageFromSources (p : Rate) (bs : ℕ → SourcePlan) (i : ℕ)
+    (retained : List ℕ) : PMF (List ℕ) :=
+  thinDistribution p (bs i).rate (witnessReferences (2 * (bs i).start) (bs i).flags) retained
+
+private theorem holds_openedOutput {r : ℕ} (cursor : Fin r) (output : ℕ) (s : Data r) :
+    Block.HoldsList output (openedOutput cursor output s) s.mem := by
+  intro i
+  change s.mem (output + i.val) = (openedOutput cursor output s)[i.val]
+  simp [openedOutput]
+
+private theorem stageBank_law (s : Data 84) (w states output : ℕ) (p : Rate)
+    (bs : ℕ → SourcePlan) (retained : List ℕ)
+    (hm : s.regs m = states) (hs : s.regs source = 0) (hone : s.regs one = 1)
+    (hpn : s.regs priorNum = p.num) (hpd : s.regs priorDen = p.den)
+    (hcursor : s.regs stageCount = output + retained.length)
+    (hprefix : Block.HoldsList output retained s.mem)
+    (htable : ∀ i < states, StageSourceAt s i output (bs i))
+    (hword : ∀ i < states, Fits w (2 * (bs i).start + (bs i).flags.length))
+    (hn : ∀ i < states, Fits w (p.num * (bs i).rate.den))
+    (hd : ∀ i < states, Fits w ((bs i).rate.num * p.den))
+    (hstatesFit : Fits w states)
+    (hfit : Fits w
+      (output + retained.length + replicaLengthSum (fun i => (bs i).flags.length) 0 states)) :
+    let budget := replicaLengthSum (fun i => (bs i).flags.length) 0 states
+    ExecRandLaw w stageBank s (fun y =>
+      y.regs source = states ∧ output + retained.length ≤ y.regs stageCount ∧
+      y.regs stageCount ≤ output + retained.length + budget ∧
+      Modifies (Block.mk (output + retained.length) budget).footprint s.mem y.mem)
+      (28 * states + 18 * budget + 2) budget (openedOutput stageCount output)
+      ((List.range states).foldlM (fun bank i => stageFromSources p bs i bank) retained) := by
+  let used (i : ℕ) := replicaLengthSum (fun k => (bs k).flags.length) 0 i
+  have hused (i : ℕ) : used (i + 1) = used i + (bs i).flags.length := by
+    simp only [used, replicaLengthSum_succ, Nat.zero_add]
+  have hmono : Monotone used := monotone_nat_of_le_succ (by
+    intro i
+    rw [hused]
+    omega)
+  let begin := output + retained.length
+  let P (i : ℕ) (y : Data 84) :=
+    (∀ r, StageInputRegister r → y.regs r = s.regs r) ∧
+    begin ≤ y.regs stageCount ∧ y.regs stageCount ≤ begin + used i ∧
+    Modifies (Block.mk begin (used i)).footprint s.mem y.mem
+  let observe := openedOutput stageCount output
+  have hstep (i : ℕ) (hi : i < states) (u : Data 84) (hui : u.regs source = i) (hu : P i u) :
+      ExecRandLaw w stageSource u (fun y => P (i + 1) y ∧ y.regs source = i + 1)
+        (26 + 18 * (bs i).flags.length) (bs i).flags.length observe
+        (stageFromSources p bs i (observe u)) := by
+    obtain ⟨hregs, hlo, hhi, hframe⟩ := hu
+    have hm' := hregs m (by decide)
+    have hW := hregs witnesses (by decide)
+    have hD := hregs dest (by decide)
+    have huMeta : sourceMetaAddress u = sourceMetaAddress (s.set source i) := by
+      simp only [sourceMetaAddress, hui, hregs oldMeta (by decide), hregs replicas (by decide),
+        hregs replica (by decide), Data.set_regs, Function.update_self,
+        Function.update_of_ne (by decide : oldMeta ≠ source),
+        Function.update_of_ne (by decide : replicas ≠ source),
+        Function.update_of_ne (by decide : replica ≠ source)]
+    have huRate : sourceRateAddress u = sourceRateAddress (s.set source i) := by
+      simp only [sourceRateAddress, hui, hregs oldRates (by decide), Data.set_regs,
+        Function.update_self, Function.update_of_ne (by decide : oldRates ≠ source)]
+    let plan := bs i
+    have hPlanLen : plan.flags.length = (bs i).flags.length := rfl
+    have h := htable i hi
+    have hbelow (a : ℕ) (ha : a < output) : u.mem a = s.mem a :=
+      hframe a (by
+        simp only [Block.mem_footprint, Block.Owns, begin]
+        omega)
+    have hmeta' : u.mem (sourceMetaAddress u) = plan.start := by
+      rw [huMeta, hbelow _ (by have := h.meta_before; omega)]
+      exact h.old_start
+    have hcount' : u.mem (sourceMetaAddress u + 1) = plan.count := by
+      rw [huMeta, hbelow _ h.meta_before]
+      exact h.old_count
+    have hnum' : u.mem (sourceRateAddress u) = plan.rate.num := by
+      rw [huRate, hbelow _ (by have := h.rate_before; omega)]
+      exact h.old_num
+    have hden' : u.mem (sourceRateAddress u + 1) = plan.rate.den := by
+      rw [huRate, hbelow _ h.rate_before]
+      exact h.old_den
+    have hbf := h.tags_before
+    have ht (j : ℕ) (hj : j < plan.flags.length) :
+        decide (u.mem (u.regs witnesses + u.regs dest + (2 * plan.start + j) * u.regs m) =
+          u.regs source + 1) = plan.flags[j] := by
+      rw [hW, hD, hm', hui, hbelow _]
+      · exact h.tags_eq j hj
+      · exact (Nat.add_le_add_left (Nat.mul_le_mul_right _
+          (Nat.add_le_add_left hj.le _)) _).trans_lt hbf
+    let savedBank := observe u
+    have hpLen : output + savedBank.length = u.regs stageCount := by
+      change output + (openedOutput stageCount output u).length = _
+      simp only [openedOutput, List.length_ofFn]
+      dsimp only [begin] at hlo
+      omega
+    have hshort : u.regs stageCount + plan.flags.length ≤ begin + used states := by
+      have hh := hmono (Nat.succ_le_of_lt hi)
+      rw [hused] at hh
+      omega
+    have hfit' : Fits w (output + savedBank.length + plan.flags.length) := hfit.of_le (by
+      rw [hpLen]
+      exact hshort)
+    have hfa : Fits w (sourceRateAddress u + 1) := hfit.of_le (by
+      rw [huRate]
+      have := h.rate_before
+      omega)
+    have hfm : Fits w (sourceMetaAddress u + 1) := hfit.of_le (by
+      rw [huMeta]
+      have := h.meta_before
+      omega)
+    have hsrcFit : Fits w (u.regs source + 1) := hstatesFit.of_le (by omega)
+    have hlaw := stageSource_law u p plan.rate w plan.start plan.count output plan.flags savedBank
+      ((hregs one (by decide)).trans hone) hmeta' hcount' ((hregs priorNum (by decide)).trans hpn)
+      ((hregs priorDen (by decide)).trans hpd) hnum' hden' hfa hfm hsrcFit plan.count_eq
+      (hword i hi) hpLen.symm ht (holds_openedOutput stageCount output u)
+      (by rw [hW, hD, hm']; exact hbf) hfit' (hn i hi) (hd i hi)
+    refine hlaw.withRegisterFrame.mono ?_ le_rfl le_rfl
+    intro y ⟨⟨hy, hlow, hhigh, hf⟩, hpres⟩
+    rw [hpLen] at hlow hhigh hf
+    refine ⟨⟨fun r hr => (hpres r (stageSource_preserves hr)).trans (hregs r hr),
+      hlo.trans hlow, ?_, ?_⟩, hy.trans (congrArg (· + 1) hui)⟩
+    · rw [hused]
+      omega
+    · intro a ha
+      have ha' : a ∉ (Block.mk begin (used i)).footprint := by
+        simp only [Block.mem_footprint, Block.Owns, hused] at ha ⊢
+        omega
+      have ha'' : a ∉ (Block.mk (u.regs stageCount) plan.flags.length).footprint := by
+        simp only [Block.mem_footprint, Block.Owns, hused] at ha ⊢
+        omega
+      exact (hf a ha'').trans (hframe a ha')
+  have hp : P 0 s := by
+    refine ⟨fun _ _ => rfl, hcursor.ge, ?_, Modifies.refl _ _⟩
+    have husedZero : used 0 = 0 := rfl
+    rw [husedZero, Nat.add_zero]
+    exact hcursor.le
+  have h := ExecRandLaw.loop_range P observe (fun bank i => stageFromSources p bs i bank)
+    (fun i => 26 + 18 * (bs i).flags.length) (fun i => (bs i).flags.length)
+    (fun _ _ hy => (hy.1 m (by decide)).trans hm) hstep
+    (first := 0) (count := states) (Nat.zero_add _) hs hp
+  have hr : observe s = retained := openedOutput_eq hcursor hprefix
+  have hsum : ((List.range states).map (fun i => (bs i).flags.length)).sum = used states := by
+    simp only [used, replicaLengthSum, Nat.zero_add, List.sum_eq_foldl_nat, List.foldl_map]
+  have hsumTime (xs : List ℕ) :
+      (xs.map (fun n => 26 + 18 * n + 2)).sum = 28 * xs.length + 18 * xs.sum := by
+    induction xs with
+    | nil => rfl
+    | cons hd tl ih =>
+      simp only [List.map_cons, List.sum_cons, List.length_cons, ih]
+      omega
+  have ht : ((List.range states).map (fun i => 26 + 18 * (bs i).flags.length + 2)).sum =
+      28 * states + 18 * used states := by
+    calc
+      _ = (((List.range states).map (fun i => (bs i).flags.length)).map
+          (fun n => 26 + 18 * n + 2)).sum := by simp only [List.map_map]; rfl
+      _ = _ := by rw [hsumTime, List.length_map, List.length_range, hsum]
+  simp only [← List.range_eq_range', hr, ht, hsum] at h
+  exact h.mono (fun _ ⟨⟨_, a, b, c⟩, d⟩ => ⟨d, a, b, c⟩) le_rfl le_rfl
+
+private def sourceEntries (b : SourcePlan) : List (ℕ × ℚ) :=
+  (witnessReferences (2 * b.start) b.flags).map fun i => (i, b.rate.value)
+
+private theorem stageFromSources_fold (p : Rate) (bs : ℕ → SourcePlan) (sources : List ℕ)
+    (initial : List ℕ) :
+    sources.foldlM (fun acc i => stageFromSources p bs i acc) initial =
+      (ProbComp.eval (normalize p.value (sources.flatMap (sourceEntries ∘ bs)))).map
+        (initial ++ ·) := by
+  induction sources generalizing initial with
+  | nil =>
+    have h : normalize p.value ([] : List (ℕ × ℚ)) = pure [] :=
+      normalize_commonPrior p.value 1 []
+    simp [h]
+  | cons i tail ih =>
+    have hhead : stageFromSources p bs i initial =
+        (ProbComp.eval (normalize p.value (sourceEntries (bs i)))).map (initial ++ ·) := by
+      simp only [stageFromSources, thinDistribution, sourceEntries, ← normalize_commonPrior,
+        ProbComp.eval_map]
+    rw [List.foldlM_cons]
+    change (stageFromSources p bs i initial).bind _ = _
+    rw [hhead, PMF.bind_map]
+    simp only [List.flatMap_cons, Function.comp_apply, normalize_append, bind_pure_comp,
+      ProbComp.eval_bind, ProbComp.eval_map, PMF.map_bind]
+    congr 1 with kept
+    simp only [Function.comp_apply, ih, PMF.map_comp, List.append_assoc, Function.comp_def]
+
+private def stageRecordAddress (s : Data 84) (r : ℕ) : ℕ := s.regs stageMeta + (r + r)
+
+private def stagedBankAt (table r : ℕ) (s : Data 84) : List ℕ :=
+  let pointer := s.mem (table + (r + r))
+  let size := s.mem (table + (r + r) + 1)
+  List.ofFn fun i : Fin size => s.mem (pointer + i.val)
+
+private theorem stagedBankAt_eq {table r pointer : ℕ} {s : Data 84} {values : List ℕ}
+    (hp : s.mem (table + (r + r)) = pointer)
+    (hl : s.mem (table + (r + r) + 1) = values.length)
+    (hm : Block.HoldsList pointer values s.mem) : stagedBankAt table r s = values := by
+  apply List.ext_getElem
+  · simp [stagedBankAt, hl]
+  · intro j h₁ h₂
+    simpa only [stagedBankAt, hp, hl, List.getElem_ofFn, Fin.val_cast] using hm.get j h₂
+
+private structure StageReplicaPost (s y : Data 84) (bound : ℕ) : Prop where
+  replica_eq : y.regs replica = s.regs replica + 1
+  cursor_low : s.regs stageCount ≤ y.regs stageCount
+  cursor_high : y.regs stageCount ≤ s.regs stageCount + bound
+  pointer_eq : y.mem (stageRecordAddress s (s.regs replica)) = s.regs stageCount
+  size_eq : y.mem (stageRecordAddress s (s.regs replica) + 1) =
+    y.regs stageCount - s.regs stageCount
+  written : Modifies (Block.mk (s.regs stageCount) bound).footprint
+    s.mem (fun a =>
+      if a = stageRecordAddress s (s.regs replica) ∨ a = stageRecordAddress s (s.regs replica) + 1
+      then s.mem a else y.mem a)
+
+private theorem saveStageBank_spec (s : Data 84) (w r table start stop : ℕ)
+    (hr : s.regs replica = r) (hm : s.regs stageMeta = table)
+    (hstart : s.regs bankStart = start) (hstop : s.regs stageCount = stop)
+    (hone : s.regs one = 1)
+    (hmeta : Fits w (table + (r + r) + 1)) (hstopFit : Fits w stop)
+    (hrFit : Fits w (r + 1)) :
+    ∃ y, ExecWithin w saveStageBank s y 7 ∧ y.regs replica = r + 1 ∧
+      y.regs stageCount = stop ∧
+      y.mem = Function.update (Function.update s.mem (table + (r + r)) start)
+        (table + (r + r) + 1) (stop - start) := by
+  have ha : Fits w (r + r) := hmeta.of_le (by omega)
+  have hb : Fits w (table + (r + r)) := hmeta.of_le (by omega)
+  have hc : Fits w (stop - start) := hstopFit.of_le (Nat.sub_le ..)
+  unfold saveStageBank
+  wram_exec [ha, hb, hc, hr, hm, hstart, hstop, hone, hmeta, hrFit]
+  refine ⟨rfl, ?_, rfl⟩
+  simpa only [Data.set_regs, Data.write_regs,
+    Function.update_of_ne (by decide : stageCount ≠ metaAddr),
+    Function.update_of_ne (by decide : stageCount ≠ bankLength),
+    Function.update_of_ne (by decide : stageCount ≠ replica)] using hstop
+
+private theorem stageReplicaPass_law (s : Data 84) (w states : ℕ) (p : Rate)
+    (bs : ℕ → SourcePlan)
+    (hm : s.regs m = states) (hzero : s.regs zero = 0) (hone : s.regs one = 1)
+    (hpn : s.regs priorNum = p.num) (hpd : s.regs priorDen = p.den)
+    (htable : ∀ i < states, StageSourceAt s i (s.regs stageCount) (bs i))
+    (hword : ∀ i < states, Fits w (2 * (bs i).start + (bs i).flags.length))
+    (hn : ∀ i < states, Fits w (p.num * (bs i).rate.den))
+    (hd : ∀ i < states, Fits w ((bs i).rate.num * p.den))
+    (hstatesFit : Fits w states)
+    (hfit : Fits w (s.regs stageCount + replicaLengthSum (fun i => (bs i).flags.length) 0 states))
+    (hsep : s.regs stageCount + replicaLengthSum (fun i => (bs i).flags.length) 0 states ≤
+      stageRecordAddress s (s.regs replica))
+    (hrec : Fits w (stageRecordAddress s (s.regs replica) + 1))
+    (hr : Fits w (s.regs replica + 1)) :
+    let budget := replicaLengthSum (fun i => (bs i).flags.length) 0 states
+    ExecRandLaw w stageReplicaPass s (StageReplicaPost s · budget)
+      (28 * states + 18 * budget + 11) budget
+      (stagedBankAt (s.regs stageMeta) (s.regs replica))
+      (ProbComp.eval (normalize p.value ((List.range states).flatMap (sourceEntries ∘ bs)))) := by
+  let base := s.regs stageCount
+  let budget := replicaLengthSum (fun i => (bs i).flags.length) 0 states
+  let record := stageRecordAddress s (s.regs replica)
+  let u := (s.set bankStart base).set source 0
+  have hprep : ExecWithin w prepareStageBank s u 2 := by
+    unfold prepareStageBank
+    wram_exec [hzero]
+  have hregs (i : Fin 84) (hi₁ : i ≠ source) (hi₂ : i ≠ bankStart) :
+      u.regs i = s.regs i := by
+    simp [u, Data.set_regs, Function.update_of_ne hi₁, Function.update_of_ne hi₂]
+  have hbu : u.regs bankStart = base := by
+    simp [u, Data.set_regs, Function.update_of_ne (by decide : bankStart ≠ source)]
+  have hsrc : u.regs source = 0 := by simp [u, Data.set_regs]
+  have hmem : u.mem = s.mem := rfl
+  have htable' (i : ℕ) (hi : i < states) : StageSourceAt u i base (bs i) := by
+    obtain ⟨a, b, c, d, e, f, g, h⟩ := htable i hi
+    have hmetaEq : sourceMetaAddress (u.set source i) =
+        sourceMetaAddress (s.set source i) := by
+      simp only [sourceMetaAddress, Data.set_regs, Function.update_self,
+        Function.update_of_ne (by decide : oldMeta ≠ source),
+        Function.update_of_ne (by decide : replicas ≠ source),
+        Function.update_of_ne (by decide : replica ≠ source),
+        hregs oldMeta (by decide) (by decide), hregs replicas (by decide) (by decide),
+        hregs replica (by decide) (by decide)]
+    have hrateEq : sourceRateAddress (u.set source i) =
+        sourceRateAddress (s.set source i) := by
+      simp only [sourceRateAddress, Data.set_regs, Function.update_self,
+        Function.update_of_ne (by decide : oldRates ≠ source),
+        hregs oldRates (by decide) (by decide)]
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    all_goals
+      first
+      | simpa only [hmetaEq, hrateEq, Data.set_mem, hmem] using a
+      | simpa only [hmetaEq, hrateEq, Data.set_mem, hmem] using b
+      | simpa only [hmetaEq, hrateEq, Data.set_mem, hmem] using c
+      | simpa only [hmetaEq, hrateEq, Data.set_mem, hmem] using d
+      | simpa only [hmetaEq] using e
+      | simpa only [hrateEq] using f
+      | simpa only [hregs witnesses (by decide) (by decide),
+          hregs dest (by decide) (by decide), hregs m (by decide) (by decide)] using g
+      | simpa only [hmem, hregs witnesses (by decide) (by decide),
+          hregs dest (by decide) (by decide), hregs m (by decide) (by decide)] using h
+  have hbank := stageBank_law u w states base p bs []
+    ((hregs m (by decide) (by decide)).trans hm) hsrc
+    ((hregs one (by decide) (by decide)).trans hone)
+    ((hregs priorNum (by decide) (by decide)).trans hpn)
+    ((hregs priorDen (by decide) (by decide)).trans hpd)
+    (by simpa only [List.length_nil, Nat.add_zero] using hregs stageCount (by decide) (by decide))
+    (fun i => Fin.elim0 i) htable' hword hn hd hstatesFit (by simpa only [List.length_nil,
+      Nat.add_zero] using hfit)
+  have hmap (μ : PMF (List ℕ)) : μ.map (fun xs => xs) = μ := PMF.map_id μ
+  simp only [List.length_nil, Nat.add_zero, stageFromSources_fold, List.nil_append, hmap] at hbank
+  have hin : ∀ i, StageInputRegister i → stageBank.Preserves i := by
+    intro i hi
+    exact stageSource_preserves hi
+  have hsuf := ExecRandLaw.seq_det_right (Q := fun y => StageReplicaPost s y budget) (T₂ := 7)
+    hbank.withRegisterFrame (c₂ := saveStageBank) (by
+      intro y ⟨⟨_, hlo, hhi, hf⟩, hframe⟩
+      have hyR := (hframe replica (hin replica (by decide))).trans
+        (hregs replica (by decide) (by decide))
+      have hyM := (hframe stageMeta (hin stageMeta (by decide))).trans
+        (hregs stageMeta (by decide) (by decide))
+      have hy1 := (hframe one (hin one (by decide))).trans
+        ((hregs one (by decide) (by decide)).trans hone)
+      have hyS := (hframe bankStart (hin bankStart (by decide))).trans hbu
+      obtain ⟨z, he, hzR, hzC, hzMem⟩ := saveStageBank_spec y w _ _ _ _ hyR hyM hyS rfl
+        hy1 hrec (hfit.of_le hhi) hr
+      have hzMem' : z.mem =
+          Function.update (Function.update y.mem record base)
+            (record + 1) (y.regs stageCount - base) := hzMem
+      have hptr : z.mem record = base := by
+        rw [hzMem', Function.update_of_ne (by omega : record ≠ record + 1), Function.update_self]
+      have hlen : z.mem (record + 1) = y.regs stageCount - base := by
+        rw [hzMem', Function.update_self]
+      refine ⟨z, he, ⟨hzR, by simpa only [hzC] using hlo, by simpa only [hzC] using hhi, hptr,
+        by simpa only [hzC] using hlen, ?_⟩, ?_⟩
+      · intro a ha
+        change (if a = record ∨ a = record + 1 then s.mem a else z.mem a) = s.mem a
+        by_cases h : a = record ∨ a = record + 1
+        · exact ite_eq_left h
+        · rw [ite_eq_right h, hzMem', Function.update_of_ne (fun he => h (Or.inr he)),
+            Function.update_of_ne (fun he => h (Or.inl he))]
+          exact hf a ha
+      · apply openedOutput_eq (by
+          rw [hzC]
+          simp only [openedOutput, List.length_ofFn]
+          omega)
+        intro i
+        have ha : base + i.val < record := by
+          have hi := i.isLt
+          simp only [openedOutput, List.length_ofFn] at hi
+          omega
+        have hne : base + i.val ≠ record := by omega
+        have hne' : base + i.val ≠ record + 1 := by omega
+        change z.mem (base + i.val) = (openedOutput stageCount base y)[i.val]
+        rw [hzMem', Function.update_of_ne hne', Function.update_of_ne hne]
+        exact holds_openedOutput stageCount base y i)
+  have hout := (ExecRandLaw.seq_det hprep hsuf).congr_observation
+    (stagedBankAt (s.regs stageMeta) (s.regs replica)) (by
+      intro y hy
+      exact stagedBankAt_eq hy.pointer_eq (hy.size_eq.trans (List.length_ofFn).symm)
+        (holds_openedOutput stageCount base y))
+  exact hout.mono (fun _ h => h) (by omega) le_rfl
+
+private theorem saveRawKey_spec (s : Data 84) (w base begin idx : ℕ) (rate : Option Rate)
+    (hbase : s.regs keyBase = base) (hkeys : s.regs keys = begin) (hrun : s.regs run = idx)
+    (hone : s.regs one = 1)
+    (hnum : s.regs arg0 = (rate.map Rate.num).getD 0)
+    (hden : s.regs arg1 = (rate.map Rate.den).getD 0)
+    (hbasePos : 0 < base) (hrate : ∀ q ∈ rate, q.num < base ∧ q.den < base)
+    (hpack : Fits w (base ^ 5)) (haddr : Fits w (begin + idx)) (hidx : Fits w (idx + 1)) :
+    ∃ y, ExecWithin w saveRawKey s y 16 ∧ y.regs run = idx + 1 ∧
+      y.mem = Function.update s.mem (begin + idx) (estimateKey base rate) := by
+  let num := (rate.map Rate.num).getD 0
+  let den := (rate.map Rate.den).getD 0
+  have hn : num < base := by
+    cases rate with
+    | none => exact hbasePos
+    | some q => exact (hrate q (by simp)).1
+  have hd : den < base := by
+    cases rate with
+    | none => exact hbasePos
+    | some q => exact (hrate q (by simp)).2
+  have he : (if num = 0 then 0 else packedEstimate base num den) = estimateKey base rate := by
+    cases rate with
+    | none => rfl
+    | some q =>
+      simp only [num, den, Option.map_some, Option.getD_some, estimateKey,
+        Nat.ne_of_gt q.num_pos, ite_false]
+  apply WP.exists_execWithin
+  unfold saveRawKey callPack
+  wram_exec [hnum, hden, hbase]
+  wram_call packEstimateCode_spec renamed (Fin.castLE_injective _) [hn, hd, hpack]
+    with v ⟨⟨hm, hk⟩, _⟩
+  have hvK : v.regs keys = begin := by regs_frame
+  have hvR : v.regs run = idx := by regs_frame
+  have hv₁ : v.regs one = 1 := by regs_frame
+  change v.regs arg4 = _ at hk
+  have hvVal : v.regs arg4 = estimateKey base rate := hk.trans he
+  wram_exec [hvK, hvR, hv₁, hvVal, haddr, hidx]
+  have hvMem : v.mem = s.mem := hm
+  refine ⟨rfl, ?_⟩
+  change Function.update v.mem (begin + idx) (estimateKey base rate) = _
+  rw [hvMem]
+
+private def rawCoreRate (s : Data 84) : Option Rate :=
+  if h : 0 < s.regs arg0 ∧ s.regs arg0 ≤ s.regs arg1 then
+    some ⟨s.regs arg0, s.regs arg1, h.1, h.2⟩
+  else none
+
+private structure CoreRunPost (s y : Data 84) : Prop where
+  run_eq : y.regs run = s.regs run
+  keys_eq : y.regs keys = s.regs keys
+  one_eq : y.regs one = s.regs one
+  base_eq : y.regs keyBase = s.regs keyBase
+  read_num : y.regs arg0 = ((rawCoreRate y).map Rate.num).getD 0
+  read_den : y.regs arg1 = ((rawCoreRate y).map Rate.den).getD 0
+  preserves_keys : ∀ a < s.regs arena, y.mem a = s.mem a
+
+private theorem executeAndSave_law_of_core (x : Instance) (params : SamplerParameters)
+    (s : Data 84) (w T R : ℕ)
+    (hcore : ExecRandLaw w executeCore s (CoreRunPost s) T R rawCoreRate
+      (ProbComp.eval (runCachedCoreRate x params)))
+    (hbase : s.regs keyBase = 2 ^ estimateKeyWidth x params) (hone : s.regs one = 1)
+    (hpack : Fits w ((2 ^ estimateKeyWidth x params) ^ 5))
+    (haddr : Fits w (s.regs keys + s.regs run)) (hidx : Fits w (s.regs run + 1)) :
+    let slot := s.regs keys + s.regs run
+    ExecRandLaw w executeAndSave s (fun y =>
+      y.regs run = s.regs run + 1 ∧
+      ∀ a < s.regs arena, a ≠ slot → y.mem a = s.mem a)
+      (T + 16) R (fun y => y.mem slot)
+      ((ProbComp.eval (runCachedCoreRate x params)).map
+        (estimateKey (2 ^ estimateKeyWidth x params))) := by
+  let base := 2 ^ estimateKeyWidth x params
+  let slot := s.regs keys + s.regs run
+  have hc := ExecRandLaw.seq (T₂ := 16) (R₂ := 0)
+    (Q := fun y => y.regs run = s.regs run + 1 ∧
+      ∀ a < s.regs arena, a ≠ slot → y.mem a = s.mem a)
+    (κ := fun rate => PMF.pure (estimateKey base rate))
+    (f := fun y => y.mem slot)
+    hcore.withSupport (by
+      intro y ⟨hy, hrate⟩
+      have hbounds (q : Rate) (hq : q ∈ rawCoreRate y) : q.num < base ∧ q.den < base := by
+        have hsome : rawCoreRate y = some q := hq
+        rw [hsome, eval_runCachedCoreRate] at hrate
+        exact runCoreRate_fits_key x params hrate
+      have hq : y.regs keys + y.regs run = slot := by rw [hy.keys_eq, hy.run_eq]
+      obtain ⟨out, he, hrun, hmem⟩ := saveRawKey_spec y w base (s.regs keys) (s.regs run)
+        (rawCoreRate y) (hy.base_eq.trans hbase) hy.keys_eq hy.run_eq (hy.one_eq.trans hone)
+        hy.read_num hy.read_den (Nat.two_pow_pos _) hbounds hpack haddr hidx
+      have hh : out.mem slot = estimateKey base (rawCoreRate y) := by
+        rw [hmem, Function.update_self]
+      have hframe (a : ℕ) (ha : a < s.regs arena) (ha' : a ≠ slot) : out.mem a = s.mem a := by
+        rw [hmem, Function.update_of_ne ha', hy.preserves_keys a ha]
+      exact (ExecRandLaw.of_execWithin he ⟨hrun, hframe⟩).congr_law (congrArg PMF.pure hh))
+  simpa only [executeAndSave, Nat.add_zero, bind_pure_comp, PMF.map, Function.comp_def, base, slot]
+    using hc
+
+private abbrev StageSettings (i : Fin 84) : Prop :=
+  20 ≤ i.val ∧ (i.val < 50 ∨ i = dest ∨ i = priorNum ∨ i = priorDen)
+
+private theorem stageReplicaPass_preserves {i : Fin 84} (hi : StageSettings i) :
+    stageReplicaPass.Preserves i := by
+  obtain ⟨hl, hh⟩ := hi
+  have hb : stageBank.Preserves i := by
+    exact stageSource_preserves ⟨hl, by
+      rcases hh with h | h | h | h
+      · exact Or.inl h
+      · exact Or.inr (Or.inl h)
+      · exact Or.inr (Or.inr (Or.inr (Or.inl h)))
+      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl h))))⟩
+  have hv : i.val < 50 ∨ i.val = 54 ∨ i.val = 61 ∨ i.val = 62 := by
+    rcases hh with h | rfl | rfl | rfl
+    · exact Or.inl h
+    all_goals decide
+  simp only [stageReplicaPass, prepareStageBank, saveStageBank, Code.Preserves, Op.dest, Op.bin, hb,
+    true_and, ne_eq, reduceCtorEq, not_false_eq_true]
+  repeat' apply And.intro
+  all_goals
+    intro he
+    have hv' := congrArg Fin.val (Option.some.inj he)
+    norm_num [reg, bankStart, source, metaAddr, bankLength, replica] at hv'
+    omega
+
+private theorem StageSourceAt.transfer {s y : Data 84} {i first finish : ℕ} {plan : SourcePlan}
+    (h : StageSourceAt s i first plan) (hle : first ≤ finish)
+    (hmem : ∀ a < first, y.mem a = s.mem a)
+    (hmeta : y.regs oldMeta = s.regs oldMeta) (hrates : y.regs oldRates = s.regs oldRates)
+    (hR : y.regs replicas = s.regs replicas) (hr : y.regs replica = s.regs replica)
+    (hd : y.regs dest = s.regs dest) (hw : y.regs witnesses = s.regs witnesses)
+    (hm : y.regs m = s.regs m) : StageSourceAt y i finish plan := by
+  have ha : sourceMetaAddress (y.set source i) = sourceMetaAddress (s.set source i) := by
+    simp only [sourceMetaAddress, Data.set_regs, Function.update_self, hmeta, hR, hr,
+      Function.update_of_ne (by decide : oldMeta ≠ source),
+      Function.update_of_ne (by decide : replicas ≠ source),
+      Function.update_of_ne (by decide : replica ≠ source)]
+  have hb : sourceRateAddress (y.set source i) = sourceRateAddress (s.set source i) := by
+    simp only [sourceRateAddress, Data.set_regs, Function.update_self, hrates,
+      Function.update_of_ne (by decide : oldRates ≠ source)]
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · simp only [ha, hmem _ (Nat.lt_of_succ_lt h.meta_before)]
+    exact h.old_start
+  · simp only [ha, hmem _ h.meta_before]
+    exact h.old_count
+  · simp only [hb, hmem _ (Nat.lt_of_succ_lt h.rate_before)]
+    exact h.old_num
+  · simp only [hb, hmem _ h.rate_before]
+    exact h.old_den
+  · rw [ha]; exact h.meta_before.trans_le hle
+  · rw [hb]; exact h.rate_before.trans_le hle
+  · rw [hw, hd, hm]
+    exact h.tags_before.trans_le hle
+  · intro j hj
+    rw [hw, hd, hm, hmem]
+    · exact h.tags_eq j hj
+    · exact (Nat.add_le_add_left (Nat.mul_le_mul_right _ (Nat.add_le_add_left hj.le _)) _
+        ).trans_lt h.tags_before
+
+private theorem replicaLengthSum_eq_sum (f : ℕ → ℕ) (n : ℕ) :
+    replicaLengthSum f 0 n = ((List.range n).map f).sum := by
+  simp only [replicaLengthSum, Nat.zero_add, List.sum_eq_foldl_nat, List.foldl_map]
+
+private theorem replicaLengthSum_mono (f : ℕ → ℕ) :
+    Monotone (replicaLengthSum f 0) := monotone_nat_of_le_succ (by
+  intro i
+  simp only [replicaLengthSum_succ, Nat.zero_add]
+  exact Nat.le_add_right ..)
+
+private def stagedPrefix (table count : ℕ) (s : Data 84) : List (List ℕ) :=
+  (List.range count).map fun i => stagedBankAt table i s
+
+private def StagePrefix (s : Data 84) (start table width limit : ℕ) (y : Data 84) : Prop :=
+  (∀ i, StageSettings i → y.regs i = s.regs i) ∧
+  start ≤ y.regs stageCount ∧ y.regs stageCount ≤ start + width ∧
+  (∀ a, (a < start ∨ start + width ≤ a) → (a < table ∨ table + 2 * limit ≤ a) →
+    y.mem a = s.mem a) ∧
+  ∀ i < limit, start ≤ y.mem (table + (i + i)) ∧
+    y.mem (table + (i + i)) + y.mem (table + (i + i) + 1) ≤ y.regs stageCount
+
+private theorem StageReplicaPost.frame {s y : Data 84} {width a : ℕ}
+    (h : StageReplicaPost s y width)
+    (hw : a < s.regs stageCount ∨ s.regs stageCount + width ≤ a)
+    (h₁ : a ≠ stageRecordAddress s (s.regs replica))
+    (h₂ : a ≠ stageRecordAddress s (s.regs replica) + 1) :
+    y.mem a = s.mem a := by
+  have hm := h.written a (by
+    simp only [Block.mem_footprint, Block.Owns]
+    omega)
+  simpa only [ite_eq_right (not_or.mpr ⟨h₁, h₂⟩)] using hm
+
+private theorem stageDestination_law (s : Data 84) (w states copies : ℕ) (p : Rate)
+    (plans : ℕ → ℕ → SourcePlan)
+    (hm : s.regs m = states) (hr : s.regs replicas = copies)
+    (hzero : s.regs zero = 0) (hone : s.regs one = 1)
+    (hpn : s.regs priorNum = p.num) (hpd : s.regs priorDen = p.den)
+    (hSource : ∀ r < copies, ∀ i < states,
+      StageSourceAt (s.set replica r) i (s.regs stageSamples) (plans r i))
+    (hword : ∀ r < copies, ∀ i < states,
+      Fits w (2 * (plans r i).start + (plans r i).flags.length))
+    (hn : ∀ r < copies, ∀ i < states, Fits w (p.num * (plans r i).rate.den))
+    (hd : ∀ r < copies, ∀ i < states, Fits w ((plans r i).rate.num * p.den))
+    (hstatesFit : Fits w states) (hcopiesFit : Fits w copies)
+    (hroom : s.regs stageSamples +
+      replicaLengthSum (fun r => replicaLengthSum (fun i => (plans r i).flags.length) 0 states)
+        0 copies ≤ s.regs stageMeta)
+    (hfit : Fits w (s.regs stageMeta + 2 * copies)) :
+    let scan := fun r =>
+      replicaLengthSum (fun i => (plans r i).flags.length) 0 states
+    let totalScan := replicaLengthSum scan 0 copies
+    ExecRandLaw w stageDestination s
+      (StagePrefix s (s.regs stageSamples) (s.regs stageMeta) totalScan copies)
+      ((28 * states + 13) * copies + 18 * totalScan + 4) totalScan
+      (stagedPrefix (s.regs stageMeta) copies)
+      ((List.range copies).mapM fun r =>
+        ProbComp.eval (normalize p.value
+          ((List.range states).flatMap (sourceEntries ∘ plans r)))) := by
+  let base := s.regs stageSamples
+  let table := s.regs stageMeta
+  let scan (r : ℕ) := replicaLengthSum (fun i => (plans r i).flags.length) 0 states
+  let used := replicaLengthSum scan 0
+  change base + used copies ≤ table at hroom
+  let I (r : ℕ) := StagePrefix s base table (used r) r
+  let obs (y : Data 84) := stagedPrefix table (y.regs replica) y
+  let draw (r : ℕ) := ProbComp.eval
+    (normalize p.value ((List.range states).flatMap (sourceEntries ∘ plans r)))
+  let transition (previous : List (List ℕ)) (r : ℕ) := (draw r).map (fun bank => previous ++ [bank])
+  let u := (s.set replica 0).set stageCount base
+  have hinit : ExecWithin w startStageDestination s u 2 := by
+    unfold startStageDestination
+    wram_exec [hzero]
+  have hu0 : u.regs replica = 0 := by
+    simp [u, Data.set_regs, Function.update_of_ne (by decide : replica ≠ stageCount)]
+  have huC : u.regs stageCount = base := by simp [u, Data.set_regs]
+  have hinitI : I 0 u := by
+    refine ⟨?_, huC.ge, ?_, fun _ _ _ => rfl, by omega⟩
+    · intro i hi
+      have h₁ : i ≠ replica := by rintro rfl; exact (by decide : ¬StageSettings replica) hi
+      have h₂ : i ≠ stageCount := by rintro rfl; exact (by decide : ¬StageSettings stageCount) hi
+      simp [u, Data.set_regs, Function.update_of_ne h₁, Function.update_of_ne h₂]
+    · simpa only [show used 0 = 0 from rfl, Nat.add_zero] using huC.le
+  have hstep (r : ℕ) (hr' : r < copies) (y : Data 84) (hyR : y.regs replica = r) (hy : I r y) :
+      ExecRandLaw w stageReplicaPass y (fun z => I (r + 1) z ∧ z.regs replica = r + 1)
+        (28 * states + 18 * scan r + 11) (scan r) obs (transition (obs y) r) := by
+    obtain ⟨hregs, hlo, hhi, hmem, hbanks⟩ := hy
+    have hyM : y.regs stageMeta = table := hregs stageMeta (by decide)
+    have hused : used (r + 1) = used r + scan r := by
+      simp only [used, replicaLengthSum_succ, Nat.zero_add]
+    have hmUsed : used (r + 1) ≤ used copies := replicaLengthSum_mono scan (by omega)
+    have hsep : y.regs stageCount + scan r ≤ table := by omega
+    have hrecord : stageRecordAddress y r = table + (r + r) := by
+      rw [stageRecordAddress, hyM]
+    have hbefore (a : ℕ) (ha : a < base) : y.mem a = (s.set replica r).mem a :=
+      hmem a (Or.inl ha) (Or.inl (by omega))
+    have hsource (i : ℕ) (hi : i < states) : StageSourceAt y i (y.regs stageCount) (plans r i) := by
+      refine (hSource r hr' i hi).transfer hlo hbefore ?_ ?_ ?_ ?_ ?_ ?_ ?_
+      · exact hregs oldMeta (by decide)
+      · exact hregs oldRates (by decide)
+      · exact hregs replicas (by decide)
+      · simpa only [Data.set_regs, Function.update_self] using hyR
+      · exact hregs dest (by decide)
+      · exact hregs witnesses (by decide)
+      · exact hregs m (by decide)
+    have hrec : Fits w (stageRecordAddress y (y.regs replica) + 1) := hfit.of_le (by
+      rw [hyR, hrecord]
+      omega)
+    have hfit' : Fits w (y.regs stageCount + scan r) :=
+      hfit.of_le (hsep.trans (Nat.le_add_right ..))
+    have hsep' : y.regs stageCount + scan r ≤ stageRecordAddress y (y.regs replica) := by
+      rw [hyR, hrecord]
+      omega
+    have hRfit : Fits w (y.regs replica + 1) := hcopiesFit.of_le (by omega)
+    have hl := stageReplicaPass_law y w states p (plans r) ((hregs m (by decide)).trans hm)
+      ((hregs zero (by decide)).trans hzero) ((hregs one (by decide)).trans hone)
+      ((hregs priorNum (by decide)).trans hpn) ((hregs priorDen (by decide)).trans hpd)
+      hsource (hword r hr') (hn r hr') (hd r hr') hstatesFit hfit' hsep' hrec hRfit
+    have hdestframe (z : Data 84) (hz : StageReplicaPost y z (scan r)) (a : ℕ)
+        (ha : a < y.regs stageCount ∨ y.regs stageCount + scan r ≤ a)
+        (ha' : a < table + (r + r) ∨ table + (r + r) + 2 ≤ a) : z.mem a = y.mem a :=
+      hz.frame ha (by rw [hyR, hrecord]; omega) (by rw [hyR, hrecord]; omega)
+    have hprev (z : Data 84) (hz : StageReplicaPost y z (scan r)) {i : ℕ} (hi : i < r) :
+        stagedBankAt table i z = stagedBankAt table i y := by
+      have hp := hbanks i hi
+      have hptr := hdestframe z hz (table + (i + i)) (Or.inr (by omega)) (Or.inl (by omega))
+      have hlen := hdestframe z hz (table + (i + i) + 1) (Or.inr (by omega)) (Or.inl (by omega))
+      apply List.ext_getElem
+      · simp only [stagedBankAt, List.length_ofFn, hlen]
+      · intro j hj _
+        simp only [stagedBankAt, List.getElem_ofFn, hptr]
+        have hj' : j < (y.mem (table + (i + i) + 1)) := by
+          simpa only [stagedBankAt, List.length_ofFn, hlen] using hj
+        exact hdestframe z hz _ (Or.inl (by omega)) (Or.inl (by omega))
+    refine ((hl.withRegisterFrame.map (fun v => obs y ++ [v])).congr_observation obs ?_
+      ).mono ?_ le_rfl le_rfl
+    · intro z ⟨hz, _⟩
+      have hzR : z.regs replica = r + 1 := hz.replica_eq.trans (congrArg (· + 1) hyR)
+      have hlist : stagedPrefix table r z = stagedPrefix table r y := by
+        apply List.map_congr_left
+        intro i hi
+        exact hprev z hz (List.mem_range.mp hi)
+      simp only [obs, hzR, stagedPrefix, hyR, List.range_succ, List.map_append,
+        List.map_cons, List.map_nil]
+      rw [show (List.range r).map (fun i => stagedBankAt table i z) =
+        (List.range r).map (fun i => stagedBankAt table i y) from hlist]
+      rw [hyM]
+    · intro z ⟨hz, hpres⟩
+      have hzLo := hz.cursor_low
+      have hzHi : z.regs stageCount ≤ y.regs stageCount + scan r := hz.cursor_high
+      refine ⟨⟨fun i hi => (hpres i (stageReplicaPass_preserves hi)).trans (hregs i hi),
+        hlo.trans hzLo, by omega, ?_, ?_⟩, hz.replica_eq.trans (congrArg (· + 1) hyR)⟩
+      · intro a ha ha'
+        rw [hdestframe z hz a (by omega) (by omega)]
+        exact hmem a (by omega) (by omega)
+      · intro i hi
+        by_cases hir : i = r
+        · subst i
+          have hp := hz.pointer_eq
+          have hlen := hz.size_eq
+          rw [hyR, hrecord] at hp hlen
+          rw [hp, hlen]
+          omega
+        · have hil : i < r := by omega
+          have hp := hbanks i hil
+          rw [hdestframe z hz _ (Or.inr (by omega)) (Or.inl (by omega)),
+            hdestframe z hz _ (Or.inr (by omega)) (Or.inl (by omega))]
+          exact ⟨hp.1, hp.2.trans hzLo⟩
+  have hloop := ExecRandLaw.loop_range I obs transition
+    (fun r => 28 * states + 18 * scan r + 11) scan
+    (fun _ _ h => (h.1 replicas (by decide)).trans hr) hstep
+    (first := 0) (count := copies) (Nat.zero_add _) hu0 hinitI
+  have htime (rs : List ℕ) :
+      (rs.map (fun r => 28 * states + 18 * scan r + 11 + 2)).sum =
+        (28 * states + 13) * rs.length + 18 * (rs.map scan).sum := by
+    induction rs with
+    | nil => simp
+    | cons i rs ih =>
+      simp only [List.map_cons, List.sum_cons, List.length_cons, ih, Nat.mul_add, Nat.mul_one]
+      omega
+  have hdraw (rs : List ℕ) (initial : List (List ℕ)) :
+      rs.foldlM transition initial = (rs.mapM draw).map (initial ++ ·) := by
+    induction rs generalizing initial with
+    | nil => simp
+    | cons a rs ih =>
+      simp only [List.foldlM_cons, List.mapM_cons]
+      change (transition initial a).bind _ =
+        ((draw a).bind fun bank => (rs.mapM draw).bind fun rest => PMF.pure (bank :: rest)).map _
+      simp only [transition, PMF.bind_map, PMF.map_bind, PMF.pure_map, ih,
+        Function.comp_def, List.append_assoc, List.singleton_append]
+      rfl
+  simp only [← List.range_eq_range', htime, List.length_range, ← replicaLengthSum_eq_sum, hdraw,
+    obs, hu0, stagedPrefix, List.range_zero, List.map_nil, List.nil_append] at hloop
+  have hmap (μ : PMF (List (List ℕ))) : μ.map (fun xs => xs) = μ := PMF.map_id μ
+  rw [hmap] at hloop
+  have hl := (ExecRandLaw.seq_det hinit hloop).congr_observation (stagedPrefix table copies) (by
+    intro y hy
+    simp only [hy.2, stagedPrefix])
+  have ht : 2 + ((28 * states + 13) * copies + 18 * used copies + 2) ≤
+      (28 * states + 13) * copies + 18 * used copies + 4 := by omega
+  exact hl.mono (fun _ h => h.1) ht le_rfl
+
+private def readCacheRow (states base index : ℕ) (s : Data 84) : Fin states → Bool :=
+  fun i => decide (s.mem (base + index * states + i.val) ≠ 0)
+
+private structure CopiedBank (s y : Data 84) (count : ℕ) : Prop where
+  sample_eq : y.regs sample = s.regs sample + count
+  stored_eq : y.regs newCount = s.regs newCount + count
+  total_eq : y.regs total = s.regs total + count
+  rows : ∀ i < count, ∀ j : Fin (s.regs m),
+    y.mem (s.regs newCache + (s.regs newCount + i) * s.regs m + j.val) =
+      (readCacheRow (s.regs m) (s.regs witnesses) (s.mem (s.regs sample + i)) s j).toNat
+  frame : ∀ a, a < s.regs newCache + s.regs newCount * s.regs m ∨
+    s.regs newCache + (s.regs newCount + count) * s.regs m ≤ a → y.mem a = s.mem a
+
+private theorem copyFinishedBank_spec (s : Data 84) (w count : ℕ)
+    (hzero : s.regs zero = 0) (hone : s.regs one = 1)
+    (hend : s.regs finishEnd = s.regs sample + count)
+    (hwitness : ∀ i < count, Fits w
+      (s.regs witnesses + (s.mem (s.regs sample + i) + 1) * s.regs m))
+    (hfields : ∀ i < count, ∀ j < s.regs m, Fits w
+      (s.mem (s.regs witnesses + s.mem (s.regs sample + i) * s.regs m + j)))
+    (hout : Fits w (s.regs newCache + (s.regs newCount + count) * s.regs m))
+    (hnew : Fits w (s.regs newCount + count)) (htotal : Fits w (s.regs total + count))
+    (hendFit : Fits w (s.regs sample + count))
+    (hsep : s.regs newCache + (s.regs newCount + count) * s.regs m ≤ s.regs witnesses)
+    (hsample : s.regs newCache + (s.regs newCount + count) * s.regs m ≤ s.regs sample) :
+    ∃ y, ExecWithin w copyFinishedBank s y (count * (12 * s.regs m + 14) + 2) ∧
+      CopiedBank s y count := by
+  let base := s.regs sample
+  let states := s.regs m
+  let witness := s.regs witnesses
+  let begin := s.regs newCount
+  let cache := s.regs newCache
+  let start := cache + begin * states
+  let stop := cache + (begin + count) * states
+  change Fits w stop at hout
+  change stop ≤ witness at hsep
+  change stop ≤ base at hsample
+  let ref (i : ℕ) := s.mem (base + i)
+  let P (k : ℕ) (y : Data 84) :=
+    (∀ i, copyRetainedSample.Preserves i → y.regs i = s.regs i) ∧ CopiedBank s y (k - base)
+  have step (y : Data 84) (hy : P (y.regs sample) y) (hi : y.regs sample < base + count) :
+      ∃ z, ExecWithin w copyRetainedSample y z (12 * states + 12) ∧
+        P (y.regs sample + 1) z ∧ z.regs sample = y.regs sample + 1 := by
+    obtain ⟨yr, h⟩ := hy
+    let j := y.regs sample - base
+    have hj : j < count := by
+      have hh := h.sample_eq
+      change y.regs sample = base + j at hh
+      omega
+    have hyS : y.regs sample = base + j := h.sample_eq
+    have hyC : y.regs newCount = begin + j := h.stored_eq
+    have hyM : y.regs m = states := yr m (by decide)
+    have hyW : y.regs witnesses = witness := yr witnesses (by decide)
+    have hyCache : y.regs newCache = cache := yr newCache (by decide)
+    have part_le_total : cache + (begin + j + 1) * states ≤ stop := by
+      apply Nat.add_le_add_left
+      apply Nat.mul_le_mul_right
+      omega
+    have hcur : cache + (begin + j) * states ≤ stop := by
+      apply le_trans _ part_le_total
+      exact Nat.add_le_add_left (Nat.mul_le_mul_right states (Nat.le_succ _)) _
+    have hframe (a : ℕ) (ha : stop ≤ a) : y.mem a = s.mem a :=
+      h.frame a (Or.inr (hcur.trans ha))
+    have hr : y.mem (y.regs sample) = ref j := by
+      rw [hyS, hframe _ (hsample.trans (Nat.le_add_right ..))]
+    have hW : Fits w (witness + ref j * states + states) := by
+      simpa only [ref, states, witness, Nat.add_mul, Nat.one_mul, Nat.add_assoc]
+        using hwitness j hj
+    have hO : Fits w (cache + (begin + j) * states + states) := hout.of_le (by
+      simpa only [Nat.add_mul, Nat.one_mul, Nat.add_assoc] using part_le_total)
+    have hmax : Fits w
+        (max (witness + ref j * states) (cache + (begin + j) * states) + states) := by
+      rcases le_total (witness + ref j * states) (cache + (begin + j) * states) with h | h
+      · simpa only [max_eq_right h] using hO
+      · simpa only [max_eq_left h] using hW
+    have hsep' : cache + (begin + j) * states + states ≤ witness + ref j * states := by
+      calc
+        _ ≤ stop := by simpa only [Nat.add_mul, one_mul, Nat.add_assoc] using part_le_total
+        _ ≤ witness + ref j * states := hsep.trans (Nat.le_add_right ..)
+    have hn' : Fits w (begin + j + 1) := hnew.of_le (by omega)
+    have ht' : Fits w (y.regs total + 1) := htotal.of_le (by
+      have hh := h.total_eq
+      change y.regs total = s.regs total + j at hh
+      omega)
+    have hs' : Fits w (y.regs sample + 1) := hendFit.of_le (by omega)
+    obtain ⟨z, he, zC, zT, zS, zr, zf⟩ := copyRetainedSample_spec y w states witness cache
+      (begin + j) (ref j) hyM hyW hyCache hyC hr
+      ((yr zero (by decide)).trans hzero) ((yr one (by decide)).trans hone) hmax
+      (fun a ha => by
+        rw [hframe _ (by have := hsep; omega)]
+        exact hfields j hj a ha)
+      (Or.inr hsep') hn' ht' hs'
+    have hnext : y.regs sample + 1 - base = j + 1 := by omega
+    refine ⟨z, he, ⟨fun i hpres => (he.regs_eq hpres).trans (yr i hpres), ?_⟩, zS⟩
+    rw [hnext]
+    have hnextRow : cache + (begin + j) * states + states =
+        cache + (begin + (j + 1)) * states := by ring
+    have hstraight (i : ℕ) (hi : i < j) : cache + (begin + i + 1) * states ≤
+        cache + (begin + j) * states := by
+      exact Nat.add_le_add_left (Nat.mul_le_mul_right _ (by omega)) _
+    refine ⟨by omega, by omega, ?_, ?_, ?_⟩
+    · have hT := h.total_eq
+      change y.regs total = s.regs total + j at hT
+      omega
+    · intro k hk a
+      change z.mem (cache + (begin + k) * states + a.val) =
+        (readCacheRow states witness (ref k) s a).toNat
+      by_cases hkj : k = j
+      · subst k
+        rw [zr a.val a.isLt, readCacheRow, hframe _ (by have := hsep; omega)]
+      · have hk' : k < j := by omega
+        have hle := hstraight k hk'
+        have hlt : cache + (begin + k) * states + a.val < cache + (begin + j) * states := by
+          have ha := a.isLt
+          rw [Nat.add_mul, one_mul] at hle
+          change a.val < states at ha
+          omega
+        rw [zf _ (Or.inl hlt)]
+        exact h.rows k hk' a
+    · intro a ha
+      change a < start ∨ cache + (begin + (j + 1)) * states ≤ a at ha
+      have hLower : start ≤ cache + (begin + j) * states :=
+        Nat.add_le_add_left (Nat.mul_le_mul_right _ (Nat.le_add_right _ _)) _
+      rw [zf a (by omega)]
+      apply h.frame a
+      change a < start ∨ cache + (begin + j) * states ≤ a
+      have hh : (begin + j) * states ≤ (begin + (j + 1)) * states :=
+        Nat.mul_le_mul_right states (by omega)
+      omega
+  obtain ⟨y, he, h, _⟩ := ExecWithin.loop_count (N := base + count) P
+    (fun z hz => (hz.1 finishEnd (by decide)).trans hend) step
+    (x := s) (by exact Nat.le_add_right ..) (by
+      change (∀ i, copyRetainedSample.Preserves i → s.regs i = s.regs i) ∧
+        CopiedBank s s (base - base)
+      rw [Nat.sub_self]
+      exact ⟨fun _ _ => rfl, by simp, by simp, by simp, by omega, fun _ _ => rfl⟩)
+  have he' : ExecWithin w copyFinishedBank s y (count * (12 * states + 14) + 2) := by
+    change ExecWithin w _ _ _ (count * (12 * states + 12 + 2) + 2)
+    simpa only [copyFinishedBank, show s.regs sample = base from rfl, Nat.add_sub_cancel_left]
+      using he
+  have hh : CopiedBank s y (base + count - base) := h.2
+  exact ⟨y, he', by simpa only [Nat.add_sub_cancel_left] using hh⟩
 
 end Cslib.Complexity.SharpNFA

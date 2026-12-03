@@ -251,6 +251,32 @@ theorem normalize_map {α β : Type} (rho : ℚ) (entries : List (α × ℚ)) (f
     · simpa only [Bool.false_eq_true, ite_false, Functor.map_map, Function.comp_def] using ih
     · simp only [ite_true, ← ih, bind_assoc, pure_bind, List.map_cons]
 
+/-- Thin a concatenation by scanning its two pieces in sequence. -/
+theorem normalize_append {α : Type} (rho : ℚ) (left right : List (α × ℚ)) :
+    normalize rho (left ++ right) = (do
+      let first ← normalize rho left
+      let last ← normalize rho right
+      pure (first ++ last)) := by
+  induction left with
+  | nil => simp [normalize]
+  | cons a tail ih =>
+    simp only [normalize, List.cons_append, List.filterMapM_cons, bind_assoc] at *
+    refine congrArg _ (funext fun keep => ?_)
+    cases keep <;> simp [ih]
+
+/-- At a common prior rate, the retention coins differ only in which record they retain. -/
+theorem normalize_commonPrior {α : Type} (rho prior : ℚ) (entries : List α) :
+    normalize rho (entries.map fun entry => (entry, prior)) =
+      entries.filterMapM (fun entry =>
+        (fun keep => if keep then some entry else none) <$>
+          ProbComp.bernoulliRat (rho / prior)) := by
+  induction entries with
+  | nil => rfl
+  | cons a entries ih =>
+    unfold normalize at ih
+    simp only [normalize, List.map_cons, List.filterMapM_cons, retainCandidate,
+      ← bind_pure_comp, ih]
+
 /-- The normalized extensions have the law of independent retention decisions indexed by the
 positions in the candidate list. Discarding an entry leaves the order of the others intact. -/
 theorem eval_normalize_product {α : Type} (rho : ℚ) (entries : List (α × ℚ)) :
@@ -1895,6 +1921,17 @@ theorem runCore_error_le (x : Instance) (params : SamplerParameters) (p : ℕ)
 /-- Repeat the capped estimator and return the upper median of its estimates. -/
 def estimate (x : Instance) (params : SamplerParameters) (repetitions : ℕ) : ProbComp ℚ :=
   median 0 <$> (List.range repetitions).mapM (fun _ => runCore x params)
+
+/-- The amplified estimator is the upper median of decoded, independent capped core rates. -/
+theorem estimate_from_rates (x : Instance) (params : SamplerParameters) (repetitions : ℕ) :
+    estimate x params repetitions =
+      (fun vals : List (Option Rate) =>
+        let decoded := vals.map fun rate => (rate.map fun p => p.value⁻¹).getD 0
+        (decoded.mergeSort (fun a b => decide (a ≤ b)))[decoded.length / 2]?.getD 0) <$>
+        (List.range repetitions).mapM (fun _ => runCoreRate x params) := by
+  unfold estimate runCore
+  rw [← List.map_mapM, Functor.map_map]
+  rfl
 
 /-- The global-cap sampler schedule for error `1 / p`, using internal rate tolerance
 `1 / (p + 1)`. The block size uses the revised mixed-moment constant from Algorithm 4
