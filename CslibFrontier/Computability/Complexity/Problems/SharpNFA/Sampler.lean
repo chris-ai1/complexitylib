@@ -364,9 +364,11 @@ theorem normalize_two (rho p p' : ℚ) (w w' : List Bool) :
   rw [h, ProbComp.evalRat_bind, Fintype.sum_bool]
   simp [ProbComp.evalRat_map]
 
+private def blockTotal (params : SamplerParameters) (size : ℕ → ℕ) (b : ℕ) : ℕ :=
+  (List.range params.batchSize).foldl (fun acc r => acc + size (b * params.batchSize + r)) 0
+
 private def batchTotals (params : SamplerParameters) (size : ℕ → ℕ) : List ℕ :=
-  (List.range params.batches).map fun b =>
-    (List.range params.batchSize).foldl (fun acc r => acc + size (b * params.batchSize + r)) 0
+  List.ofFn (fun b : Fin params.batches => blockTotal params size b.val)
 
 /-- Estimate the next rate using the median of the integer totals of the replica batches. -/
 def rateOfSamples (params : SamplerParameters) (rho : ℚ) (size : ℕ → ℕ) : ℚ :=
@@ -391,8 +393,9 @@ theorem rateOfSamples_has_bounded_count (params : SamplerParameters) (rho : ℚ)
   let totals := batchTotals params size
   have htotal : ∀ i ∈ totals, i ≤ params.batchSize * bound := by
     intro i hi
-    obtain ⟨b, _, rfl⟩ := List.mem_map.mp hi
-    simpa only [Nat.zero_add, List.length_range] using foldBound b (List.range params.batchSize) 0
+    obtain ⟨b, rfl⟩ := List.mem_ofFn.mp hi
+    simpa only [blockTotal, Nat.zero_add, List.length_range] using
+      foldBound b (List.range params.batchSize) 0
   have hmedian : median 0 totals ≤ params.batchSize * bound := by
     unfold median
     cases h : (totals.mergeSort fun a b => decide (a ≤ b))[totals.length / 2]? with
@@ -842,7 +845,7 @@ private theorem proposeRate_failed_manyBad {x : Instance} (params : SamplerParam
     div_le_div_of_nonneg_right (by exact_mod_cast hle)
       (mul_nonneg (Nat.cast_nonneg _) rho.value_pos.le)
   refine manyBad_of_median_outside 0 _ _ score hscore k totals ?_ ?_
-  · simpa only [totals, batchTotals, List.length_map, List.length_range] using hk
+  · simpa only [totals, batchTotals, List.length_ofFn] using hk
   · intro hm
     have hh := update_inRateRange_of_middleBounds rho hp hc hb hf hm
     simp only [proposeRate, dite_eq_left hb] at hbad
@@ -1552,6 +1555,255 @@ private theorem cubicBlockTail_le (x : Instance) (p : ℕ) :
     _ = d⁻¹ * d := (ENNReal.inv_mul_cancel (a := d) (by positivity) (by finiteness)).symm
     _ ≤ _ := by gcongr
   exact le_mul_of_one_le_left (by positivity) hone
+
+open scoped ENNReal BigOperators in
+private noncomputable def blockDeviation {x : Instance} (params : SamplerParameters) (p count : ℕ)
+    (b : Fin params.batches) (proposal : StateProposal x) : ℝ :=
+  let samples := blockTotal params (fun r => (proposal.staged[r]?.getD []).length) b.val
+  let estimate := (samples : ℝ) / ((params.batchSize : ℝ) * (proposal.prior.value : ℝ))
+  (estimate - count) / ((count : ℝ) / (2 * (p + 1)))
+
+private theorem one_le_abs_blockDeviation_of_bad {x : Instance} (params : SamplerParameters)
+    (p count : ℕ) (hc : 0 < count) (b : Fin params.batches) (proposal : StateProposal x) :
+    let samples := blockTotal params (fun r => (proposal.staged[r]?.getD []).length) b.val
+    let score := (samples : ℚ) / ((params.batchSize : ℚ) * proposal.prior.value)
+    let tol := (1 / (2 * (p + 1)) : ℚ)
+    (score < (1 - tol) * count ∨ (1 + tol) * count < score) →
+      1 ≤ |blockDeviation params p count b proposal| := by
+  dsimp only [blockDeviation]
+  let score := (blockTotal params (fun r => (proposal.staged[r]?.getD []).length) b.val : ℚ) /
+    ((params.batchSize : ℚ) * proposal.prior.value)
+  let c := (count : ℝ) / (2 * ((p : ℝ) + 1))
+  have hcp : (0 : ℝ) < count := by exact_mod_cast hc
+  have hc' : 0 < c := by dsimp [c]; positivity
+  intro hout
+  have hscore : (score : ℝ) =
+      (blockTotal params (fun r => (proposal.staged[r]?.getD []).length) b.val : ℝ) /
+        ((params.batchSize : ℝ) * (proposal.prior.value : ℝ)) := by
+    simp [score]
+  rw [← hscore]
+  change 1 ≤ |((score : ℝ) - count) / c|
+  rw [abs_div, abs_of_pos hc', le_div_iff₀ hc', one_mul]
+  have hshift : (1 / (2 * ((p : ℝ) + 1))) * count = c := by
+    dsimp [c]
+    rw [one_div_mul_eq_div]
+  apply le_abs.mpr
+  rcases hout with hlo | hhi
+  · change score < (1 - 1 / (2 * ((p : ℚ) + 1))) * count at hlo
+    have hm : (score : ℝ) < (↑((1 - 1 / (2 * ((p : ℚ) + 1))) * count : ℚ) : ℝ) :=
+      Rat.cast_lt.mpr hlo
+    push_cast at hm
+    right
+    nlinarith only [hm, hshift]
+  · change (1 + 1 / (2 * ((p : ℚ) + 1))) * count < score at hhi
+    have hm : (↑((1 + 1 / (2 * ((p : ℚ) + 1))) * count : ℚ) : ℝ) < (score : ℝ) :=
+      Rat.cast_lt.mpr hhi
+    push_cast at hm
+    left
+    nlinarith only [hm, hshift]
+
+private def correctedTracePrefix (x : Instance) (p depth : ℕ) : ProbComp (ObservedSamples x) :=
+  let params := cubicParameters x p
+  let start := (⟨initialSamples x (params.batchSize * params.batches), false⟩ : ObservedSamples x)
+  (List.range depth).foldlM (observeLayer x params p true) start
+
+private def correctedProposal (x : Instance) (p depth : ℕ) (q : Fin x.states) :
+    ProbComp (StateProposal x) := do
+  let history ← correctedTracePrefix x p depth
+  proposeState x (cubicParameters x p) (prepareLayer history.core.rows) depth q (fun _ => true)
+
+open Classical in
+open scoped ENNReal BigOperators in
+-- Discharge the rate test from the mixed moment of the actual staged block estimates.
+private theorem correctedProposal_error_le_of_mixedMoment (x : Instance) (p depth : ℕ)
+    (q : Fin x.states) (hp : 0 < p) (hc : 0 < (x.wordsAt (depth + 1) q).card)
+    (hMom :
+      let params := cubicParameters x p
+      let count := (x.wordsAt (depth + 1) q).card
+      let law := ProbComp.eval (correctedProposal x p depth q)
+      ∀ blocks : Finset (Fin params.batches), blocks.card = params.batches / 2 + 1 →
+        (∑' ω, law ω * ∏ b ∈ blocks, ENNReal.ofReal (blockDeviation params p count b ω ^ 2)) ≤
+          (1 / 16 : ℝ≥0∞) ^ (params.batches / 2 + 1)) :
+    (ProbComp.eval (correctedProposal x p depth q)).toOuterMeasure
+      {proposal | inRateRange p (x.wordsAt (depth + 1) q).card proposal.proposed = false} ≤
+      1 / (16 * ((1 : ℝ≥0∞) + (x.length : ℝ≥0∞) * x.states)) := by
+  let params := cubicParameters x p
+  let count := (x.wordsAt (depth + 1) q).card
+  let law := ProbComp.eval (correctedProposal x p depth q)
+  let k := params.batches / 2
+  let dev := blockDeviation (x := x) params p count
+  have hb : 0 < params.batchSize := by
+    change 0 < 128 * (x.length + 1) * (p + 1)^2
+    positivity
+  have hk : params.batches = 2 * k + 1 := by
+    change 8 * Nat.clog 2 (16 * (1 + x.length * x.states)) + 1 =
+      2 * ((8 * Nat.clog 2 (16 * (1 + x.length * x.states)) + 1) / 2) + 1
+    omega
+  have htail := manyLargeDeviations_le_of_mixedMoment law dev (k + 1) hMom
+  rw [Fintype.card_fin] at htail
+  refine (PMF.toOuterMeasure_mono (p := law)
+    (t := {proposal | k + 1 ≤ (Finset.univ.filter fun b => 1 ≤ |dev b proposal|).card}) ?_).trans
+    (htail.trans (cubicBlockTail_le x p))
+  intro proposal h
+  have hs : proposal ∈ law.support := h.2
+  have hbad : inRateRange p count proposal.proposed = false := h.1
+  simp only [law, correctedProposal, ProbComp.eval_bind, PMF.mem_support_bind_iff] at hs
+  obtain ⟨history, hhistory, hlocal⟩ := hs
+  let prepared := prepareLayer history.core.rows
+  have hprior : proposal.prior =
+      predecessorRate x depth q (fun i => (prepared[i.val]?.getD emptySamples).rate) :=
+    (support_proposeState_rate x params prepared depth q _ hlocal).1
+  have hf : (floorRate p count hp hc).value ≤ proposal.prior.value := by
+    rw [hprior]
+    apply predecessorRate_ge_floor x depth p q _ hp hc
+    intro i hi
+    rw [prepareLayer_rate]
+    exact trace_floor x params p depth hp hhistory i hi
+  have hrecipe : proposal = proposeRate params proposal.prior proposal.staged := by
+    simp only [proposeState, ProbComp.eval_map, PMF.mem_support_map_iff] at hlocal
+    obtain ⟨array, _, rfl⟩ := hlocal
+    rfl
+  have hrate : proposal.proposed = (proposeRate params proposal.prior proposal.staged).proposed :=
+    congrArg StateProposal.proposed hrecipe
+  rw [hrate] at hbad
+  have hmany := proposeRate_failed_manyBad params proposal.prior proposal.staged hp hc hb hk hf hbad
+  dsimp only at hmany
+  rw [batchTotals, List.countP_ofFn] at hmany
+  refine hmany.trans (Finset.card_le_card ?_)
+  intro b hb'
+  simp only [Finset.mem_filter, Finset.mem_univ, true_and, decide_eq_true_eq] at hb' ⊢
+  exact one_le_abs_blockDeviation_of_bad params p count hc b proposal hb'
+
+section
+open scoped ENNReal BigOperators
+
+private def failureIndicator {x : Instance} (current : ObservedSamples x) : ℝ≥0∞ :=
+  if current.failed then 1 else 0
+
+private noncomputable def localProposalError (x : Instance) (params : SamplerParameters)
+    (p depth : ℕ) (prepared : Array (StateSamples (Extension x))) (q : Fin x.states) : ℝ≥0∞ :=
+  (ProbComp.eval (proposeState x params prepared depth q (fun _ => true))).toOuterMeasure
+    {proposal | inRateRange p (x.wordsAt (depth + 1) q).card proposal.proposed = false}
+
+private theorem observeStep_failure_le (x : Instance) (params : SamplerParameters)
+    (prepared : Array (StateSamples (Extension x))) (p depth : ℕ) (correct : Bool)
+    (current : ObservedSamples x) (q : Fin x.states) :
+    ProbComp.expect (observeStep x params prepared p depth correct current q) failureIndicator ≤
+      failureIndicator current + localProposalError x params p depth prepared q := by
+  let staged := proposeState x params prepared depth q (fun _ => true)
+  let bad (proposal : StateProposal x) :=
+    inRateRange p (x.wordsAt (depth + 1) q).card proposal.proposed = false
+  let flag (proposal : StateProposal x) : ℝ≥0∞ := if bad proposal then 1 else 0
+  have he : ProbComp.expect staged flag = localProposalError x params p depth prepared q := by
+    simp only [ProbComp.expect, localProposalError, PMF.toOuterMeasure_apply, staged, flag, bad,
+      Set.indicator, Set.mem_ofPred_eq, mul_ite, mul_one, mul_zero]
+    refine tsum_congr fun proposal => ?_
+    by_cases h : bad proposal <;> simp [bad] at h <;> simp [h]
+  simp only [observeStep, ProbComp.expect_bind, ProbComp.expect_pure, failureIndicator,
+]
+  conv_rhs => rw [← he, ← ProbComp.expect_const staged (if current.failed then 1 else 0),
+    ← ProbComp.expect_add]
+  apply ProbComp.expect_mono
+  intro proposal
+  dsimp only [flag, bad]
+  cases current.failed <;>
+    cases inRateRange p (x.wordsAt (depth + 1) q).card proposal.proposed <;> simp
+
+private theorem observeRows_failure_le (x : Instance) (params : SamplerParameters)
+    (prepared : Array (StateSamples (Extension x))) (p depth : ℕ)
+    (states : List (Fin x.states)) (current : ObservedSamples x) :
+    ProbComp.expect (states.foldlM (observeStep x params prepared p depth true) current)
+        failureIndicator ≤
+      failureIndicator current +
+        (states.map (localProposalError x params p depth prepared)).sum := by
+  induction states generalizing current with
+  | nil => simp
+  | cons q states ih =>
+    rw [List.foldlM_cons, ProbComp.expect_bind]
+    refine (ProbComp.expect_mono fun next => ih next).trans ?_
+    rw [ProbComp.expect_add, ProbComp.expect_const, List.map_cons, List.sum_cons, ← add_assoc]
+    exact add_le_add_left (observeStep_failure_le x params prepared p depth true current q) _
+
+private theorem correctedTrace_successor (x : Instance) (p depth : ℕ) :
+    correctedTracePrefix x p (depth + 1) = correctedTracePrefix x p depth >>=
+      (observeLayer x (cubicParameters x p) p true · depth) := by
+  simp only [correctedTracePrefix, List.range_succ, List.foldlM_append, List.foldlM_cons,
+    List.foldlM_nil, bind_pure]
+
+private theorem correctedTrace_failure_le (x : Instance) (p depth : ℕ) (bound : ℝ≥0∞)
+    (h : ∀ i < depth, ∀ q : Fin x.states,
+      (ProbComp.eval (correctedProposal x p i q)).toOuterMeasure
+        {proposal | inRateRange p (x.wordsAt (i + 1) q).card proposal.proposed = false} ≤ bound) :
+    ProbComp.expect (correctedTracePrefix x p depth) failureIndicator ≤
+      (depth : ℝ≥0∞) * x.states * bound := by
+  induction depth with
+  | zero => simp [correctedTracePrefix, failureIndicator]
+  | succ depth ih =>
+    let params := cubicParameters x p
+    let history := correctedTracePrefix x p depth
+    let vote (current : ObservedSamples x) (q : Fin x.states) :=
+      localProposalError x params p depth (prepareLayer current.core.rows) q
+    have hmean (q : Fin x.states) : ProbComp.expect history (fun current => vote current q) ≤
+        bound := by
+      have hh := h depth (Nat.lt_succ_self _) q
+      simpa only [correctedProposal, ProbComp.eval_bind, PMF.toOuterMeasure_bind_apply,
+        ProbComp.expect, vote, correctedTracePrefix, localProposalError, params, history] using hh
+    rw [correctedTrace_successor, ProbComp.expect_bind]
+    have hlocal (current : ObservedSamples x) :
+        ProbComp.expect (observeLayer x params p true current depth) failureIndicator ≤
+          failureIndicator current + ∑ q, vote current q := by
+      simpa only [observeLayer, vote, ← List.ofFn_id, List.map_ofFn, List.sum_ofFn,
+        id_eq, Function.comp_def, failureIndicator] using
+        observeRows_failure_le x params (prepareLayer current.core.rows) p depth
+          (List.finRange x.states) ⟨⟨#[], current.core.total⟩, current.failed⟩
+    refine (ProbComp.expect_mono hlocal).trans ?_
+    rw [ProbComp.expect_add]
+    have hsum : ProbComp.expect history (fun current => ∑ q, vote current q) =
+        ∑ q, ProbComp.expect history (fun current => vote current q) := by
+      simp only [ProbComp.expect, Finset.mul_sum]
+      rw [Summable.tsum_finsetSum (fun _ _ => CompleteLattice.summable)]
+    rw [hsum]
+    calc
+      _ ≤ (depth : ℝ≥0∞) * x.states * bound + ∑ _q : Fin x.states, bound :=
+        add_le_add (ih fun i hi => h i (hi.trans (Nat.lt_succ_self _)))
+          (Finset.sum_le_sum fun q _ => hmean q)
+      _ = _ := by simp [Nat.cast_succ, add_mul, nsmul_eq_mul]
+
+-- The corrected run's failure event is the union of its proposal errors across the unrolling.
+private theorem runObserved_failed_le_of_mixedMoment (x : Instance) (p : ℕ) (hp : 0 < p)
+    (hMom :
+      let params := cubicParameters x p
+      ∀ depth < x.length, ∀ q : Fin x.states, 0 < (x.wordsAt (depth + 1) q).card →
+        let count := (x.wordsAt (depth + 1) q).card
+        let law := ProbComp.eval (correctedProposal x p depth q)
+        ∀ blocks : Finset (Fin params.batches), blocks.card = params.batches / 2 + 1 →
+          (∑' ω, law ω * ∏ b ∈ blocks, ENNReal.ofReal (blockDeviation params p count b ω ^ 2)) ≤
+            (1 / 16 : ℝ≥0∞) ^ (params.batches / 2 + 1)) :
+    ((ProbComp.eval (runObserved x (cubicParameters x p) p true)).map ObservedResult.failed)
+      true ≤ 1 / 16 := by
+  let bound := 1 / (16 * ((1 : ℝ≥0∞) + (x.length : ℝ≥0∞) * x.states))
+  have hprob :
+      ((ProbComp.eval (runObserved x (cubicParameters x p) p true)).map ObservedResult.failed)
+        true = ProbComp.expect (correctedTracePrefix x p x.length) failureIndicator := by
+    simp only [runObserved, rateTrace, correctedTracePrefix, ProbComp.eval_map, PMF.map_comp,
+      PMF.map_apply, Function.comp_def, ProbComp.expect]
+    refine tsum_congr fun current => ?_
+    cases h : current.failed <;> simp [h, failureIndicator]
+  rw [hprob]
+  refine (correctedTrace_failure_le x p x.length bound ?_).trans ?_
+  · intro depth hd q
+    by_cases hc : 0 < (x.wordsAt (depth + 1) q).card
+    · exact correctedProposal_error_le_of_mixedMoment x p depth q hp hc (hMom depth hd q hc)
+    · have hzero : (x.wordsAt (depth + 1) q).card = 0 := Nat.eq_zero_of_not_pos hc
+      simp [inRateRange, hzero, bound]
+  let z := (x.length : ℝ≥0∞) * x.states
+  change z * (1 / (16 * (1 + z))) ≤ 1 / 16
+  rw [one_div, ← div_eq_mul_inv, ENNReal.div_le_iff_le_mul (Or.inl (by positivity))
+    (Or.inl (by finiteness)), one_div, ← mul_assoc, mul_comm (16 : ℝ≥0∞)⁻¹,
+    ENNReal.mul_inv_cancel (a := 16) (by positivity) (by finiteness), one_mul]
+  exact le_add_self
+
+end
 
 /-- Run the global-cap sampler at inverse error `p` and confidence parameter `t`,
 with target failure probability `2⁻ᵗ`. The output is the upper median of independent cores. -/
