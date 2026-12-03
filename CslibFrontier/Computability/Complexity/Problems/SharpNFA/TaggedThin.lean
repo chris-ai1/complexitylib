@@ -146,7 +146,7 @@ private theorem thinTaggedBody_law {w : ℕ} (p q : Rate) (x : Data 17)
   · simp [Data.set_regs]
 
 /-- The selected reference IDs in scan order, given the witness comparisons. -/
-def witnessReferences : ℕ → List Bool → List ℕ
+@[expose] def witnessReferences : ℕ → List Bool → List ℕ
   | _, [] => []
   | first, flag :: flags =>
     if flag then first :: witnessReferences (first + 1) flags
