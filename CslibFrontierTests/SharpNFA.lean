@@ -80,6 +80,14 @@ open WordRAM
 
 private def ratioInput : Data 8 := ⟨![1, 3, 2, 3, 0, 0, 0, 0], fun _ => 0⟩
 
+example : ∃ y, ExecWithin 3 Rate.smallerCode
+    (⟨![2, 3, 1, 2, 0, 0], fun _ => 0⟩ : Data 6) y 5 ∧ y.regs 0 = 1 ∧ y.regs 1 = 2 := by
+  let first : Rate := ⟨2, 3, by decide, by decide⟩
+  let second : Rate := ⟨1, 2, by decide, by decide⟩
+  obtain ⟨y, hy, _, hn, hd⟩ := Rate.smallerCode_spec (w := 3) first second
+    ⟨![2, 3, 1, 2, 0, 0], fun _ => 0⟩ rfl rfl rfl rfl (by decide +kernel) (by decide +kernel)
+  exact ⟨y, hy, hn.trans (by decide +kernel), hd.trans (by decide +kernel)⟩
+
 example :
     (evalRand 3 (Rate.ratioCoin.program 7) 9 ⟨0, ratioInput⟩).map RandCfg.accepts =
       ProbComp.eval (ProbComp.bernoulliRat (1 / 2)) := by

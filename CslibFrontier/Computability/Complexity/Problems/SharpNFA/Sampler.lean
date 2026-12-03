@@ -82,12 +82,13 @@ private def emptySamples {α : Type} : StateSamples α := ⟨Rate.one, #[]⟩
 private def median {α : Type} [LinearOrder α] (fallback : α) (values : List α) : α :=
   (values.mergeSort (fun a b => decide (a ≤ b)))[values.length / 2]?.getD fallback
 
-private theorem manyBad_of_median_outside {α : Type} [LinearOrder α]
-    (fallback lo hi : α) (n : ℕ) (values : List α) (hlen : values.length = 2 * n + 1)
-    (hout : median fallback values ∉ Set.Icc lo hi) :
-    n + 1 ≤ values.countP (fun a => decide (a < lo ∨ hi < a)) := by
+private theorem manyBad_of_median_outside {α β : Type} [LinearOrder α] [LinearOrder β]
+    (fallback : α) (lo hi : β) (score : α → β) (hscore : Monotone score)
+    (n : ℕ) (values : List α) (hlen : values.length = 2 * n + 1)
+    (hout : score (median fallback values) ∉ Set.Icc lo hi) :
+    n + 1 ≤ values.countP (fun a => decide (score a < lo ∨ hi < score a)) := by
   let sorted := values.mergeSort (fun a b => decide (a ≤ b))
-  let bad (a : α) : Bool := decide (a < lo ∨ hi < a)
+  let bad (a : α) : Bool := decide (score a < lo ∨ hi < score a)
   have hslen : sorted.length = 2 * n + 1 := (List.length_mergeSort values).trans hlen
   have hrank : n < sorted.length := by omega
   have hmedian : median fallback values = sorted[n] := by
@@ -118,7 +119,7 @@ private theorem manyBad_of_median_outside {α : Type} [LinearOrder α]
     have hle : sorted[i] ≤ sorted[n] :=
       if h : i = n then by subst i; exact le_rfl
       else hsorted.rel_getElem_of_lt (by omega) hrank (lt_of_le_of_ne hind h)
-    exact decide_eq_true (Or.inl (hle.trans_lt hlo))
+    exact decide_eq_true (Or.inl ((hscore hle).trans_lt hlo))
   · have hsize : (sorted.drop n).length = n + 1 := by rw [List.length_drop]; omega
     refine hcount (List.drop_sublist _ _) hsize ?_
     intro a ha
@@ -127,7 +128,7 @@ private theorem manyBad_of_median_outside {α : Type} [LinearOrder α]
     have hle : sorted[n] ≤ sorted[n + i] :=
       if h : i = 0 then by subst i; simp
       else hsorted.rel_getElem_of_lt hrank (by omega) (by omega)
-    exact decide_eq_true (Or.inr (hhi.trans_le hle))
+    exact decide_eq_true (Or.inr (hhi.trans_le (hscore hle)))
 
 private def prepareLayer {x : Instance} (prev : Array (StateSamples (PrefixSample x))) :
     Array (StateSamples (Extension x)) :=
@@ -282,11 +283,12 @@ theorem normalize_sublist {α : Type} (rho : ℚ) (entries : List (α × ℚ))
       exact (ih htail).cons_cons _
 
 open scoped ENNReal in
-/-- The expected number of survivors is the sum of the retention probabilities. -/
-private theorem expect_normalize_length {α : Type} (rho : ℚ) (entries : List (α × ℚ)) :
-    ProbComp.expect (normalize rho entries) (fun samples => (samples.length : ℝ≥0∞)) =
+-- A survivor contributes its score with the probability of its retention coin.
+private theorem expect_normalize_sum {α : Type} (rho : ℚ) (entries : List (α × ℚ))
+    (score : α → ℝ≥0∞) :
+    ProbComp.expect (normalize rho entries) (fun samples => (samples.map score).sum) =
       (entries.map fun entry =>
-        ProbComp.eval (ProbComp.bernoulliRat (rho / entry.2)) true).sum := by
+        ProbComp.eval (ProbComp.bernoulliRat (rho / entry.2)) true * score entry.1).sum := by
   induction entries with
   | nil => simp [normalize]
   | cons entry entries ih =>
@@ -295,37 +297,34 @@ private theorem expect_normalize_length {α : Type} (rho : ℚ) (entries : List 
         let retain ← coin
         let tail ← normalize rho entries
         pure (if retain then entry.1 :: tail else tail)) := by
-      simp only [normalize, List.filterMapM_cons, retainCandidate, bind_assoc,
-        pure_bind, coin]
+      simp only [normalize, List.filterMapM_cons, retainCandidate, bind_assoc, pure_bind, coin]
       refine congrArg _ (funext fun keep => ?_)
       cases keep <;> simp
     rw [hsplit, ProbComp.expect_bind]
-    have hlen (keep : Bool) :
+    have hsum (keep : Bool) :
         (ProbComp.expect (normalize rho entries) fun samples =>
-          ((if keep then entry.1 :: samples else samples).length : ℝ≥0∞)) =
-        ProbComp.expect (normalize rho entries) (fun samples => (samples.length : ℝ≥0∞)) +
-          if keep then 1 else 0 := by
+          ((if keep then entry.1 :: samples else samples).map score).sum) =
+        ProbComp.expect (normalize rho entries) (fun samples => (samples.map score).sum) +
+          if keep then score entry.1 else 0 := by
       cases keep
       · simp
-      · simp only [ite_true, List.length_cons, Nat.cast_add, Nat.cast_one]
-        rw [ProbComp.expect_add, ProbComp.expect_const]
-    simp only [ProbComp.expect_bind, ProbComp.expect_pure, hlen, ProbComp.expect_add,
+      · simp only [ite_true, List.map_cons, List.sum_cons, ProbComp.expect_add,
+          ProbComp.expect_const, add_comm]
+    simp only [ProbComp.expect_bind, ProbComp.expect_pure, hsum, ProbComp.expect_add,
       ProbComp.expect_const, ih, List.map_cons, List.sum_cons]
     rw [add_comm]
     congr 1
     simp [ProbComp.expect, tsum_fintype, coin]
 
 open scoped ENNReal in
-/-- At admissible thinning rates, expectation of the rescaled length transfers one inverse
-rate weight per incoming candidate, even if the candidates carry different prior rates. -/
-private theorem expect_normalize_weighted_length {α : Type} (rho : ℚ) (entries : List (α × ℚ))
-    (hρ : 0 < rho) (hprior : ∀ entry ∈ entries, rho ≤ entry.2) :
+-- Dividing the score by the new rate cancels the Bernoulli thinning ratio.
+private theorem expect_normalize_weighted_sum {α : Type} (rho : ℚ) (entries : List (α × ℚ))
+    (score : α → ℝ≥0∞) (hρ : 0 < rho) (hprior : ∀ entry ∈ entries, rho ≤ entry.2) :
     ProbComp.expect (normalize rho entries)
-        (fun samples => (samples.length : ℝ≥0∞) / ENNReal.ofReal (rho : ℝ)) =
-      (entries.map fun entry => (ENNReal.ofReal (entry.2 : ℝ))⁻¹).sum := by
+        (fun samples => (samples.map score).sum / ENNReal.ofReal (rho : ℝ)) =
+      (entries.map fun entry => score entry.1 / ENNReal.ofReal (entry.2 : ℝ)).sum := by
   simp only [div_eq_mul_inv]
-  simp only [ProbComp.expect_mul_right, expect_normalize_length,
-    ← List.sum_map_mul_right]
+  simp only [expect_normalize_sum, ← List.sum_map_mul_right]
   congr 1
   apply List.map_congr_left
   intro entry he
@@ -334,9 +333,13 @@ private theorem expect_normalize_weighted_length {α : Type} (rho : ℚ) (entrie
   have hhi : rho / entry.2 ≤ 1 := (div_le_one hp).mpr (hprior entry he)
   rw [← ENNReal.ofReal_toReal (PMF.apply_ne_top _ _),
     ProbComp.toReal_eval_bernoulliRat_true_of_mem_Icc hlo hhi,
-    Rat.cast_div, ENNReal.ofReal_div_of_pos (by exact_mod_cast hp), div_eq_mul_inv,
-    mul_right_comm, ENNReal.mul_inv_cancel (ENNReal.ofReal_ne_zero_iff.mpr (by exact_mod_cast hρ))
-      ENNReal.ofReal_ne_top, one_mul]
+    Rat.cast_div, ENNReal.ofReal_div_of_pos (by exact_mod_cast hp), div_eq_mul_inv]
+  calc
+    _ = (ENNReal.ofReal (rho : ℝ) * (ENNReal.ofReal (rho : ℝ))⁻¹) *
+        (score entry.1 * (ENNReal.ofReal (entry.2 : ℝ))⁻¹) := by ac_rfl
+    _ = _ := by
+      rw [ENNReal.mul_inv_cancel (ENNReal.ofReal_ne_zero_iff.mpr (by exact_mod_cast hρ))
+        ENNReal.ofReal_ne_top, one_mul]
 
 /-- On two candidates, the probability of retaining both is the product of their individual
 coin probabilities. In particular, two extensions of one prefix use separate draws. -/
@@ -549,14 +552,15 @@ private theorem eval_proposeState_replica (x : Instance) (params : SamplerParame
 
 open scoped ENNReal in
 -- With the estimated rate fixed, final thinning preserves the rescaled expected size.
-private theorem StateProposal.expect_finish_replica {x : Instance} (proposal : StateProposal x)
-    (rate : Rate) (r : Fin proposal.staged.size) (hle : rate.value ≤ proposal.prior.value) :
+private theorem StateProposal.expect_finish_score {x : Instance} (proposal : StateProposal x)
+    (rate : Rate) (r : Fin proposal.staged.size) (score : PrefixSample x → ℝ≥0∞)
+    (hle : rate.value ≤ proposal.prior.value) :
     ProbComp.expect (proposal.finish rate)
-        (fun row => (((row.replicas[r.val]?.getD []).length : ℕ) : ℝ≥0∞) /
+        (fun row => ((row.replicas[r.val]?.getD []).map score).sum /
           ENNReal.ofReal (rate.value : ℝ)) =
-      (proposal.staged[r.val].length : ℝ≥0∞) / ENNReal.ofReal (proposal.prior.value : ℝ) := by
+      (proposal.staged[r.val].map score).sum / ENNReal.ofReal (proposal.prior.value : ℝ) := by
   let weight (samples : List (PrefixSample x)) :=
-    (samples.length : ℝ≥0∞) / ENNReal.ofReal (rate.value : ℝ)
+    (samples.map score).sum / ENNReal.ofReal (rate.value : ℝ)
   let entries := proposal.staged[r.val].map fun sample => (sample, proposal.prior.value)
   have he : ProbComp.expect (proposal.finish rate)
       (fun row => weight (row.replicas[r.val]?.getD [])) =
@@ -566,9 +570,8 @@ private theorem StateProposal.expect_finish_replica {x : Instance} (proposal : S
     rw [ProbComp.eval_map, proposal.eval_finish_replica rate r]
   change ProbComp.expect (proposal.finish rate)
     (fun row => weight (row.replicas[r.val]?.getD [])) = _
-  rw [he, expect_normalize_weighted_length rate.value entries rate.value_pos]
-  · simp [entries, List.map_map, Function.comp_def, List.map_const', List.sum_replicate,
-      nsmul_eq_mul, div_eq_mul_inv]
+  rw [he, expect_normalize_weighted_sum rate.value entries score rate.value_pos]
+  · simp only [entries, List.map_map, Function.comp_def, div_eq_mul_inv, List.sum_map_mul_right]
   · intro entry hentry
     obtain ⟨_, _, rfl⟩ := List.mem_map.mp hentry
     exact hle
@@ -713,6 +716,13 @@ def runCore (x : Instance) (params : SamplerParameters) : ProbComp ℚ := do
   let last ← (List.range x.length).foldlM (sampleLayer x params) (initial.trim params.sampleCap)
   return (last.map (finalEstimate x)).getD 0
 
+/-- The reachability precheck returns the exact count on an empty accepted slice. -/
+theorem runCore_of_count_zero (x : Instance) (params : SamplerParameters)
+    (h : acceptedWordCount x = 0) : runCore x params = pure 0 := by
+  have he : x.reachableAtLength x.length x.accept = false := Bool.eq_false_of_not_eq_true
+    (fun hreach => (Nat.ne_of_gt ((acceptedWordCount_pos_iff x).mpr hreach)) h)
+  simp [runCore, he]
+
 /-- The implementation can stop at the first state that reaches the cap. Its output law equals
 that of an uninterrupted run with every cap breach replaced by zero. -/
 theorem eval_runCore (x : Instance) (params : SamplerParameters)
@@ -748,6 +758,95 @@ private def inRateRange (p count : ℕ) (proposed : Rate) : Bool :=
   if count = 0 then true else
     decide (p * proposed.den ≤ proposed.num * ((p + 1) * count) ∧
       proposed.num * ((p + 1) * count) ≤ (p + 2) * proposed.den)
+
+private theorem update_inRateRange_of_middleBounds {p count beta middle : ℕ} (rho : Rate)
+    (hp : 0 < p) (hc : 0 < count) (hb : 0 < beta)
+    (hf : (floorRate p count hp hc).value ≤ rho.value)
+    (hmid : ((middle : ℚ) / ((beta : ℚ) * rho.value)) ∈
+      Set.Icc ((1 - (1 / (2 * (p + 1)) : ℚ)) * count)
+        ((1 + (1 / (2 * (p + 1)) : ℚ)) * count)) :
+    inRateRange p count (rho.update beta middle hb) = true := by
+  let L : ℚ := (p : ℚ) / ((p + 1) * count)
+  let U : ℚ := ((p : ℚ) + 2) / ((p + 1) * count)
+  let sigma : ℚ := 1 / ((p : ℚ) + 1)
+  let Y : ℚ := middle / ((beta : ℚ) * rho.value)
+  let rate := rho.update beta middle hb
+  have hpQ : (0 : ℚ) < p := by exact_mod_cast hp
+  have hcQ : (0 : ℚ) < count := by exact_mod_cast hc
+  have hσ : 0 < sigma := by dsimp [sigma]; positivity
+  have hσle : sigma ≤ 1 := by
+    exact (div_le_one (by positivity)).mpr (by linarith)
+  have hσlt : sigma < 1 := by
+    exact (div_lt_one (by positivity)).mpr (by linarith)
+  have hL : 0 < L := by dsimp [L]; positivity
+  have hU : 0 < U := by dsimp [U]; positivity
+  have hmid' : (1 - sigma / 2) * count ≤ Y ∧ Y ≤ (1 + sigma / 2) * count := by
+    have hh : sigma / 2 = 1 / (2 * ((p : ℚ) + 1)) := by
+      dsimp [sigma]
+      field_simp
+    simpa only [hh, Y, Set.mem_Icc] using hmid
+  have hinv : rate.value⁻¹ = max rho.value⁻¹ Y := by
+    change (rho.update beta middle hb).value⁻¹ = max rho.value⁻¹ Y
+    rw [Rate.update_value, rateOfCount_inv rho.value_pos hb]
+  have hLU : L = (1 - sigma) / count ∧ U = (1 + sigma) / count := by
+    constructor <;> dsimp only [L, U, sigma] <;> field_simp <;> ring
+  have hLf : (floorRate p count hp hc).value = L := by
+    simp [Rate.value, floorRate, L]
+  have hrho : rho.value⁻¹ ≤ L⁻¹ := (inv_le_inv₀ rho.value_pos hL).mpr (hLf ▸ hf)
+  have hlow : L ≤ rate.value := by
+    apply (inv_le_inv₀ rate.value_pos hL).mp
+    rw [hinv, max_le_iff]
+    refine ⟨hrho, hmid'.2.trans ?_⟩
+    rw [hLU.1, inv_div, le_div_iff₀ (sub_pos.mpr hσlt)]
+    have hh : (1 + sigma / 2) * (1 - sigma) ≤ 1 := by nlinarith
+    calc
+      _ = ((1 + sigma / 2) * (1 - sigma)) * count := by ring
+      _ ≤ _ := by simpa using mul_le_mul_of_nonneg_right hh hcQ.le
+  have hhigh : rate.value ≤ U := by
+    apply (inv_le_inv₀ hU rate.value_pos).mp
+    rw [hinv, hLU.2, inv_div]
+    refine (show (count : ℚ) / (1 + sigma) ≤ (1 - sigma / 2) * count from ?_).trans
+      (hmid'.1.trans (le_max_right _ _))
+    apply (div_le_iff₀ (by linarith)).2
+    have hh : 1 ≤ (1 - sigma / 2) * (1 + sigma) := by
+      nlinarith [mul_nonneg hσ.le (sub_nonneg.mpr hσle)]
+    calc
+      _ ≤ ((1 - sigma / 2) * (1 + sigma)) * count := by
+        simpa using mul_le_mul_of_nonneg_right hh hcQ.le
+      _ = _ := by ring
+  simp only [inRateRange, ite_eq_right hc.ne', decide_eq_true_eq]
+  have hden : 0 < ((p : ℚ) + 1) * count := by positivity
+  have hrate : (0 : ℚ) < rate.den := by exact_mod_cast rate.den_pos
+  refine ⟨?_, ?_⟩
+  · have hh := (div_le_div_iff₀ hden hrate).mp hlow
+    exact_mod_cast hh
+  · have hh := (div_le_div_iff₀ hrate hden).mp hhigh
+    exact_mod_cast hh
+
+-- If the retained block totals put their scaled median in range, the rate update cannot
+-- be the first failing proposal. Thus a failure requires a strict majority of bad blocks.
+private theorem proposeRate_failed_manyBad {x : Instance} (params : SamplerParameters) (rho : Rate)
+    (staged : Array (List (PrefixSample x))) {p count k : ℕ}
+    (hp : 0 < p) (hc : 0 < count) (hb : 0 < params.batchSize) (hk : params.batches = 2 * k + 1)
+    (hf : (floorRate p count hp hc).value ≤ rho.value)
+    (hbad : inRateRange p count (proposeRate params rho staged).proposed = false) :
+    let totals := batchTotals params fun r => (staged[r]?.getD []).length
+    let score := fun count : ℕ => (count : ℚ) / ((params.batchSize : ℚ) * rho.value)
+    let tol := (1 / (2 * (p + 1)) : ℚ)
+    k + 1 ≤ totals.countP (fun c =>
+      decide (score c < (1 - tol) * count ∨ (1 + tol) * count < score c)) := by
+  dsimp only
+  let totals := batchTotals params fun r => (staged[r]?.getD []).length
+  let score := fun count : ℕ => (count : ℚ) / ((params.batchSize : ℚ) * rho.value)
+  have hscore : Monotone score := fun _ _ hle =>
+    div_le_div_of_nonneg_right (by exact_mod_cast hle)
+      (mul_nonneg (Nat.cast_nonneg _) rho.value_pos.le)
+  refine manyBad_of_median_outside 0 _ _ score hscore k totals ?_ ?_
+  · simpa only [totals, batchTotals, List.length_map, List.length_range] using hk
+  · intro hm
+    have hh := update_inRateRange_of_middleBounds rho hp hc hb hf hm
+    simp only [proposeRate, dite_eq_left hb] at hbad
+    exact Bool.false_ne_true (hbad.symm.trans hh)
 
 private def repairRate (p count : ℕ) (proposed : Rate) : Rate :=
   if hp : 0 < p then
@@ -819,16 +918,17 @@ private theorem support_proposeState_rate (x : Instance) (params : SamplerParame
   · exact le_rfl
 
 open scoped ENNReal in
-private noncomputable def replicaMass {x : Instance} (r : ℕ) (row : StateSamples (PrefixSample x)) :
-    ℝ≥0∞ :=
-  ((row.replicas[r]?.getD []).length : ℝ≥0∞) / ENNReal.ofReal (row.rate.value : ℝ)
+private noncomputable def replicaScore {x : Instance} (r : ℕ)
+    (score : PrefixSample x → ℝ≥0∞) (row : StateSamples (PrefixSample x)) : ℝ≥0∞ :=
+  ((row.replicas[r]?.getD []).map score).sum / ENNReal.ofReal (row.rate.value : ℝ)
 
 open scoped ENNReal in
--- A rate chosen using the staged samples may be used for final thinning. The rescaled count's
--- conditional mean still equals the total inverse-rate weight of the incoming candidates.
-private theorem expect_propose_finish_mass (x : Instance) (params : SamplerParameters)
+-- A rate chosen using the staged samples may be used for final thinning. The rescaled score's
+-- conditional mean still equals the sum of inverse-rate-weighted scores of the incoming candidates.
+private theorem expect_propose_finish_score (x : Instance) (params : SamplerParameters)
     (prev : Array (StateSamples (PrefixSample x))) (depth : ℕ) (j : Fin x.states)
-    (r : Fin (params.batchSize * params.batches)) (selectRate : StateProposal x → Rate)
+    (r : Fin (params.batchSize * params.batches)) (score : PrefixSample x → ℝ≥0∞)
+    (selectRate : StateProposal x → Rate)
     (hdepth : ∀ (i : Fin x.states) (sample : PrefixSample x),
       sample ∈ (((prev[i.val]?.getD emptySamples).replicas)[r.val]?.getD []) →
         sample.word.length = depth)
@@ -837,18 +937,18 @@ private theorem expect_propose_finish_mass (x : Instance) (params : SamplerParam
       (selectRate proposal).value ≤ proposal.prior.value) :
     ProbComp.expect (do
       let proposal ← proposeState x params (prepareLayer prev) depth j (fun _ => true)
-      proposal.finish (selectRate proposal)) (replicaMass r.val) =
+      proposal.finish (selectRate proposal)) (replicaScore r.val score) =
       ((candidates x j (prepareLayer prev) r.val).map
-        fun entry => (ENNReal.ofReal (entry.2 : ℝ))⁻¹).sum := by
+        fun entry => score entry.1 / ENNReal.ofReal (entry.2 : ℝ)).sum := by
   let prepared := prepareLayer prev
   let stage := proposeState x params prepared depth j (fun _ => true)
   let rho := predecessorRate x depth j (fun i => (prepared[i.val]?.getD emptySamples).rate)
   let mass (samples : List (PrefixSample x)) :=
-    (samples.length : ℝ≥0∞) / ENNReal.ofReal (rho.value : ℝ)
+    (samples.map score).sum / ENNReal.ofReal (rho.value : ℝ)
   rw [ProbComp.expect_bind]
   have hfirst : ProbComp.expect stage
       (fun proposal =>
-        ProbComp.expect (proposal.finish (selectRate proposal)) (replicaMass r.val)) =
+        ProbComp.expect (proposal.finish (selectRate proposal)) (replicaScore r.val score)) =
       ProbComp.expect stage (fun proposal => mass (proposal.staged[r.val]?.getD [])) := by
     refine ProbComp.expect_congr_on_support fun proposal hproposal => ?_
     have hs : proposal ∈ (ProbComp.eval stage).support := ProbComp.support_eval _ ▸ hproposal
@@ -860,17 +960,17 @@ private theorem expect_propose_finish_mass (x : Instance) (params : SamplerParam
       simp [proposeRate]
     let i : Fin proposal.staged.size := ⟨r.val, hsize.symm ▸ r.isLt⟩
     let rate := selectRate proposal
-    have hrate : ProbComp.expect (proposal.finish rate) (replicaMass r.val) =
+    have hrate : ProbComp.expect (proposal.finish rate) (replicaScore r.val score) =
         ProbComp.expect (proposal.finish rate) (fun row =>
-          ((row.replicas[i.val]?.getD []).length : ℝ≥0∞) / ENNReal.ofReal (rate.value : ℝ)) := by
+          ((row.replicas[i.val]?.getD []).map score).sum / ENNReal.ofReal (rate.value : ℝ)) := by
       refine ProbComp.expect_congr_on_support fun row hrow => ?_
       have hr : row ∈ (ProbComp.eval (proposal.finish rate)).support :=
         ProbComp.support_eval _ ▸ hrow
       rw [StateProposal.eval_finish, PMF.mem_support_map_iff] at hr
       obtain ⟨_, _, rfl⟩ := hr
       rfl
-    rw [hrate, proposal.expect_finish_replica rate i (hselect proposal hs), hprior]
-    change _ = ((proposal.staged[r.val]?.getD []).length : ℝ≥0∞) /
+    rw [hrate, proposal.expect_finish_score rate i score (hselect proposal hs), hprior]
+    change _ = ((proposal.staged[r.val]?.getD []).map score).sum /
         ENNReal.ofReal (rho.value : ℝ)
     rw [Array.getElem?_eq_getElem i.isLt, Option.getD_some]
   change ProbComp.expect stage _ = _
@@ -881,7 +981,7 @@ private theorem expect_propose_finish_mass (x : Instance) (params : SamplerParam
     rw [ProbComp.eval_map, eval_proposeState_replica x params prepared depth j (fun _ => true) r]
     rfl
   rw [he]
-  exact expect_normalize_weighted_length rho.value _ rho.value_pos fun entry hentry =>
+  exact expect_normalize_weighted_sum rho.value _ score rho.value_pos fun entry hentry =>
     prior_le_candidate depth j prev r.val hdepth hentry
 
 -- The floor respects both the stable lower bound and the upper bound required by thinning.
@@ -1360,6 +1460,99 @@ def cubicParameters (x : Instance) (p : ℕ) : SamplerParameters :=
   let batches := 8 * Nat.clog 2 (16 * states) + 1
   ⟨batchSize, batches, 32 * batchSize * batches * states⟩
 
+/-- The global sample budget times the quadratic cache cost per sample and the number of
+outer repetitions has the cubic dependence on the state count. -/
+theorem cubicParameters_scaledCap_le (x : Instance) (p t : ℕ)
+    (hn : 0 < x.length) (hp : 0 < p) :
+    (cubicParameters x p).sampleCap * x.states ^ 2 * (8 * t + 1) ≤
+      33554432 * x.length ^ 2 * x.states ^ 3 * p ^ 2 *
+        Nat.clog 2 (2 * x.length * x.states) * (t + 1) := by
+  let n := x.length
+  let m := x.states
+  let s := 1 + n * m
+  let l := Nat.clog 2 (2 * n * m)
+  have hm : 0 < m := (Nat.zero_le _).trans_lt x.start.isLt
+  have hn : 0 < n := hn
+  have hnm : 0 < n * m := Nat.mul_pos hn hm
+  have htwo : 1 < 2 * n * m := by rw [Nat.mul_assoc]; omega
+  have hl : 0 < l := Nat.clog_pos Nat.one_lt_two htwo
+  have hs : s ≤ 2 * n * m := by dsimp [s]; rw [Nat.mul_assoc]; omega
+  have hlog : Nat.clog 2 (16 * s) ≤ l + 4 := by
+    apply Nat.clog_le_of_le_pow
+    rw [pow_add]
+    change 16 * s ≤ 2 ^ l * 16
+    rw [Nat.mul_comm (2 ^ l)]
+    exact Nat.mul_le_mul_left _ (hs.trans (Nat.le_pow_clog Nat.one_lt_two _))
+  have hg : 8 * Nat.clog 2 (16 * s) + 1 ≤ 64 * l :=
+    (Nat.add_le_add_right (Nat.mul_le_mul_left _ hlog) _).trans (by omega)
+  have hb : 128 * (n + 1) * (p + 1) ^ 2 ≤ 1024 * n * p ^ 2 := by
+    calc
+      _ ≤ 128 * (2 * n) * (2 * p) ^ 2 := by
+        gcongr <;> omega
+      _ = _ := by ring
+  change 32 * (128 * (n + 1) * (p + 1) ^ 2) * (8 * Nat.clog 2 (16 * s) + 1) *
+      s * m ^ 2 * (8 * t + 1) ≤ _
+  calc
+    _ ≤ 32 * (1024 * n * p ^ 2) * (64 * l) * (2 * n * m) * m ^ 2 * (8 * (t + 1)) := by
+      gcongr
+      omega
+    _ = _ := by
+      change _ = 33554432 * n ^ 2 * m ^ 3 * p ^ 2 * l * (t + 1)
+      ring
+
+-- The chosen batch size gives the required per-block factor for a normalized moment.
+private theorem cubicBlockMomentFactor_le (x : Instance) (p : ℕ) (hp : 0 < p) :
+    let sigma : ℚ := 1 / ((p : ℚ) + 1)
+    4 * (x.length + 1) /
+      ((1 - sigma) * sigma ^ 2 * ((cubicParameters x p).batchSize : ℚ)) ≤ 1 / 16 := by
+  dsimp only
+  unfold cubicParameters
+  push_cast
+  let u := (p : ℚ) + 1
+  let n := (x.length : ℚ) + 1
+  have hpQ : (1 : ℚ) ≤ p := by exact_mod_cast hp
+  have hu : 0 < u := by dsimp [u]; positivity
+  have hn : 0 < n := by dsimp [n]; positivity
+  change 4 * n / ((1 - 1 / u) * (1 / u) ^ 2 * (128 * n * u ^ 2)) ≤ 1 / 16
+  have hσ : 1 / u ≤ 1 / 2 := by
+    exact (div_le_div_iff₀ hu (by norm_num : (0 : ℚ) < 2)).mpr (by dsimp [u]; linarith)
+  have he : (1 - 1 / u) * (1 / u) ^ 2 * (128 * n * u ^ 2) = 128 * n * (1 - 1 / u) := by
+    field_simp
+  rw [he]
+  have hpos : 0 < 1 - 1 / u := sub_pos.mpr (hσ.trans_lt (by norm_num))
+  apply (div_le_iff₀ (by positivity)).mpr
+  nlinarith [mul_le_mul_of_nonneg_right hσ hn.le]
+
+open scoped ENNReal in
+-- Summing over majorities still leaves enough confidence to union-bound over the unrolling.
+private theorem cubicBlockTail_le (x : Instance) (p : ℕ) :
+    let gamma := (cubicParameters x p).batches
+    (2 : ℝ≥0∞) ^ gamma * (1 / 16) ^ (gamma / 2 + 1) ≤
+      1 / (16 * ((1 : ℝ≥0∞) + (x.length : ℝ≥0∞) * x.states)) := by
+  let s := 1 + x.length * x.states
+  let h := Nat.clog 2 (16 * s)
+  let gamma := 8 * h + 1
+  change (2 : ℝ≥0∞) ^ gamma * (1 / 16) ^ (gamma / 2 + 1) ≤ 1 / _
+  have ht : gamma / 2 + 1 = 4 * h + 1 := by dsimp [gamma]; omega
+  rw [ht, show (1 / 16 : ℝ≥0∞) = ((2 : ℝ≥0∞) ^ 4)⁻¹ by norm_num,
+    ← ENNReal.inv_pow, ← pow_mul, ← div_eq_mul_inv]
+  let d := (16 : ℝ≥0∞) * (1 + (x.length : ℝ≥0∞) * x.states)
+  change (2 : ℝ≥0∞) ^ gamma / 2 ^ (4 * (4 * h + 1)) ≤ 1 / d
+  rw [ENNReal.div_le_iff_le_mul (Or.inl (by positivity)) (Or.inl (by finiteness))]
+  have hcap : d ≤ (2 : ℝ≥0∞) ^ h := by
+    have hnat : 16 * s ≤ 2 ^ h := Nat.le_pow_clog Nat.one_lt_two (16 * s)
+    simpa only [d, s, Nat.cast_mul, Nat.cast_add, Nat.cast_one, Nat.cast_ofNat, Nat.cast_pow] using
+      (show (↑(16 * s) : ℝ≥0∞) ≤ ↑(2 ^ h) by exact_mod_cast hnat)
+  have hpow : gamma ≤ 4 * (4 * h + 1) - h := by dsimp [gamma]; omega
+  refine (pow_le_pow_right' (by norm_num) hpow).trans ?_
+  have hsplit : 4 * (4 * h + 1) = h + (4 * (4 * h + 1) - h) := by omega
+  generalize 4 * (4 * h + 1) - h = k at hsplit ⊢
+  rw [hsplit, pow_add, one_div, ← mul_assoc]
+  have hone : (1 : ℝ≥0∞) ≤ d⁻¹ * 2 ^ h := calc
+    _ = d⁻¹ * d := (ENNReal.inv_mul_cancel (a := d) (by positivity) (by finiteness)).symm
+    _ ≤ _ := by gcongr
+  exact le_mul_of_one_le_left (by positivity) hone
+
 /-- Run the global-cap sampler at inverse error `p` and confidence parameter `t`,
 with target failure probability `2⁻ᵗ`. The output is the upper median of independent cores. -/
 def estimateCapped (x : Instance) (p t : ℕ) : ProbComp ℚ :=
@@ -1384,9 +1577,9 @@ theorem estimate_error_le_of_core_error (x : Instance) (params : SamplerParamete
   refine (MeasureTheory.measure_mono (μ := (Probability.PMF.iid law (8 * t + 1)).toOuterMeasure)
     (t := many) ?_).trans ?_
   · intro values hout
-    have hbad := manyBad_of_median_outside (0 : ℚ) lo hi (4 * t) (List.ofFn values)
+    have hbad := manyBad_of_median_outside (0 : ℚ) lo hi id monotone_id (4 * t) (List.ofFn values)
       (by rw [List.length_ofFn]; omega) hout
-    rw [List.countP_ofFn] at hbad
+    simp only [id_eq, List.countP_ofFn] at hbad
     have hfilter : @Finset.filter _ (fun i => values i ∈ bad)
         (Classical.decPred _) Finset.univ =
         Finset.univ.filter (fun i => decide (values i < lo ∨ hi < values i) = true) := by

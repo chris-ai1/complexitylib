@@ -10,6 +10,7 @@ module
 public import CslibFrontier.Init
 public import CslibFrontier.Computability.WordRAM.Randomized.Threshold
 public import CslibFrontier.Languages.Probabilistic.Rational
+import CslibFrontier.Computability.WordRAM.SymbolicExec
 import CslibFrontier.Probability.PMF.Bool
 import CslibFrontier.Probability.UniformNat
 import Mathlib.Tactic.Positivity
@@ -140,6 +141,35 @@ theorem div_value (p q : Rate) :
 
 open WordRAM Probability
 open scoped ENNReal
+
+/-- Replace the rate in registers `0,1` with the smaller of it and the rate in `2,3`.
+Registers `4,5` hold the products used for the comparison. -/
+def smallerCode : Code .standard 6 :=
+  .seq (.op (.bin .mul 4 0 3)) <|
+    .seq (.op (.bin .mul 5 2 1)) <|
+      .branch (.lt 5 4) (.seq (.op (.copy 0 2)) (.op (.copy 1 3))) (.op (.copy 0 0))
+
+/-- Select the exact smaller rate while preserving memory. A tie keeps the first rate. -/
+theorem smallerCode_spec {w : ℕ} (p q : Rate) (x : Data 6)
+    (hpnum : x.regs 0 = p.num) (hpden : x.regs 1 = p.den)
+    (hqnum : x.regs 2 = q.num) (hqden : x.regs 3 = q.den)
+    (hleft : Fits w (p.num * q.den)) (hright : Fits w (q.num * p.den)) :
+    ∃ y, ExecWithin w smallerCode x y 5 ∧ y.mem = x.mem ∧
+      y.regs 0 = (p.smaller q).num ∧ y.regs 1 = (p.smaller q).den := by
+  apply WP.exists_execWithin
+  unfold smallerCode
+  refine WP.seq (WP.bin hpnum hqden rfl hleft ?_)
+  refine WP.seq (WP.bin (by simp [Data.set_regs, hqnum]) (by simp [Data.set_regs, hpden])
+    rfl hright ?_)
+  apply WP.branch_lt (a := q.num * p.den) (b := p.num * q.den)
+    (by simp [Data.set_regs]) (by simp [Data.set_regs])
+  · intro h
+    refine WP.seq (WP.copy (v := q.num) (by simp [Data.set_regs, hqnum]) ?_)
+    refine WP.copy (v := q.den) (by simp [Data.set_regs, hqden]) ?_
+    simp [Data.set_regs, smaller, h.not_ge]
+  · intro h
+    refine WP.copy (v := p.num) (by simp [Data.set_regs, hpnum]) ?_
+    simp [Data.set_regs, hpden, smaller, Nat.le_of_not_gt h]
 
 /-- Update the rate in registers `0,1` from the block size and count in registers `2,3`. -/
 def updateCode : Code .standard 4 :=

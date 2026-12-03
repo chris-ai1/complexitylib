@@ -7,6 +7,7 @@ Authors: Christian Reitwiessner
 module
 -- upstream: candidate
 
+public import CslibFrontier.Computability.Complexity.Problems.SharpNFA.Canonical
 public import CslibFrontier.Init
 public import CslibFrontier.Languages.Probabilistic.Rational
 public import CslibFrontier.Probability.IID
@@ -142,5 +143,93 @@ theorem atom_thin_mixed_mean {k : ℕ} (prior next : Fin k → ℚ)
       (scale i * atom (next i) (present i && b) + shift i)) = _
   simp only [add_comm (_ * _) (shift i), Probability.PMF.sum_affine, p]
   rw [atom_thin_mean (hp i) (hn i) (hle i)]
+
+/-- Sum each word's deviation from unit mean within one replica. -/
+noncomputable def centeredReplica {R W : Type} (words : Finset W)
+    (contribution : R → W → ℝ) (r : R) : ℝ :=
+  ∑ w ∈ words, (contribution r w - 1)
+
+/-- The domination expression for a block, with correction factors on the shared-replica
+pairs and centered cross-replica terms. See equations (18)–(19) in revised Meel–de Colnet. -/
+noncomputable def correctedBlock {R W : Type} [DecidableEq R]
+    (replicas : Finset R) (words : Finset W) (a : R → W → ℝ) (factor : W → W → ℝ) : ℝ :=
+  ∑ r ∈ replicas, (
+    ((∑ w ∈ words, ∑ v ∈ words, (factor w v * a r w - 1) * a r v) -
+        words.card * centeredReplica words a r) +
+      ∑ s ∈ replicas.erase r, centeredReplica words a r * centeredReplica words a s)
+
+/-- Raising the coefficient of each shared-replica atom product to at least one bounds the
+square of the total block deviation. -/
+theorem sq_centeredReplicas_le_correctedBlock {R W : Type} [DecidableEq R]
+    (replicas : Finset R) (words : Finset W) (a : R → W → ℝ) (factor : W → W → ℝ)
+    (ha : ∀ r ∈ replicas, ∀ w ∈ words, 0 ≤ a r w)
+    (hf : ∀ w ∈ words, ∀ v ∈ words, 1 ≤ factor w v) :
+    (∑ r ∈ replicas, centeredReplica words a r) ^ 2 ≤ correctedBlock replicas words a factor := by
+  let z := centeredReplica words a
+  have htotal (r : R) : (∑ w ∈ words, a r w) = z r + words.card := by
+    simp [z, centeredReplica, Finset.sum_sub_distrib]
+  have hdiag (r : R) (hr : r ∈ replicas) :
+      z r * z r ≤ (∑ w ∈ words, ∑ v ∈ words, (factor w v * a r w - 1) * a r v) -
+        words.card * z r := by
+    have hraw : (∑ w ∈ words, ∑ v ∈ words, (a r w - 1) * a r v) =
+        z r * (z r + words.card) := by
+      simp_rw [← Finset.mul_sum, htotal, ← Finset.sum_mul]
+      rfl
+    have hle : (∑ w ∈ words, ∑ v ∈ words, (a r w - 1) * a r v) ≤
+        ∑ w ∈ words, ∑ v ∈ words, (factor w v * a r w - 1) * a r v := by
+      refine Finset.sum_le_sum fun w hw => Finset.sum_le_sum fun v hv => ?_
+      apply mul_le_mul_of_nonneg_right _ (ha r hr v hv)
+      apply sub_le_sub_right
+      exact le_mul_of_one_le_left (ha r hr w hw) (hf w hw v hv)
+    rw [hraw] at hle
+    linarith
+  change (∑ r ∈ replicas, z r) ^ 2 ≤ _
+  rw [pow_two, Finset.sum_mul]
+  unfold correctedBlock
+  refine Finset.sum_le_sum fun r hr => ?_
+  rw [Finset.mul_sum, ← Finset.sum_erase_add _ _ hr, add_comm]
+  exact add_le_add_left (hdiag r hr) _
+
+/-- At the root all contributions are one, so only the corrected shared-replica pairs remain.
+A uniform bound on the sum of coefficients per word then bounds the block score. -/
+theorem correctedBlock_at_root_le {R W : Type} [DecidableEq R]
+    (replicas : Finset R) (words : Finset W) (factor : W → W → ℝ) (bound : ℝ)
+    (hf : ∀ w ∈ words, (∑ v ∈ words, factor w v) ≤ bound) :
+    correctedBlock replicas words (fun _ _ => 1) factor ≤ replicas.card * words.card * bound := by
+  simp only [correctedBlock, centeredReplica, sub_self, Finset.sum_const_zero, mul_zero,
+    sub_zero, add_zero, mul_one]
+  calc
+    _ ≤ ∑ _ ∈ replicas, ∑ w ∈ words, ∑ v ∈ words, factor w v :=
+      Finset.sum_le_sum fun _ _ => Finset.sum_le_sum fun _ _ => Finset.sum_le_sum fun _ _ =>
+        sub_le_self _ zero_le_one
+    _ ≤ ∑ _ ∈ replicas, ∑ _ ∈ words, bound :=
+      Finset.sum_le_sum fun _ _ => Finset.sum_le_sum hf
+    _ = _ := by simp [nsmul_eq_mul, mul_assoc]
+
+/-- The corrected initial block score has at most one copy of the destination language per
+word and depth, with the reciprocal floor scale from the rate correction. This is the initial
+bound used in the proof of revised Meel–de Colnet Lemma 5.6. -/
+theorem correctedBlock_at_nfa_root_le {R : Type} [DecidableEq R] (replicas : Finset R)
+    (x : Instance) (n : ℕ) (target : Fin x.states) {floorScale : ℝ} (hfloor : 0 < floorScale) :
+    let language := x.wordsAt n target
+    let coefficient (u v : Fin n → Bool) :=
+      (((((⟨List.ofFn u, target⟩ : PrefixSite x).lastShared ⟨List.ofFn v, target⟩).map
+        (fun site => (x.wordsAt site.word.length site.state).card)).getD 0 : ℕ) : ℝ) / floorScale
+    correctedBlock replicas language (fun _ _ => 1) coefficient ≤
+      replicas.card * (n + 1) * (language.card : ℝ) ^ 2 / floorScale := by
+  dsimp only
+  let language := x.wordsAt n target
+  let commonCount (u v : Fin n → Bool) :=
+    (((⟨List.ofFn u, target⟩ : PrefixSite x).lastShared ⟨List.ofFn v, target⟩).map
+        (fun site => (x.wordsAt site.word.length site.state).card)).getD 0
+  let coeff (u v : Fin n → Bool) := (commonCount u v : ℝ) / floorScale
+  change correctedBlock replicas language (fun _ _ => 1) coeff ≤ _
+  have hsum (u : Fin n → Bool) : (∑ v ∈ language, coeff u v) ≤
+      ((n : ℝ) + 1) * language.card / floorScale := by
+    simp only [coeff, ← Finset.sum_div]
+    apply div_le_div_of_nonneg_right _ hfloor.le
+    exact_mod_cast x.sum_lastShared_wordCounts_le u target
+  refine (correctedBlock_at_root_le replicas language coeff _ (fun u _ => hsum u)).trans_eq ?_
+  ring
 
 end Cslib.Complexity.SharpNFA
