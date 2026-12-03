@@ -2567,10 +2567,11 @@ private theorem saveRawKey_spec (s : Data 84) (w base begin idx : ℕ) (rate : O
   change Function.update v.mem (begin + idx) (estimateKey base rate) = _
   rw [hvMem]
 
+private def parseRate (num den : ℕ) : Option Rate :=
+  if h : 0 < num ∧ num ≤ den then some ⟨num, den, h.1, h.2⟩ else none
+
 private def rawCoreRate (s : Data 84) : Option Rate :=
-  if h : 0 < s.regs arg0 ∧ s.regs arg0 ≤ s.regs arg1 then
-    some ⟨s.regs arg0, s.regs arg1, h.1, h.2⟩
-  else none
+  parseRate (s.regs arg0) (s.regs arg1)
 
 private structure CoreRunPost (s y : Data 84) : Prop where
   run_eq : y.regs run = s.regs run
@@ -2693,13 +2694,17 @@ private theorem replicaLengthSum_mono (f : ℕ → ℕ) :
 private def stagedPrefix (table count : ℕ) (s : Data 84) : List (List ℕ) :=
   (List.range count).map fun i => stagedBankAt table i s
 
-private def StagePrefix (s : Data 84) (start table width limit : ℕ) (y : Data 84) : Prop :=
-  (∀ i, StageSettings i → y.regs i = s.regs i) ∧
-  start ≤ y.regs stageCount ∧ y.regs stageCount ≤ start + width ∧
-  (∀ a, (a < start ∨ start + width ≤ a) → (a < table ∨ table + 2 * limit ≤ a) →
-    y.mem a = s.mem a) ∧
-  ∀ i < limit, start ≤ y.mem (table + (i + i)) ∧
+private structure StagePrefix (s : Data 84) (start table width limit : ℕ) (y : Data 84) : Prop
+    where
+  registers : ∀ i, StageSettings i → y.regs i = s.regs i
+  cursor_low : start ≤ y.regs stageCount
+  cursor_high : y.regs stageCount ≤ start + width
+  frame : ∀ a, (a < start ∨ start + width ≤ a) → (a < table ∨ table + 2 * limit ≤ a) →
+    y.mem a = s.mem a
+  bank_bounds : ∀ i < limit, start ≤ y.mem (table + (i + i)) ∧
     y.mem (table + (i + i)) + y.mem (table + (i + i) + 1) ≤ y.regs stageCount
+  count_eq : replicaLengthSum (fun i => (stagedBankAt table i y).length) 0 limit =
+    y.regs stageCount - start
 
 private theorem StageReplicaPost.frame {s y : Data 84} {width a : ℕ}
     (h : StageReplicaPost s y width)
@@ -2756,16 +2761,17 @@ private theorem stageDestination_law (s : Data 84) (w states copies : ℕ) (p : 
     simp [u, Data.set_regs, Function.update_of_ne (by decide : replica ≠ stageCount)]
   have huC : u.regs stageCount = base := by simp [u, Data.set_regs]
   have hinitI : I 0 u := by
-    refine ⟨?_, huC.ge, ?_, fun _ _ _ => rfl, by omega⟩
+    refine ⟨?_, huC.ge, ?_, fun _ _ _ => rfl, by omega, ?_⟩
     · intro i hi
       have h₁ : i ≠ replica := by rintro rfl; exact (by decide : ¬StageSettings replica) hi
       have h₂ : i ≠ stageCount := by rintro rfl; exact (by decide : ¬StageSettings stageCount) hi
       simp [u, Data.set_regs, Function.update_of_ne h₁, Function.update_of_ne h₂]
     · simpa only [show used 0 = 0 from rfl, Nat.add_zero] using huC.le
+    · simp [replicaLengthSum, huC]
   have hstep (r : ℕ) (hr' : r < copies) (y : Data 84) (hyR : y.regs replica = r) (hy : I r y) :
       ExecRandLaw w stageReplicaPass y (fun z => I (r + 1) z ∧ z.regs replica = r + 1)
         (28 * states + 18 * scan r + 11) (scan r) obs (transition (obs y) r) := by
-    obtain ⟨hregs, hlo, hhi, hmem, hbanks⟩ := hy
+    obtain ⟨hregs, hlo, hhi, hmem, hbanks, hcount⟩ := hy
     have hyM : y.regs stageMeta = table := hregs stageMeta (by decide)
     have hused : used (r + 1) = used r + scan r := by
       simp only [used, replicaLengthSum_succ, Nat.zero_add]
@@ -2830,7 +2836,7 @@ private theorem stageDestination_law (s : Data 84) (w states copies : ℕ) (p : 
       have hzLo := hz.cursor_low
       have hzHi : z.regs stageCount ≤ y.regs stageCount + scan r := hz.cursor_high
       refine ⟨⟨fun i hi => (hpres i (stageReplicaPass_preserves hi)).trans (hregs i hi),
-        hlo.trans hzLo, by omega, ?_, ?_⟩, hz.replica_eq.trans (congrArg (· + 1) hyR)⟩
+        hlo.trans hzLo, by omega, ?_, ?_, ?_⟩, hz.replica_eq.trans (congrArg (· + 1) hyR)⟩
       · intro a ha ha'
         rw [hdestframe z hz a (by omega) (by omega)]
         exact hmem a (by omega) (by omega)
@@ -2847,9 +2853,19 @@ private theorem stageDestination_law (s : Data 84) (w states copies : ℕ) (p : 
           rw [hdestframe z hz _ (Or.inr (by omega)) (Or.inl (by omega)),
             hdestframe z hz _ (Or.inr (by omega)) (Or.inl (by omega))]
           exact ⟨hp.1, hp.2.trans hzLo⟩
+      · have hb : ∀ i ∈ List.range r, (stagedBankAt table i z).length =
+            (stagedBankAt table i y).length := fun i hi =>
+          congrArg List.length (hprev z hz (List.mem_range.mp hi))
+        have hsz := hz.size_eq
+        rw [hyR, hrecord] at hsz
+        rw [replicaLengthSum_succ, Nat.zero_add, replicaLengthSum_eq_sum,
+          List.map_congr_left hb, ← replicaLengthSum_eq_sum, hcount]
+        rw [show (stagedBankAt table r z).length = z.mem (table + (r + r) + 1) by
+          simp only [stagedBankAt, List.length_ofFn], hsz]
+        omega
   have hloop := ExecRandLaw.loop_range I obs transition
     (fun r => 28 * states + 18 * scan r + 11) scan
-    (fun _ _ h => (h.1 replicas (by decide)).trans hr) hstep
+    (fun _ _ h => (h.registers replicas (by decide)).trans hr) hstep
     (first := 0) (count := copies) (Nat.zero_add _) hu0 hinitI
   have htime (rs : List ℕ) :
       (rs.map (fun r => 28 * states + 18 * scan r + 11 + 2)).sum =
@@ -3192,6 +3208,8 @@ private structure FinishReplicaPost (s y : Data 84) (budget : ℕ) : Prop where
   total_eq : y.regs total = s.regs total + (y.regs newCount - s.regs newCount)
   pointer_eq : y.mem (finishedRecordAddress s) = s.regs newCount
   size_eq : y.mem (finishedRecordAddress s + 1) = y.regs newCount - s.regs newCount
+  bits : ∀ i < y.regs newCount - s.regs newCount, ∀ j < s.regs m,
+    y.mem (s.regs newCache + (s.regs newCount + i) * s.regs m + j) ≤ 1
   frame : ∀ a,
     (a < s.regs newCache + s.regs newCount * s.regs m ∨
       s.regs newCache + y.regs newCount * s.regs m ≤ a) →
@@ -3348,8 +3366,32 @@ private theorem finishReplicaPass_law (s : Data 84) (w input refEnd states : ℕ
     have hlenEq : out.regs newCount - begin = len := by rw [hc, Nat.add_sub_cancel_left]
     have hPost : FinishReplicaPost s out refs.length := by
       refine ⟨hoR.trans (congrArg (· + 1) hvR), by omega, by omega, ?_, hp,
-        hl.trans hlenEq.symm, ?_⟩
+        hl.trans hlenEq.symm, ?_, ?_⟩
       · exact (hoT.trans hvT).trans (congrArg (s.regs total + ·) hlenEq.symm)
+      · intro i hi j hj
+        have hil : i < len := by
+          change i < out.regs newCount - begin at hi
+          exact hlenEq ▸ hi
+        have hLt : cache + (begin + i) * states + j < address := by
+          have hh := Nat.mul_le_mul_right states (show begin + i + 1 ≤ begin + len by omega)
+          rw [Nat.add_mul, one_mul] at hh
+          have hlimit : cache + (begin + len) * states ≤ address := hcache.trans hBelowMeta
+          change j < states at hj
+          omega
+        have hrow := hv.rows i hil
+        change ∀ j : Fin (y.regs m),
+          v.mem (y.regs newCache + (y.regs newCount + i) * y.regs m + j.val) =
+            (readCacheRow (y.regs m) (y.regs witnesses)
+              (y.mem (y.regs finishSamples + i)) y j).toNat
+          at hrow
+        rw [yM] at hrow
+        have hrow' := hrow ⟨j, hj⟩
+        change v.mem (y.regs newCache + (y.regs newCount + i) * states + j) = _ at hrow'
+        rw [yCache, yCount] at hrow'
+        change out.mem (cache + (begin + i) * states + j) ≤ 1
+        rw [hoMem, Function.update_of_ne (by omega : _ ≠ address + 1),
+          Function.update_of_ne (by omega : _ ≠ address), hrow']
+        exact Bool.toNat_le _
       · intro a ha hf hm₁ hm₂
         rw [hoMem, Function.update_of_ne hm₂, Function.update_of_ne hm₁]
         have hvFrame := hv.frame a
@@ -3449,6 +3491,8 @@ private structure FinishPrefix {w : ℕ} (s y : Data 84)
   total_eq : y.regs total = s.regs total + (y.regs newCount - s.regs newCount)
   count_eq : ((finishedPrefix (s.regs m) (s.regs newCache) table replicas y).map List.length).sum =
     y.regs newCount - s.regs newCount
+  bits : ∀ i, s.regs newCount ≤ i → i < y.regs newCount → ∀ j < s.regs m,
+    y.mem (s.regs newCache + i * s.regs m + j) ≤ 1
   frame : ∀ a,
     (a < s.regs newCache + s.regs newCount * s.regs m ∨
       s.regs newCache + y.regs newCount * s.regs m ≤ a) →
@@ -3513,7 +3557,7 @@ private theorem finishDestination_law (s : Data 84) (w copies refEnd scratch : �
       le_rfl, Nat.le_add_right .., by
         simp [u, Data.set_regs, Function.update_of_ne (by decide : newCount ≠ replica),
           Function.update_of_ne (by decide : total ≠ replica)],
-      ?_, fun _ _ _ _ => rfl, by omega, ?_⟩
+      ?_, by change ∀ i, begin ≤ i → i < begin → _; omega, fun _ _ _ _ => rfl, by omega, ?_⟩
     · simp [finishedPrefix, u, Data.set_regs,
         Function.update_of_ne (by decide : newCount ≠ replica)]
     · exact hinit.bounded hBounded
@@ -3701,12 +3745,24 @@ private theorem finishDestination_law (s : Data 84) (w copies refEnd scratch : �
       change begin ≤ y.regs newCount at hyLo
       refine ⟨⟨fun i hi =>
         (hreg i (finishReplicaPass_preserves hi.1 hi.2)).trans (hy.registers i hi),
-        hyLo.trans hLo, by omega, by omega, ?_, ?_, ?_, hb⟩,
+        hyLo.trans hLo, by omega, by omega, ?_, ?_, ?_, ?_, hb⟩,
         hz.replica_eq.trans (congrArg (· + 1) hyr)⟩
       · rw [hpost z hz, List.map_append, List.sum_append, List.map_cons, List.map_nil,
           List.sum_cons, List.sum_nil, Nat.add_zero, hy.count_eq, finishedBankAt, List.length_ofFn,
           ← haddr, hz.size_eq]
         omega
+      · intro i hi hj j hj'
+        have ht₀ : s.regs newMeta ≤ table := Nat.le_add_right ..
+        by_cases hit : i < y.regs newCount
+        · have hh := Nat.mul_le_mul_right states (Nat.succ_le_of_lt hit)
+          rw [Nat.succ_eq_add_one, Nat.add_mul, one_mul] at hh
+          have ha : cache + i * states + j < cache + y.regs newCount * states := by omega
+          change z.mem (cache + i * states + j) ≤ 1
+          rw [hspan z hz _ (Or.inl ha) (Or.inl (by omega)) (Or.inl (by omega))]
+          exact hy.bits i hi hit j hj'
+        · have hh := hz.bits (i - y.regs newCount) (by omega) j (by rwa [hyM])
+          rw [hyM, hyCache, Nat.add_sub_of_le (by omega : y.regs newCount ≤ i)] at hh
+          exact hh
       · intro a ha hscratch hm
         have hbalance := Nat.mul_le_mul_right states hLo
         have hstart := Nat.mul_le_mul_right states hyLo
@@ -4149,5 +4205,581 @@ private theorem initialiseBanks_spec (s : Data 84) (w states copies start : ℕ)
   · exact ycache
   · intro a hac ham har
     rw [hmem, yframe _ hac, vframe _ ham, uframe _ har]
+
+private structure BankLayout where
+  cache : ℕ
+  metadata : ℕ
+  rates : ℕ
+
+private def activeLayout (s : Data 84) : BankLayout :=
+  ⟨s.regs oldCache, s.regs oldMeta, s.regs oldRates⟩
+
+private def destinationLayout (s : Data 84) : BankLayout :=
+  ⟨s.regs newCache, s.regs newMeta, s.regs newRates⟩
+
+private def bankAddress (layout : BankLayout) (copies state replica : ℕ) : ℕ :=
+  layout.metadata + 2 * (state * copies + replica)
+
+private def bankLengthAt (layout : BankLayout) (copies state replica : ℕ) (s : Data 84) : ℕ :=
+  s.mem (bankAddress layout copies state replica + 1)
+
+private def rateRead (layout : BankLayout) (s : Data 84) (state : ℕ) : Rate :=
+  (parseRate (s.mem (layout.rates + 2 * state))
+    (s.mem (layout.rates + 2 * state + 1))).getD Rate.one
+
+private theorem rateRead_eq {layout : BankLayout} {s : Data 84} {state : ℕ} (p : Rate)
+    (hn : s.mem (layout.rates + 2 * state) = p.num)
+    (hd : s.mem (layout.rates + 2 * state + 1) = p.den) :
+    rateRead layout s state = p := by
+  have hp : 0 < p.num ∧ p.num ≤ p.den := ⟨p.num_pos, p.num_le_den⟩
+  simp only [rateRead, hn, hd, parseRate, dite_eq_left hp, Option.getD_some]
+
+private def readBank (states copies : ℕ) (layout : BankLayout) (s : Data 84)
+    (state replica : ℕ) : List (Vector Bool states) :=
+  (finishedBankAt states layout.cache (bankAddress layout copies state replica) s).map Vector.ofFn
+
+private def readState (states copies : ℕ) (layout : BankLayout) (s : Data 84) (state : ℕ) :
+    StateSamples (Vector Bool states) :=
+  ⟨rateRead layout s state,
+    ((List.range copies).map (readBank states copies layout s state)).toArray⟩
+
+private def readLayer (states copies count : ℕ) (layout : BankLayout) (s : Data 84) :
+    SampleBanks (Vector Bool states) :=
+  ⟨((List.range count).map (readState states copies layout s)).toArray, s.regs total⟩
+
+private theorem readBank_length (states copies : ℕ) (layout : BankLayout) (s : Data 84)
+    (state replica : ℕ) :
+    (readBank states copies layout s state replica).length =
+      bankLengthAt layout copies state replica s := by
+  simp only [readBank, finishedBankAt, List.length_map, List.length_ofFn, bankLengthAt]
+
+private theorem readBank_getElem {states copies : ℕ} {layout : BankLayout} {s : Data 84}
+    {state replica i : ℕ} (hi : i < (readBank states copies layout s state replica).length) :
+    (readBank states copies layout s state replica)[i] =
+      Vector.ofFn (readCacheRow states layout.cache
+        (s.mem (bankAddress layout copies state replica) + i) s) := by
+  simp only [readBank, finishedBankAt, List.getElem_map, List.getElem_ofFn]
+
+private theorem readLayer_rows (states copies count : ℕ) (layout : BankLayout) (s : Data 84)
+    (i : ℕ) (hi : i < count) :
+    (readLayer states copies count layout s).rows[i]? =
+      some (readState states copies layout s i) := by
+  simp only [readLayer, List.getElem?_toArray, List.getElem?_map, List.getElem?_range hi,
+    Option.map_some]
+
+private theorem readState_replicas (states copies : ℕ) (layout : BankLayout) (s : Data 84)
+    (state r : ℕ) (hr : r < copies) :
+    (readState states copies layout s state).replicas[r]? =
+      some (readBank states copies layout s state r) := by
+  simp only [readState, List.getElem?_toArray, List.getElem?_map, List.getElem?_range hr,
+    Option.map_some]
+
+private structure ValidCache (s : Data 84) (layout : BankLayout)
+    (states copies processed stored bound : ℕ) : Prop where
+  words : ∀ i < stored, ∀ j < states, s.mem (layout.cache + i * states + j) ≤ 1
+  bank_ends : ∀ i < processed, ∀ r < copies,
+    s.mem (bankAddress layout copies i r) + bankLengthAt layout copies i r s ≤ stored
+  stored_eq : ∑ i ∈ Finset.range processed, ∑ r ∈ Finset.range copies,
+    bankLengthAt layout copies i r s = stored
+  rate_matches : ∀ i < processed,
+    let p := rateRead layout s i
+    s.mem (layout.rates + 2 * i) = p.num ∧ s.mem (layout.rates + 2 * i + 1) = p.den
+  rate_bound : ∀ i < processed, let p := rateRead layout s i; p.num ≤ bound ∧ p.den ≤ bound
+
+private theorem ValidCache.readCell {s : Data 84} {layout : BankLayout}
+    {states copies processed stored bound : ℕ}
+    (h : ValidCache s layout states copies processed stored bound)
+    (i : ℕ) (hi : i < stored) (j : Fin states) :
+    s.mem (layout.cache + i * states + j.val) =
+      (readCacheRow states layout.cache i s j).toNat := by
+  have hc := h.words i hi j.val j.isLt
+  simp only [readCacheRow]
+  cases hval : s.mem (layout.cache + i * states + j.val) with
+  | zero => rfl
+  | succ v =>
+    have hv : v = 0 := by omega
+    subst v
+    rfl
+
+private theorem initialBankAddress (start copies i r : ℕ) (hr : r < copies) :
+    initialPointer (start * copies) copies (i * copies + r) = (if i = start then r else 0) ∧
+    initialLength (start * copies) copies (i * copies + r) = (if i = start then 1 else 0) := by
+  rcases lt_trichotomy i start with h | rfl | h
+  · have hh := Nat.mul_le_mul_right copies (Nat.succ_le_of_lt h)
+    rw [Nat.succ_eq_add_one, Nat.add_mul, one_mul] at hh
+    simp [initialPointer, initialLength, h.ne, show ¬start * copies ≤ i * copies + r by omega]
+  · simp [initialPointer, initialLength, hr]
+  · have hh := Nat.mul_le_mul_right copies (Nat.succ_le_of_lt h)
+    rw [Nat.succ_eq_add_one, Nat.add_mul, one_mul] at hh
+    simp [initialPointer, initialLength, h.ne',
+      show ¬i * copies + r < start * copies + copies by omega]
+
+private theorem initialBanksPost_valid (s y : Data 84) (x : Instance) (copies : ℕ)
+    (h : InitialBanksPost s y x.states copies x.start.val (fun j => decide (x.start.val = j))) :
+    ValidCache y (activeLayout s) x.states copies x.states copies 1 := by
+  let layout := activeLayout s
+  have hmeta (i : ℕ) (hi : i < x.states) (r : ℕ) (hr : r < copies) :
+      y.mem (bankAddress layout copies i r) = (if i = x.start.val then r else 0) ∧
+        bankLengthAt layout copies i r y = (if i = x.start.val then 1 else 0) := by
+    have hh := Nat.mul_le_mul_right copies (Nat.succ_le_of_lt hi)
+    rw [Nat.succ_eq_add_one, Nat.add_mul, one_mul] at hh
+    obtain ⟨a, b⟩ := h.metadata (i * copies + r) (by omega)
+    rw [initialBankAddress x.start.val copies i r hr |>.1] at a
+    rw [initialBankAddress x.start.val copies i r hr |>.2] at b
+    simpa only [bankLengthAt, bankAddress, activeLayout, layout, two_mul] using And.intro a b
+  have hrate (i : ℕ) (hi : i < x.states) :
+      y.mem (layout.rates + 2 * i) = 1 ∧ y.mem (layout.rates + 2 * i + 1) = 1 := by
+    change y.mem (s.regs oldRates + 2 * i) = 1 ∧ y.mem (s.regs oldRates + 2 * i + 1) = 1
+    exact ⟨h.rates _ (by omega) (by omega), h.rates _ (by omega) (by omega)⟩
+  have hEq (i : ℕ) (hi : i < x.states) : rateRead layout y i = Rate.one :=
+    rateRead_eq Rate.one (hrate i hi).1 (hrate i hi).2
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  · intro i hi j hj
+    change y.mem (s.regs oldCache + i * x.states + j) ≤ 1
+    rw [h.cache i hi j hj]
+    cases decide (x.start.val = j) <;> decide
+  · intro i hi r hr
+    rw [(hmeta i hi r hr).1, (hmeta i hi r hr).2]
+    split <;> omega
+  · have he (i : ℕ) (hi : i ∈ Finset.range x.states) :
+        (∑ r ∈ Finset.range copies, bankLengthAt layout copies i r y) =
+          if i = x.start.val then copies else 0 := by
+      rw [Finset.sum_congr rfl (fun r hr =>
+        (hmeta i (Finset.mem_range.mp hi) r (Finset.mem_range.mp hr)).2)]
+      split <;> simp
+    rw [Finset.sum_congr rfl he]
+    simp [x.start.isLt]
+  · intro i hi
+    rw [hEq i hi]
+    exact hrate i hi
+  · intro i hi
+    rw [hEq i hi]
+    exact ⟨Nat.le_refl _, Nat.le_refl _⟩
+
+private theorem witnessReferences_bounds (first : ℕ) (flags : List Bool) :
+    (witnessReferences first flags).length ≤ flags.length ∧
+      ∀ ref ∈ witnessReferences first flags, first ≤ ref ∧ ref < first + flags.length := by
+  induction flags generalizing first with
+  | nil => simp [witnessReferences]
+  | cons flag tail ih =>
+    obtain ⟨hl, hm⟩ := ih (first + 1)
+    cases flag
+    · simp only [witnessReferences, Bool.false_eq_true, ite_false, List.length_cons]
+      refine ⟨hl.trans (Nat.le_succ _), ?_⟩
+      intro i hi
+      obtain ⟨a, b⟩ := hm i hi
+      exact ⟨by omega, by omega⟩
+    · simp only [witnessReferences, ite_true, List.length_cons, List.mem_cons]
+      refine ⟨Nat.succ_le_succ hl, ?_⟩
+      intro i hi
+      rcases hi with rfl | hi
+      · omega
+      · obtain ⟨a, b⟩ := hm i hi
+        exact ⟨by omega, by omega⟩
+
+private def flagsForBank {α : Type} (eligible : α → Bool → Bool) (parents : List α) : List Bool :=
+  parents.flatMap fun parent => [eligible parent false, eligible parent true]
+
+private theorem flagsForBank_length {α : Type} (eligible : α → Bool → Bool) (parents : List α) :
+    (flagsForBank eligible parents).length = 2 * parents.length := by
+  induction parents with
+  | nil => rfl
+  | cons a as ih =>
+    simp only [flagsForBank, List.flatMap_cons, List.length_append, List.length_cons,
+      List.length_nil] at *
+    omega
+
+private theorem projectWitnessReferences {α β : Type} (eligible : α → Bool → Bool)
+    (extend : α → Bool → β) (decode : ℕ → β) (parents : List α) (start : ℕ)
+    (h : ∀ i (hi : i < parents.length) (b : Bool),
+      decode (2 * (start + i) + b.toNat) = extend parents[i] b) :
+    (witnessReferences (2 * start) (flagsForBank eligible parents)).map decode =
+      parents.flatMap (fun x => [false, true].filterMap fun b =>
+        if eligible x b then some (extend x b) else none) := by
+  induction parents generalizing start with
+  | nil => rfl
+  | cons a as ih =>
+    have h₀ : decode (2 * start) = extend a false := by
+      simpa only [Nat.add_zero, Bool.toNat_false, List.getElem_cons_zero]
+        using h 0 (Nat.zero_lt_succ _) false
+    have h₁ : decode (2 * start + 1) = extend a true := by
+      simpa only [Nat.add_zero, Bool.toNat_true, List.getElem_cons_zero]
+        using h 0 (Nat.zero_lt_succ _) true
+    have htail (i : ℕ) (hi : i < as.length) (b : Bool) :
+        decode (2 * (start + 1 + i) + b.toNat) = extend as[i] b := by
+      have hh := h (i + 1) (by simpa only [List.length_cons, Nat.add_lt_add_iff_right] using hi) b
+      rw [List.getElem_cons_succ] at hh
+      rw [show start + 1 + i = start + (i + 1) by omega]
+      exact hh
+    have he : 2 * start + 1 + 1 = 2 * (start + 1) := by omega
+    have ih0 := ih (start + 1) htail
+    simp only [flagsForBank] at ih0
+    cases hf : eligible a false <;> cases ht : eligible a true <;>
+      simp only [flagsForBank, List.flatMap_cons, List.cons_append, List.nil_append,
+        witnessReferences, hf, ht, Bool.false_eq_true, ite_false, ite_true, List.map_cons,
+        List.filterMap_cons, List.filterMap_nil, he, h₀, h₁, ih0]
+
+private theorem flagsForBank_index {α : Type} (eligible : α → Bool → Bool) (parents : List α)
+    (i : ℕ) (hi : i < parents.length) (b : Bool) :
+    (flagsForBank eligible parents)[2 * i + b.toNat]'(by
+      rw [flagsForBank_length]
+      cases b <;> simp only [Bool.toNat_false, Bool.toNat_true] <;> omega) =
+      eligible parents[i] b := by
+  induction parents generalizing i with
+  | nil => simp at hi
+  | cons a as ih =>
+    cases i with
+    | zero => cases b <;> rfl
+    | succ i =>
+      have he : 2 * (i + 1) + b.toNat = 2 + (2 * i + b.toNat) := by omega
+      simp only [flagsForBank, List.flatMap_cons, List.cons_append, List.nil_append,
+        ← Nat.succ_eq_add_one] at *
+      simpa only [he, Nat.add_comm 2, ← Nat.add_assoc, List.getElem_cons_succ] using
+        ih i (Nat.lt_of_succ_lt_succ hi)
+
+private def cachedEligible (x : Instance) (target : Fin x.states) (source : ℕ)
+    (parent : Vector Bool x.states) (letter : Bool) : Bool :=
+  decide (((x.predecessor (fun i => parent[i.val]) letter target).map Fin.val) = some source)
+
+private def planSource (x : Instance) (target : Fin x.states) (copies : ℕ) (s : Data 84)
+    (r i : ℕ) : SourcePlan :=
+  let layout := activeLayout s
+  let parents := readBank x.states copies layout s i r
+  let flags := flagsForBank (cachedEligible x target i) parents
+  ⟨s.mem (bankAddress layout copies i r), parents.length, rateRead layout s i, flags,
+    flagsForBank_length _ _⟩
+
+private theorem replicaLengthSum_finset (f : ℕ → ℕ) (n : ℕ) :
+    replicaLengthSum f 0 n = ∑ i ∈ Finset.range n, f i := by
+  induction n with
+  | zero => simp [replicaLengthSum]
+  | succ n ih =>
+    rw [replicaLengthSum_succ, Finset.sum_range_succ, ih, Nat.zero_add]
+
+private theorem planSource_scan_count (x : Instance) (target : Fin x.states)
+    (copies stored bound : ℕ) (s : Data 84)
+    (h : ValidCache s (activeLayout s) x.states copies x.states stored bound) :
+    replicaLengthSum (fun r =>
+      replicaLengthSum (fun i => (planSource x target copies s r i).flags.length) 0 x.states)
+      0 copies = 2 * stored := by
+  simp_rw [replicaLengthSum_finset, planSource, flagsForBank_length, readBank_length,
+    ← Finset.mul_sum]
+  rw [Finset.sum_comm, h.stored_eq]
+
+private def WitnessRows (x : Instance) (s : Data 84) (stored : ℕ) : Prop :=
+  ∀ i < stored, ∀ b : Bool, ∀ j : Fin x.states,
+    s.mem (extensionAddress (s.regs witnesses) x.states i b + j.val) =
+      witnessValue x (readCacheRow x.states (s.regs oldCache) i s) b j
+
+private theorem witnessValue_eq_tag (x : Instance) (row : Fin x.states → Bool) (b : Bool)
+    (j : Fin x.states) (i : ℕ) :
+    (witnessValue x row b j = i + 1) ↔
+      (x.predecessor row b j).map Fin.val = some i := by
+  unfold witnessValue
+  cases h : x.predecessor row b j <;> simp
+
+private theorem planSource_input (x : Instance) (target : Fin x.states) (copies stored bound : ℕ)
+    (s : Data 84) (h : ValidCache s (activeLayout s) x.states copies x.states stored bound)
+    (hRows : WitnessRows x s stored)
+    (hm : s.regs m = x.states) (hr : s.regs replicas = copies)
+    (hd : s.regs dest = target.val)
+    (hmeta : s.regs oldMeta + 2 * (x.states * copies) ≤ s.regs stageSamples)
+    (hrate : s.regs oldRates + 2 * x.states ≤ s.regs stageSamples)
+    (hspace : s.regs witnesses + (2 * stored + 1) * x.states ≤ s.regs stageSamples)
+    (r : ℕ) (hr' : r < copies) (i : ℕ) (hi : i < x.states) :
+    StageSourceAt (s.set replica r) i (s.regs stageSamples) (planSource x target copies s r i) := by
+  let plan := planSource x target copies s r i
+  let layout := activeLayout s
+  let parents := readBank x.states copies layout s i r
+  have hcount : plan.count = parents.length := rfl
+  have hstart : plan.start = s.mem (bankAddress layout copies i r) := rfl
+  have hflags := plan.count_eq
+  have hlen : parents.length = bankLengthAt layout copies i r s := readBank_length ..
+  have hend : plan.start + plan.count ≤ stored := by
+    rw [hstart, hcount, hlen]
+    exact h.bank_ends i hi r hr'
+  have hmetaEq : sourceMetaAddress ((s.set replica r).set source i) =
+      bankAddress layout copies i r := by
+    simp only [sourceMetaAddress, bankAddress, activeLayout, layout, two_mul, Data.set_regs,
+      Function.update_self, Function.update_of_ne (by decide : oldMeta ≠ source),
+      Function.update_of_ne (by decide : oldMeta ≠ replica),
+      Function.update_of_ne (by decide : replicas ≠ source),
+      Function.update_of_ne (by decide : replicas ≠ replica),
+      Function.update_of_ne (by decide : replica ≠ source), hr]
+  have hrateEq : sourceRateAddress ((s.set replica r).set source i) = layout.rates + 2 * i := by
+    simp only [sourceRateAddress, activeLayout, layout, two_mul, Data.set_regs,
+      Function.update_self, Function.update_of_ne (by decide : oldRates ≠ source),
+      Function.update_of_ne (by decide : oldRates ≠ replica)]
+  have hwanted : s.regs witnesses + target.val + (2 * plan.start + plan.flags.length) * x.states <
+      s.regs stageSamples := by
+    have hh := Nat.mul_le_mul_right x.states (show 2 * plan.start + plan.flags.length ≤
+      2 * stored by omega)
+    rw [Nat.add_mul, one_mul] at hspace
+    have hj := target.isLt
+    omega
+  have hrates := h.rate_matches i hi
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · rw [hmetaEq]; exact hstart.symm
+  · rw [hmetaEq]; exact hlen.symm
+  · rw [hrateEq]; exact hrates.1
+  · rw [hrateEq]; exact hrates.2
+  · rw [hmetaEq]
+    change s.regs oldMeta + 2 * (i * copies + r) + 1 < s.regs stageSamples
+    have hh := Nat.mul_le_mul_right copies (Nat.succ_le_of_lt hi)
+    rw [Nat.succ_eq_add_one, Nat.add_mul, one_mul] at hh
+    omega
+  · rw [hrateEq]
+    change s.regs oldRates + 2 * i + 1 < s.regs stageSamples
+    omega
+  · simpa only [Data.set_regs, Function.update_of_ne (by decide : witnesses ≠ replica),
+      Function.update_of_ne (by decide : dest ≠ replica),
+      Function.update_of_ne (by decide : m ≠ replica), hm, hd] using hwanted
+  · intro j hj
+    let k := j / 2
+    let b : Bool := decide (j % 2 = 1)
+    have hbit : b.toNat = j % 2 := by
+      have hh := Nat.mod_lt j (by decide : 0 < 2)
+      by_cases he : j % 2 = 1
+      · simp [b, he]
+      · simp [b, show j % 2 = 0 by omega]
+    have hsplit : 2 * k + b.toNat = j := by
+      rw [hbit]
+      exact Nat.div_add_mod j 2
+    have hk : k < parents.length := by
+      change j < plan.flags.length at hj
+      omega
+    have haddr : s.regs witnesses + target.val + (2 * plan.start + j) * x.states =
+        extensionAddress (s.regs witnesses) x.states (plan.start + k) b + target.val := by
+      unfold extensionAddress
+      rw [show 2 * (plan.start + k) + b.toNat = 2 * plan.start + j by omega]
+      omega
+    have hor := hRows (plan.start + k) (by omega) b target
+    have hparent :
+        parents[k] = Vector.ofFn (readCacheRow x.states (s.regs oldCache) (plan.start + k) s) :=
+      readBank_getElem hk
+    have hp : (plan.flags[j]) = cachedEligible x target i parents[k] b := by
+      have hh := flagsForBank_index (cachedEligible x target i) parents k hk b
+      exact (getElem_congr (rfl : plan.flags = flagsForBank (cachedEligible x target i) parents)
+        hsplit.symm hj).trans hh
+    change decide (s.mem (s.regs witnesses + s.regs dest +
+      (2 * plan.start + j) * s.regs m) = i + 1) = plan.flags[j]
+    rw [hm, hd, haddr, hor, hp, hparent]
+    simp only [cachedEligible, Vector.getElem_ofFn, witnessValue_eq_tag]
+
+private def decodeWitness (x : Instance) (s : Data 84) (ref : ℕ) : Vector Bool x.states :=
+  Vector.ofFn (readCacheRow x.states (s.regs witnesses) ref s)
+
+private theorem decodeWitness_eq (x : Instance) (s : Data 84) (stored : ℕ)
+    (h : WitnessRows x s stored) (i : ℕ) (hi : i < stored) (b : Bool) :
+    decodeWitness x s (2 * i + b.toNat) =
+      Vector.ofFn (fun j =>
+        (x.predecessor (readCacheRow x.states (s.regs oldCache) i s) b j).isSome) := by
+  apply congrArg Vector.ofFn
+  funext j
+  change decide (s.mem (extensionAddress (s.regs witnesses) x.states i b + j.val) ≠ 0) = _
+  rw [h i hi b j]
+  unfold witnessValue
+  cases x.predecessor (readCacheRow x.states (s.regs oldCache) i s) b j <;> simp
+
+private def referenceEntries (x : Instance) (target : Fin x.states) (copies : ℕ) (s : Data 84)
+    (r : ℕ) : List (ℕ × ℚ) :=
+  (List.range x.states).flatMap (sourceEntries ∘ planSource x target copies s r)
+
+private theorem referenceEntries_project (x : Instance) (target : Fin x.states)
+    (s : Data 84) (copies stored bound r : ℕ)
+    (h : ValidCache s (activeLayout s) x.states copies x.states stored bound)
+    (hw : WitnessRows x s stored) (hr : r < copies) :
+    (referenceEntries x target copies s r).map (fun entry => (decodeWitness x s entry.1, entry.2)) =
+      cachedStateCandidates x (readLayer x.states copies x.states (activeLayout s) s).rows
+        target r := by
+  let layout := activeLayout s
+  rw [referenceEntries, List.map_flatMap, cachedStateCandidates_eq,
+    ← List.map_coe_finRange_eq_range, List.flatMap_map]
+  apply congrArg (List.flatMap · (List.finRange x.states))
+  funext i
+  simp only [Function.comp_apply, readLayer_rows _ _ _ _ _ _ i.isLt, Option.bind_some,
+    Option.getD_some, Option.map_some]
+  rw [readState_replicas _ _ _ _ _ _ hr, Option.getD_some]
+  let parents := readBank x.states copies layout s i.val r
+  let start := s.mem (bankAddress layout copies i.val r)
+  let q := rateRead layout s i.val
+  let next (parent : Vector Bool x.states) (b : Bool) :=
+    Vector.ofFn (fun j => (x.predecessor (fun a => parent[a.val]) b j).isSome)
+  have hEnd : start + parents.length ≤ stored := by
+    rw [readBank_length]
+    exact h.bank_ends i.val i.isLt r hr
+  have hdecode (k : ℕ) (hk : k < parents.length) (b : Bool) :
+      decodeWitness x s (2 * (start + k) + b.toNat) = next parents[k] b := by
+    rw [decodeWitness_eq x s stored hw (start + k) (by omega) b]
+    have he := readBank_getElem hk
+    change parents[k] = Vector.ofFn (readCacheRow x.states (s.regs oldCache) (start + k) s) at he
+    rw [he]
+    simp only [next, Vector.getElem_ofFn]
+  have hnorm := projectWitnessReferences (cachedEligible x target i.val)
+    (fun parent b => (next parent b, q.value)) (fun ref => (decodeWitness x s ref, q.value))
+    parents start (fun k hk b => congrArg (fun row => (row, q.value)) (hdecode k hk b))
+  simp only [sourceEntries, List.map_map, Function.comp_def, planSource, readState]
+  refine hnorm.trans ?_
+  apply congrArg (List.flatMap · parents)
+  funext parent
+  have he (b : Bool) :
+      ((cachedEligible x target i.val parent b) = true) ↔
+      x.predecessor (fun a => parent[a.val]) b target = some i := by
+    simp only [cachedEligible, decide_eq_true_eq]
+    exact ⟨fun h => (Option.map_injective Fin.val_injective) h,
+      congrArg (Option.map Fin.val)⟩
+  simp only [he, next, q, layout]
+
+private theorem referenceEntries_limits (x : Instance) (target : Fin x.states)
+    (s : Data 84) (copies stored bound r : ℕ)
+    (h : ValidCache s (activeLayout s) x.states copies x.states stored bound)
+    (hr : r < copies) :
+    (referenceEntries x target copies s r).length ≤
+        replicaLengthSum (fun i => (planSource x target copies s r i).flags.length) 0 x.states ∧
+      ∀ p ∈ referenceEntries x target copies s r, p.1 < 2 * stored := by
+  have hlen (i : ℕ) : (sourceEntries (planSource x target copies s r i)).length ≤
+      (planSource x target copies s r i).flags.length := by
+    rw [sourceEntries, List.length_map]
+    exact (witnessReferences_bounds ..).1
+  constructor
+  · rw [referenceEntries, List.length_flatMap, replicaLengthSum_eq_sum]
+    exact List.sum_le_sum (fun i _ => hlen i)
+  · intro p hp
+    obtain ⟨i, hi, hentry⟩ := List.mem_flatMap.mp hp
+    have hil := List.mem_range.mp hi
+    let plan := planSource x target copies s r i
+    obtain ⟨ref, href, rfl⟩ := List.mem_map.mp hentry
+    have hlimit := (witnessReferences_bounds (2 * plan.start) plan.flags).2 ref href
+    have hend : plan.start + plan.count ≤ stored := by
+      change s.mem (bankAddress (activeLayout s) copies i r) +
+        (readBank x.states copies (activeLayout s) s i r).length ≤ stored
+      rw [readBank_length]
+      exact h.bank_ends i hil r hr
+    have hh := plan.count_eq
+    omega
+
+private def ScratchLayout.swapped (l : ScratchLayout) : ScratchLayout :=
+  { l with
+    cache₀ := l.cache₁
+    cache₁ := l.cache₀
+    meta₀ := l.meta₁
+    meta₁ := l.meta₀
+    rate₀ := l.rate₁
+    rate₁ := l.rate₀ }
+
+private theorem ScratchLayout.swapped_swapped (l : ScratchLayout) : l.swapped.swapped = l := by
+  cases l
+  rfl
+
+private structure WorkspaceBounds (s : Data 84) (x : Instance) (params : SamplerParameters) :
+    Prop where
+  cache_side :
+    s.regs oldCache + 3 * params.sampleCap * x.states ≤ s.regs newCache ∨
+    s.regs newCache + 3 * params.sampleCap * x.states ≤ s.regs oldCache
+  meta_side :
+    s.regs oldMeta + 2 * (x.states * (params.batchSize * params.batches)) ≤ s.regs newMeta ∨
+    s.regs newMeta + 2 * (x.states * (params.batchSize * params.batches)) ≤ s.regs oldMeta
+  rate_side :
+    s.regs oldRates + 2 * x.states ≤ s.regs newRates ∨
+    s.regs newRates + 2 * x.states ≤ s.regs oldRates
+  cache_before : max (s.regs oldCache) (s.regs newCache) + 3 * params.sampleCap * x.states ≤
+    min (s.regs oldMeta) (s.regs newMeta)
+  meta_before : max (s.regs oldMeta) (s.regs newMeta) +
+    2 * (x.states * (params.batchSize * params.batches)) ≤ min (s.regs oldRates) (s.regs newRates)
+  rate_before : max (s.regs oldRates) (s.regs newRates) + 2 * x.states ≤ s.regs witnesses
+  witness_before : s.regs witnesses + 2 * params.sampleCap * x.states ≤ s.regs stageSamples
+  stage_before : s.regs stageSamples + 2 * params.sampleCap ≤ s.regs finishSamples
+  finish_before : s.regs finishSamples + 2 * params.sampleCap ≤ s.regs stageMeta
+  stage_meta_before : s.regs stageMeta + 2 * (params.batchSize * params.batches) ≤ s.regs totals
+  totals_scratch : s.regs totalsScratch = s.regs totals + params.batches
+  totals_before : s.regs totals + 2 * params.batches ≤ s.regs falseLive
+
+private theorem workspaceBounds (s : Data 84) (x : Instance) (p t : ℕ)
+    (h : ScratchAllocated s (machineLayout x p t) ∨
+      ScratchAllocated s (machineLayout x p t).swapped) :
+    WorkspaceBounds s x (cubicParameters x p) := by
+  let lay := machineLayout x p t
+  have limits : lay.cache₀ + 3 * (cubicParameters x p).sampleCap * x.states = lay.cache₁ ∧
+      lay.cache₁ + 3 * (cubicParameters x p).sampleCap * x.states = lay.meta₀ ∧
+      lay.meta₀ + 2 * (x.states * ((cubicParameters x p).batchSize *
+        (cubicParameters x p).batches)) = lay.meta₁ ∧
+      lay.meta₁ + 2 * (x.states * ((cubicParameters x p).batchSize *
+        (cubicParameters x p).batches)) = lay.rate₀ ∧
+      lay.rate₀ + 2 * x.states = lay.rate₁ ∧ lay.rate₁ + 2 * x.states = lay.witness := by
+    dsimp only [lay, machineLayout, scratchLayout]
+    refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩ <;> ring
+  obtain ⟨a, b, c, d, e, f⟩ := limits
+  have hcache : lay.cache₀ ≤ lay.cache₁ := by omega
+  have hmeta : lay.meta₀ ≤ lay.meta₁ := by omega
+  have hrate : lay.rate₀ ≤ lay.rate₁ := by omega
+  have hs : lay.witness + 2 * (cubicParameters x p).sampleCap * x.states = lay.staged := by
+    dsimp only [lay, machineLayout, scratchLayout]
+    ring
+  have hb : lay.staged + 2 * (cubicParameters x p).sampleCap = lay.retained := by
+    dsimp only [lay, machineLayout, scratchLayout]
+    ring
+  have hc : lay.retained + 2 * (cubicParameters x p).sampleCap = lay.stagedMeta := by
+    dsimp only [lay, machineLayout, scratchLayout]
+    ring
+  have hd : lay.stagedMeta + 2 * ((cubicParameters x p).batchSize *
+        (cubicParameters x p).batches) = lay.sums := by
+    dsimp only [lay, machineLayout, scratchLayout]
+    ring
+  have he : lay.sums + (cubicParameters x p).batches = lay.sumsScratch := rfl
+  have hf : lay.sums + 2 * (cubicParameters x p).batches = lay.live₀ := by
+    dsimp only [lay, machineLayout, scratchLayout]
+    ring
+  change ScratchAllocated s lay ∨ ScratchAllocated s lay.swapped at h
+  rcases h with h | h <;> constructor <;>
+    simp only [h.cache₀_eq, h.cache₁_eq, h.meta₀_eq, h.meta₁_eq, h.rate₀_eq, h.rate₁_eq,
+      h.witness_eq, h.staged_eq, h.retained_eq, h.stagedMeta_eq, h.totals_eq, h.totalsScratch_eq,
+      h.live₀_eq, ScratchLayout.swapped] <;> omega
+
+private theorem ratePower_mul_fits (x : Instance) (p t w : ℕ)
+    (hwidth : countNFAWordWidth x p t ≤ w) :
+    Fits w ((rateMultiplierBound x (cubicParameters x p) ^ x.length) ^ 2) := by
+  let kw := estimateKeyWidth x (cubicParameters x p)
+  let bound := rateMultiplierBound x (cubicParameters x p)
+  have h₀ : bound ^ x.length ≤ (2 ^ kw) := by
+    have h : bound ≤ 2 ^ Nat.clog 2 bound := Nat.le_pow_clog Nat.one_lt_two _
+    calc
+      _ ≤ (2 ^ Nat.clog 2 bound) ^ x.length := Nat.pow_le_pow_left h _
+      _ ≤ 2 ^ kw := by
+        rw [← pow_mul]
+        apply Nat.pow_le_pow_right (by decide)
+        change Nat.clog 2 bound * x.length ≤ x.length * Nat.clog 2 bound + 1
+        rw [Nat.mul_comm (Nat.clog 2 bound)]
+        exact Nat.le_succ _
+  have h₁ : 2 * kw < w := by
+    have hh := (le_max_left (5 * kw + 2) _).trans hwidth
+    omega
+  apply Fits.of_le (v := 2 ^ (2 * kw))
+  · exact Nat.pow_lt_pow_right Nat.one_lt_two h₁
+  · rw [Nat.mul_comm, pow_mul]
+    exact Nat.pow_le_pow_left h₀ _
+
+private theorem replicaLengthSum_prefix (size : ℕ → ℕ) (start count : ℕ) :
+    replicaLengthSum size 0 (start + count) =
+      replicaLengthSum size 0 start + replicaLengthSum size start count := by
+  induction count with
+  | zero => simp [replicaLengthSum]
+  | succ i ih =>
+    rw [← Nat.add_assoc, replicaLengthSum_succ, ih, replicaLengthSum_succ, Nat.zero_add]
+    omega
+
+private theorem replicaLengthSum_window_le (size : ℕ → ℕ) {start count total : ℕ}
+    (h : start + count ≤ total) :
+    replicaLengthSum size start count ≤ replicaLengthSum size 0 total := by
+  have hm := replicaLengthSum_mono size h
+  rw [replicaLengthSum_prefix] at hm
+  omega
+
+private theorem upperCount_le (xs : List ℕ) (bound : ℕ) (h : ∀ a ∈ xs, a ≤ bound) :
+    upperCount xs ≤ bound := by
+  unfold upperCount
+  cases he : (xs.mergeSort (fun a b => decide (a ≤ b)))[xs.length / 2]? with
+  | none => exact Nat.zero_le _
+  | some a =>
+    exact h a ((List.mergeSort_perm _ _).mem_iff.mp (List.mem_of_getElem? he))
 
 end Cslib.Complexity.SharpNFA

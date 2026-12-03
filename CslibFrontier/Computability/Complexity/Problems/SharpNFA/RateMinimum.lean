@@ -185,7 +185,8 @@ private theorem minimumLiveRate_next (states : ℕ) (live viaFalse viaTrue : ℕ
         states := by
   simp only [minimumLiveRate, List.range_succ, List.foldl_append, List.foldl_cons, List.foldl_nil]
 
-private theorem minimumLiveRate_components_le (states : ℕ) (live viaFalse viaTrue : ℕ → Bool)
+/-- The scan chooses one supplied rate or the initial rate one, so component bounds persist. -/
+theorem minimumLiveRate_components_le (states : ℕ) (live viaFalse viaTrue : ℕ → Bool)
     (rates : ℕ → Rate) {bound : ℕ} (h1 : 1 ≤ bound)
     (hrates : ∀ i < states, (rates i).num ≤ bound ∧ (rates i).den ≤ bound) :
     (minimumLiveRate states live viaFalse viaTrue rates).num ≤ bound ∧
