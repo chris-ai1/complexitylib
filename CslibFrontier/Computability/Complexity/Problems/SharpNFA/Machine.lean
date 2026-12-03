@@ -13,7 +13,7 @@ public import CslibFrontier.Computability.WordRAM.Compile
 public import CslibFrontier.Computability.Complexity.Problems.SharpNFA.MachineBudget
 import CslibFrontier.Algorithms.WordRAM.NatClog
 import CslibFrontier.Computability.Complexity.Problems.SharpNFA.RateMinimum
-import CslibFrontier.Computability.Complexity.Problems.SharpNFA.ThinScan
+import CslibFrontier.Computability.Complexity.Problems.SharpNFA.TaggedThin
 import CslibFrontier.Computability.Complexity.Problems.SharpNFA.WitnessScan
 import CslibFrontier.Computability.WordRAM.Admission
 import CslibFrontier.Computability.WordRAM.CountingLoop
@@ -96,7 +96,6 @@ private abbrev bankStart := reg 74
 private abbrev bankLength := reg 75
 private abbrev liveRow := reg 76
 private abbrev finishEnd := reg 77
-private abbrev wanted := reg 79
 
 private abbrev arg0 := reg 0
 private abbrev arg1 := reg 1
@@ -108,10 +107,12 @@ private abbrev arg9 := reg 9
 private abbrev arg10 := reg 10
 private abbrev arg11 := reg 11
 private abbrev arg12 := reg 12
+private abbrev arg13 := reg 13
+private abbrev arg14 := reg 14
 
 private def callWitnessRow : Code .standard 84 := witnessRow.rename (Fin.castLE (by decide))
 private def callMinimum : Code .standard 84 := minimumRateCode.rename (Fin.castLE (by decide))
-private def callThinAppend : Code .standard 84 := thinAppend.rename (Fin.castLE (by decide))
+private def callThinTagged : Code .standard 84 := thinTagged.rename (Fin.castLE (by decide))
 private def callThinSlice : Code .standard 84 := thinSlice.rename (Fin.castLE (by decide))
 private def callUpdate : Code .standard 84 := Rate.updateCode.rename (Fin.castLE (by decide))
 private def callRadix : Code .standard 84 :=
@@ -195,22 +196,15 @@ private def computePrior : Code .standard 84 := ram[
   ⟪callMinimum⟫;
   priorNum ← arg0; priorDen ← arg1 ]
 
-private def appendCandidate : Code .standard 84 := ram[
-  arg0 ← priorNum; arg1 ← priorDen; arg8 ← sample; arg9 ← stageCount; arg10 ← one;
-  ⟪callThinAppend⟫; stageCount ← arg9 ]
-
 private def stageSource : Code .standard 84 := ram[
   addr ← source + source; addr ← oldRates + addr; arg2 ← *addr; addr ← addr + one; arg3 ← *addr;
   metaAddr ← source * replicas; metaAddr ← metaAddr + replica; metaAddr ← metaAddr + metaAddr;
   metaAddr ← oldMeta + metaAddr;
   sample ← *metaAddr; metaAddr ← metaAddr + one; sampleEnd ← *metaAddr;
-  sampleEnd ← sample + sampleEnd; sample ← sample + sample; sampleEnd ← sampleEnd + sampleEnd;
-  wanted ← source + one;
-  while sample < sampleEnd do [
-    addr ← sample * m; addr ← witnesses + addr; addr ← addr + dest; flag ← *addr;
-    if flag = wanted then [ ⟪appendCandidate⟫ ] else [ flag ← flag ];
-    sample ← sample + one ];
-  source ← source + one ]
+  sampleEnd ← sample + sampleEnd; arg8 ← sample + sample; arg11 ← sampleEnd + sampleEnd;
+  arg0 ← priorNum; arg1 ← priorDen; arg9 ← stageCount; arg10 ← one;
+  arg12 ← witnesses + dest; arg13 ← m; arg14 ← source + one;
+  ⟪callThinTagged⟫; stageCount ← arg9; source ← source + one ]
 
 private def stageDestination : Code .standard 84 := ram[
   replica ← zero; stageCount ← stageSamples;

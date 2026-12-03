@@ -96,13 +96,15 @@ private theorem thinBody_law {w : ℕ} (p q : Rate) (x : Data 13)
 hold the input cursor and one-past-end address, respectively. -/
 def thinSlice : Code .standard 13 := .loop (.lt 11 12) thinBody
 
-/-- Read the compact bank between its base address and the write cursor in register 9. -/
-def openedOutput (base : ℕ) (data : Data 13) : List ℕ :=
-  List.ofFn fun i : Fin (data.regs 9 - base) => data.mem (base + i.val)
+/-- Read the compact bank between its base address and the write cursor. -/
+def openedOutput {r : ℕ} (cursor : Fin r) (base : ℕ) (data : Data r) : List ℕ :=
+  List.ofFn fun i : Fin (data.regs cursor - base) => data.mem (base + i.val)
 
-private theorem openedOutput_eq {base : ℕ} {data : Data 13} {retained : List ℕ}
-    (hcur : data.regs 9 = base + retained.length) (hmem : Block.HoldsList base retained data.mem) :
-    openedOutput base data = retained := by
+/-- Recover the compact bank from its cursor and its memory assertions. -/
+theorem openedOutput_eq {r base : ℕ} {cursor : Fin r} {data : Data r} {retained : List ℕ}
+    (hcur : data.regs cursor = base + retained.length)
+    (hmem : Block.HoldsList base retained data.mem) :
+    openedOutput cursor base data = retained := by
   apply List.ext_getElem
   · simp [openedOutput, hcur]
   · intro j hj hj'
@@ -114,7 +116,8 @@ noncomputable def thinDistribution (p q : Rate) (xs retained : List ℕ) : PMF (
   ProbComp.eval ((retained ++ ·) <$> xs.filterMapM fun a =>
     (fun keep => if keep then some a else none) <$> ProbComp.bernoulliRat (p.value / q.value))
 
-private theorem thinDistribution_cons (p q : Rate) (a : ℕ) (xs retained : List ℕ) :
+/-- Peel the first retention draw from the distribution of a thinned bank. -/
+theorem thinDistribution_cons (p q : Rate) (a : ℕ) (xs retained : List ℕ) :
     thinDistribution p q (a :: xs) retained =
       (ProbComp.eval (ProbComp.bernoulliRat (p.value / q.value))).bind
         (fun keep => thinDistribution p q xs (if keep then retained ++ [a] else retained)) := by
@@ -153,7 +156,8 @@ theorem thinSlice_law_from (p q : Rate) (xs retained : List ℕ) {w input output
       y.regs 11 = input + xs.length ∧
       output + retained.length ≤ y.regs 9 ∧ y.regs 9 ≤ output + retained.length + xs.length ∧
       Modifies (Block.mk (output + retained.length) xs.length).footprint x.mem y.mem)
-      (15 * xs.length + 2) xs.length (openedOutput output) (thinDistribution p q xs retained) := by
+      (15 * xs.length + 2) xs.length (openedOutput 9 output)
+      (thinDistribution p q xs retained) := by
   induction xs generalizing x input retained with
   | nil =>
     have hloop : ¬(Cond.lt (11 : Fin 13) 12).Holds x := by simp [Cond.holds_lt, hin, hstop]
@@ -180,17 +184,12 @@ theorem thinSlice_law_from (p q : Rate) (xs retained : List ℕ) {w input output
     have hbody : ExecRandLaw w thinBody x Q 13 1 (fun y => decide (y.regs 7 = 1))
         (ProbComp.eval (ProbComp.bernoulliRat (p.value / q.value))) := by
       have hh := thinBody_law p q x hpnum hpden hqnum hqden hone hinput' hcursor hn hd
-      have ht0 := ExecRandLaw.withPreserves (i := 0) hh (by decide)
-      have ht1 := ExecRandLaw.withPreserves (i := 1) ht0 (by decide)
-      have ht2 := ExecRandLaw.withPreserves (i := 2) ht1 (by decide)
-      have ht3 := ExecRandLaw.withPreserves (i := 3) ht2 (by decide)
-      have ht10 := ExecRandLaw.withPreserves (i := 10) ht3 (by decide)
-      have ht := ExecRandLaw.withPreserves (i := 12) ht10 (by decide)
-      refine ht.mono ?_ le_rfl le_rfl
-      intro y ⟨⟨⟨⟨⟨⟨hh, h0⟩, h1⟩, h2⟩, h3⟩, h10⟩, h12⟩
+      refine hh.withRegisterFrame.mono ?_ le_rfl le_rfl
+      intro y ⟨hh, hframe⟩
       exact ⟨by simpa only [P, hin, hout, k, Data.write, hhead] using hh,
-        h0.trans hpnum, h1.trans hpden, h2.trans hqnum, h3.trans hqden,
-        h10.trans hone, h12.trans hstop⟩
+        (hframe 0 (by decide)).trans hpnum, (hframe 1 (by decide)).trans hpden,
+        (hframe 2 (by decide)).trans hqnum, (hframe 3 (by decide)).trans hqden,
+        (hframe 10 (by decide)).trans hone, (hframe 12 (by decide)).trans hstop⟩
     have hloop := ExecRandLaw.loop_iter (Q := fun y =>
       y.regs 11 = input + (a :: xs).length ∧
       output + retained.length ≤ y.regs 9 ∧

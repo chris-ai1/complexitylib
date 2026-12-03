@@ -2634,6 +2634,7 @@ public import CslibFrontier.GameTheory.Cooperative.Scarf
 public import CslibFrontier.Probability.HashFamily.Uniform
 public import CslibFrontier.Algorithms.WordRAM.ZFunction.FromPrefix
 public import CslibFrontier.Computability.Machines.Turing.MultiTape.Complexity.PolyTime.BitString.Positions
+public import CslibFrontier.Computability.Complexity.Problems.SharpNFA.TaggedThin
 public import CslibFrontier.Foundations.Geometry.Polyhedra.PiecewiseLinear
 public import CslibFrontier.DataStructure.Dictionary.SuccinctWhpModelStep.DeleteHelpers
 public import CslibFrontier.Computability.Circuit.Boolean.Modular.Subtract

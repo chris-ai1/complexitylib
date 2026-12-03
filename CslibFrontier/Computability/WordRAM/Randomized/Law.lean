@@ -108,11 +108,18 @@ theorem withSupport (h : ExecRandLaw w c x P T R f μ) :
   rw [← hlaw, ProbComp.eval_map, PMF.support_map, ProbComp.support_eval]
   exact ⟨z, hz, rfl⟩
 
-/-- Strengthening the postcondition with a register that `c` never writes. -/
+/-- Strengthen the postcondition with every register that `c` preserves. -/
+theorem withRegisterFrame (h : ExecRandLaw w c x P T R f μ) :
+    ExecRandLaw w c x (fun y => P y ∧
+      ∀ i, c.Preserves i → y.regs i = x.regs i) T R f μ :=
+  let ⟨m, hm, hq, hsup, hlaw⟩ := h
+  ⟨m, hm, hq, fun z hz => ⟨⟨(hsup z hz).1, fun _ hi => hm.regs_eq hi hz⟩,
+    (hsup z hz).2⟩, hlaw⟩
+
+/-- Strengthening the postcondition with a register that `c` preserves. -/
 theorem withPreserves {i : Fin r} (h : ExecRandLaw w c x P T R f μ) (hi : c.Preserves i) :
     ExecRandLaw w c x (fun y => P y ∧ y.regs i = x.regs i) T R f μ :=
-  let ⟨m, hm, hq, hsup, hlaw⟩ := h
-  ⟨m, hm, hq, fun z hz => ⟨⟨(hsup z hz).1, hm.regs_eq hi hz⟩, (hsup z hz).2⟩, hlaw⟩
+  h.withRegisterFrame.mono (fun _ ⟨hP, hframe⟩ => ⟨hP, hframe i hi⟩) le_rfl le_rfl
 
 /-- Renaming along an injective register map `ρ`: the renamed code observes the registers that `ρ`
 chooses and keeps the others. -/

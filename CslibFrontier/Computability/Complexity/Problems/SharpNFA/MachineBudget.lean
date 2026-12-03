@@ -10,6 +10,7 @@ module
 public import CslibFrontier.Init
 public import CslibFrontier.Computability.Complexity.Problems.SharpNFA.EstimateKey
 public import CslibFrontier.Computability.Complexity.Problems.SharpNFA.Sampler
+import CslibFrontier.Foundations.Data.Nat.Clog
 import Mathlib.Data.Nat.Sqrt
 
 /-!
@@ -153,5 +154,53 @@ theorem cubicMedianInstructionBound (x : Instance) (p t : ℕ) (hn : 0 < x.lengt
       exact Nat.add_le_add_right (Nat.mul_le_mul (Nat.mul_le_mul_left 5 hh) hh') _
     _ = 2405 * (cap * runs) + 9 := by ring
     _ ≤ _ := by omega
+
+/-- The histogram median's binary pass count is dominated by the batch size and the state
+count, including when the inverse accuracy parameter is much larger than the input graph. -/
+theorem cubicCountWidth_le (x : Instance) (p : ℕ) :
+    Nat.clog 2 (2 * (cubicParameters x p).sampleCap + 1) ≤
+      20 * ((cubicParameters x p).batchSize + x.states) := by
+  let params := cubicParameters x p
+  let a := 1 + x.length * x.states
+  let b := params.batchSize
+  let g := params.batches
+  have ha : 1 ≤ a := by dsimp [a]; omega
+  have hb' : (x.length + 1) ≤ b := by
+    change x.length + 1 ≤ 128 * (x.length + 1) * (p + 1)^2
+    exact (Nat.le_mul_of_pos_left _ (by decide : 0 < 128)).trans
+      (Nat.le_mul_of_pos_right _ (Nat.pow_pos (Nat.succ_pos p)))
+  have hb : 1 ≤ b := (Nat.succ_pos _).trans_le hb'
+  have hg : g ≤ 256 * a := by
+    change 8 * Nat.clog 2 (16 * a) + 1 ≤ 256 * a
+    have := Nat.clog_le_self 2 (16 * a)
+    omega
+  have hcap : params.sampleCap ≤ 8192 * b * a ^ 2 := by
+    change 32 * b * g * a ≤ _
+    calc
+      _ ≤ 32 * b * (256 * a) * a := by gcongr
+      _ = _ := by ring
+  have ha₂ : a ≤ 2 ^ b * 2 ^ x.states := by
+    calc
+      a ≤ (b + 1) * (x.states + 1) := by
+        dsimp only [a]
+        have hm : x.length * x.states ≤ b * x.states :=
+          Nat.mul_le_mul_right _ ((Nat.le_succ _).trans hb')
+        rw [Nat.mul_succ, Nat.add_mul, one_mul]
+        omega
+      _ ≤ _ := Nat.mul_le_mul (Nat.lt_two_pow_self (n := b))
+        (Nat.lt_two_pow_self (n := x.states))
+  have hb₂ : b ≤ 2 ^ b := Nat.lt_two_pow_self.le
+  have hab : 1 ≤ b * a ^ 2 := Nat.mul_pos hb (Nat.pow_pos ha)
+  have he : 2 * params.sampleCap + 1 ≤ 2^15 * b * a^2 := by
+    have he' : 2 * (8192 * b * a^2) = 16384 * (b * a^2) := by ring
+    calc
+      _ ≤ 2 * (8192 * b * a^2) + 1 := Nat.add_le_add_right (Nat.mul_le_mul_left _ hcap) _
+      _ ≤ _ := by rw [he', show 2 ^ 15 * b * a ^ 2 = 32768 * (b * a ^ 2) by ring]; omega
+  apply Nat.clog_le_of_le_pow
+  calc
+    _ ≤ 2^15 * b * a^2 := he
+    _ ≤ 2^15 * 2^b * (2^b * 2^x.states)^2 := by gcongr
+    _ = 2 ^ (15 + 3 * b + 2 * x.states) := by rw [← pow_add, ← pow_add, ← pow_mul]; ring_nf
+    _ ≤ _ := Nat.pow_le_pow_right (by decide) (by change _ ≤ 20 * (b + x.states); omega)
 
 end Cslib.Complexity.SharpNFA
