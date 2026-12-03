@@ -216,6 +216,21 @@ def normalize {α : Type} (rho : ℚ) (extensions : List (α × ℚ)) :
     ProbComp (List α) :=
   extensions.filterMapM (retainCandidate rho)
 
+/-- Relabeling extensions after thinning agrees with relabeling the input references before
+the draws. Retention uses the original rates and preserves the order of the surviving entries. -/
+theorem normalize_map {α β : Type} (rho : ℚ) (entries : List (α × ℚ)) (f : α → β) :
+    List.map f <$> normalize rho entries =
+      normalize rho (entries.map fun entry => (f entry.1, entry.2)) := by
+  induction entries with
+  | nil => simp [normalize]
+  | cons entry entries ih =>
+    simp only [normalize, List.filterMapM_cons, retainCandidate, List.map_cons,
+      ← bind_pure_comp, bind_assoc, pure_bind] at *
+    refine congrArg _ (funext fun keep => ?_)
+    cases keep
+    · simpa only [Bool.false_eq_true, ite_false, Functor.map_map, Function.comp_def] using ih
+    · simp only [ite_true, ← ih, bind_assoc, pure_bind, List.map_cons]
+
 /-- The normalized extensions have the law of independent retention decisions indexed by the
 positions in the candidate list. Discarding an entry leaves the order of the others intact. -/
 theorem eval_normalize_product {α : Type} (rho : ℚ) (entries : List (α × ℚ)) :
@@ -4306,6 +4321,49 @@ private theorem candidates_total_le {x : Instance} {params : SamplerParameters}
       simp only [← Finset.mul_sum]
       rw [Finset.sum_comm]
     _ ≤ 2 * samples.total := Nat.mul_le_mul_left _ (hs ▸ hcap)
+
+private theorem proposal_replica_count {x : Instance} {params : SamplerParameters}
+    {prev : Array (StateSamples (Extension x))} {depth : ℕ} {q : Fin x.states}
+    {active : ℕ → Bool} {proposal : StateProposal x}
+    (hs : proposal ∈ (ProbComp.eval (proposeState x params prev depth q active)).support) :
+    proposal.staged.size = params.batchSize * params.batches := by
+  rw [eval_proposeState, PMF.mem_support_map_iff] at hs
+  obtain ⟨replicas, _, rfl⟩ := hs
+  simp [proposeRate]
+
+private theorem finished_replica_count {x : Instance} (proposal : StateProposal x)
+    {row : StateSamples (PrefixSample x)}
+    (hs : row ∈ (ProbComp.eval (proposal.finish proposal.proposed)).support) :
+    row.replicas.size = proposal.staged.size := by
+  rw [StateProposal.eval_finish, PMF.mem_support_map_iff] at hs
+  obtain ⟨replicas, _, rfl⟩ := hs
+  simp
+
+private theorem proposal_storage_le {x : Instance} {params : SamplerParameters}
+    {samples : CoreSamples x} (hcap : BankSizeBound samples)
+    (hrows : samples.rows.size = x.states)
+    (hreplicas : ∀ row ∈ samples.rows.toList,
+      row.replicas.size = params.batchSize * params.batches)
+    {depth : ℕ} {q : Fin x.states} {active : ℕ → Bool} {proposal : StateProposal x}
+    (hs : proposal ∈
+      (ProbComp.eval (proposeState x params (prepareLayer samples.rows) depth q active)).support) :
+    storedSize (StateSamples.mk proposal.prior proposal.staged) ≤ 2 * samples.total := by
+  rw [storedSize_eq_sum params _ (proposal_replica_count hs)]
+  apply le_trans _ (candidates_total_le hcap hrows hreplicas q)
+  apply Finset.sum_le_sum
+  intro r _
+  simpa only [List.length_map] using
+    (proposeState_sublist_candidates params _ depth q active hs r.val).length_le
+
+private theorem finished_storage_le {x : Instance} {params : SamplerParameters}
+    (proposal : StateProposal x) (hsize : proposal.staged.size = params.batchSize * params.batches)
+    {row : StateSamples (PrefixSample x)}
+    (hs : row ∈ (ProbComp.eval (proposal.finish proposal.proposed)).support) :
+    storedSize row ≤ storedSize (StateSamples.mk proposal.prior proposal.staged) := by
+  rw [storedSize_eq_sum params _ ((finished_replica_count proposal hs).trans hsize),
+    storedSize_eq_sum params _ hsize]
+  exact Finset.sum_le_sum fun r _ =>
+    (proposal.finish_sublist_staged _ hs r.val).length_le
 
 -- A state's raw estimate can require no more than one bounded update factor per layer.
 private def BoundedRates {x : Instance} (bound depth : ℕ)

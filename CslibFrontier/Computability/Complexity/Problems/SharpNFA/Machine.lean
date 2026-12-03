@@ -146,16 +146,21 @@ private def makeWitnessPair : Code .standard 84 := ram[
   arg0 ← currentRow; arg1 ← trueColumns; arg9 ← m; arg10 ← outputRow; arg11 ← m;
   ⟪callWitnessRow⟫; outputRow ← outputRow + m ]
 
-private def makeLiveRow : Code .standard 84 := ram[
-  currentRow ← liveRow; outputRow ← falseLive; ⟪makeWitnessPair⟫;
-  outputRow ← liveRow + m;
+-- Copy nonzero witness markers into a membership row. Using one source twice copies a
+-- single membership row, and using two sources takes their union.
+private def writeMembershipRow : Code .standard 84 := ram[
   state ← zero;
   while state < m do [
-    addr ← falseLive + state; flag ← *addr;
-    addr ← trueLive + state; tmp ← *addr; flag ← flag ||| tmp;
+    addr ← currentRow + state; flag ← *addr;
+    addr ← sampleEnd + state; tmp ← *addr; flag ← flag ||| tmp;
     addr ← outputRow + state;
     if flag = zero then [ *addr ← zero ] else [ *addr ← one ];
-    state ← state + one ];
+    state ← state + one ] ]
+
+private def makeLiveRow : Code .standard 84 := ram[
+  currentRow ← liveRow; outputRow ← falseLive; ⟪makeWitnessPair⟫;
+  currentRow ← falseLive; sampleEnd ← trueLive; outputRow ← liveRow + m;
+  ⟪writeMembershipRow⟫;
   liveRow ← outputRow; depth ← depth + one ]
 
 private def prepareLiveTable : Code .standard 84 := ram[
@@ -236,11 +241,7 @@ private def updateDestinationRate : Code .standard 84 := ram[
 private def copyRetainedSample : Code .standard 84 := ram[
   tmp ← *sample; currentRow ← tmp * m; currentRow ← witnesses + currentRow;
   outputRow ← newCount * m; outputRow ← newCache + outputRow;
-  state ← zero;
-  while state < m do [
-    addr ← currentRow + state; flag ← *addr; addr ← outputRow + state;
-    if flag = zero then [ *addr ← zero ] else [ *addr ← one ];
-    state ← state + one ];
+  sampleEnd ← currentRow; ⟪writeMembershipRow⟫;
   newCount ← newCount + one; total ← total + one; sample ← sample + one ]
 
 private def finishDestination : Code .standard 84 := ram[
@@ -327,10 +328,13 @@ private def repeatCores : Code .standard 84 := ram[
   tmp ← #5; arg12 ← tmp * keyWidth;
   arg0 ← runs; arg1 ← keys; arg2 ← keys + runs; ⟪callMedian⟫ ]
 
+private def prepareMachine : Code .standard 84 := ram[
+  ⟪loadInput⟫; ⟪setParameters⟫; ⟪allocateCore⟫; ⟪prepareLiveTable⟫ ]
+
 /-- Execute the cached binary #NFA sampler from its native word list and return a packed
 estimate. Registers and working memory are reused between repetitions. -/
 def countNFACode : Code .standard 84 := ram[
-  ⟪loadInput⟫; ⟪setParameters⟫; ⟪allocateCore⟫; ⟪prepareLiveTable⟫;
+  ⟪prepareMachine⟫;
   tmp ← n * m; addr ← liveTable + tmp; addr ← addr + acceptState; flag ← *addr;
   if flag = zero then [ arg10' ← zero ] else [ ⟪repeatCores⟫ ] ]
 
@@ -832,14 +836,15 @@ private theorem allocateCore_spec (x : Instance) (p t w : ℕ) (s : Data 84)
     ∃ y, ExecWithin w allocateCore s y 34 ∧ y.mem = s.mem ∧
       y.regs replicas = (cubicParameters x p).batchSize * (cubicParameters x p).batches ∧
       ScratchAllocated y (scratchLayout x.states (cubicParameters x p)
-        (keyAddress x + 2 * (8 * t + 1))) := by
+        (keyAddress x + 2 * (8 * t + 1))) ∧ ParametersLoaded x p t y := by
   let params := cubicParameters x p
   let c := params.sampleCap
   let k := params.batchSize * params.batches
   let a := keyAddress x + 2 * (8 * t + 1)
   change Fits w (scratchLayout x.states params a).endAddress at hfit
   change ∃ y, ExecWithin w allocateCore s y 34 ∧ y.mem = s.mem ∧
-    y.regs replicas = k ∧ ScratchAllocated y (scratchLayout x.states params a)
+    y.regs replicas = k ∧ ScratchAllocated y (scratchLayout x.states params a) ∧
+    ParametersLoaded x p t y
   have hc : s.regs cap = params.sampleCap := h.cap_eq
   have ha : s.regs arena = a := h.arena_eq
   have hm := h.states_eq
@@ -855,8 +860,572 @@ private theorem allocateCore_spec (x : Instance) (p t w : ℕ) (s : Data 84)
   unfold allocateCore
   wram_exec (disch := exact hfit.of_le (by dsimp only [scratchLayout, k]; omega))
     [hc, ha, hm, hb, hg, hrep, h1, h2, fits_zero w]
-  refine ⟨rfl, ?_, ?_⟩
-  · rfl
+  refine ⟨rfl, rfl, ?_, ?_⟩
   · constructor <;> wram_simp [scratchLayout]
+  · constructor <;> wram_simp [h.states_eq, h.length_eq, h.start_eq, h.accept_eq,
+      h.false_eq, h.true_eq, h.live_eq, h.beta_eq, h.gamma_eq, h.cap_eq, h.countBits_eq,
+      h.keyWidth_eq, h.keyBase_eq, h.runs_eq, h.keys_eq, h.arena_eq]
+
+
+private theorem scratch_fits (x : Instance) (p t w : ℕ)
+    (hw : countNFAWordWidth x p t ≤ w) :
+    Fits w (scratchLayout x.states (cubicParameters x p)
+      (keyAddress x + 2 * (8 * t + 1))).endAddress := by
+  let params := cubicParameters x p
+  let c := params.sampleCap
+  let g := params.batches
+  let r := params.batchSize * g
+  let u := p + t + x.length + x.states + c + rateMultiplierBound x params +
+    estimateKeyWidth x params + 1
+  have hc : c = 32 * params.batchSize * g * (1 + x.length * x.states) := rfl
+  have hpos : 1 ≤ params.batchSize := by
+    change 0 < 128 * (x.length + 1) * (p + 1)^2
+    exact Nat.mul_pos (Nat.mul_pos (by decide) (Nat.succ_pos _)) (Nat.pow_pos (Nat.succ_pos _))
+  have hr : r ≤ c := by
+    rw [hc, Nat.mul_assoc 32]
+    exact (Nat.le_mul_of_pos_left _ (by decide : 0 < 32)).trans
+      (Nat.le_mul_of_pos_right _ (by omega))
+  have hg : g ≤ c := (Nat.le_mul_of_pos_left _ hpos).trans hr
+  have hu : 1 ≤ u := by dsimp [u]; omega
+  have hm : x.states ≤ u := by dsimp [u]; omega
+  have hn : x.length + 1 ≤ u := by dsimp [u]; omega
+  have hc' : c ≤ u := by dsimp [u]; omega
+  have ht : t ≤ u := by dsimp [u]; omega
+  have h1u : u ≤ u * u := Nat.le_mul_of_pos_right _ hu
+  have hmc := Nat.mul_le_mul hc' hm
+  have hmr := Nat.mul_le_mul hm (hr.trans hc')
+  have hmm := Nat.mul_le_mul hm hm
+  have hnm := Nat.mul_le_mul hn hm
+  have heq : (scratchLayout x.states params (keyAddress x + 2 * (8 * t + 1))).endAddress =
+      9 + 2 * (x.states * x.states) + (x.length + 1) * x.states + 16 * t +
+      8 * (c * x.states) + 4 * (x.states * r) + 6 * x.states + 4 * c + 2 * r + 2 * g := by
+    dsimp only [scratchLayout, keyAddress, c, r, g]
+    ring
+  apply smallValue_fits _ _ _ _ _ hw
+  change (scratchLayout x.states params (keyAddress x + 2 * (8 * t + 1))).endAddress ≤ 128 * u ^ 3
+  rw [heq]
+  calc
+    _ ≤ 128 * (u * u) := by omega
+    _ ≤ _ := Nat.mul_le_mul_left _
+      (pow_two u ▸ Nat.pow_le_pow_right hu (by decide : 2 ≤ 3))
+
+private theorem parameterSteps_le (x : Instance) (p : ℕ) (hn : 0 < x.length) :
+    parameterSteps x p ≤ 135 * (cubicParameters x p).sampleCap := by
+  let params := cubicParameters x p
+  let c := params.sampleCap
+  let first := Nat.clog 2 (16 * (1 + x.length * x.states))
+  let third := Nat.clog 2 (rateMultiplierBound x params)
+  have hc : c = 32 * params.batchSize * (8 * first + 1) * (1 + x.length * x.states) := rfl
+  have hb : 1 ≤ params.batchSize := by
+    change 0 < 128 * (x.length + 1) * (p + 1)^2
+    exact Nat.mul_pos (Nat.mul_pos (by decide) (Nat.succ_pos _)) (Nat.pow_pos (Nat.succ_pos _))
+  have hcg : 8 * first + 1 ≤ c := by
+    rw [hc]
+    have hw : 1 ≤ 32 * params.batchSize := Nat.mul_pos (by decide) hb
+    exact (Nat.le_mul_of_pos_left _ hw).trans (Nat.le_mul_of_pos_right _ (by omega))
+  have hcl := Nat.clog_le_self 2 (2 * c + 1)
+  have hk : x.length * third + 1 ≤ 13 * c := cubicEstimateKeyWidth_le x p hn
+  have hn' : third ≤ x.length * third := Nat.le_mul_of_pos_left _ hn
+  change 50 + 5 * (first + Nat.clog 2 (2 * c + 1) + third) ≤ 135 * c
+  omega
+
+private def membershipBit (u v : ℕ) : ℕ :=
+  (decide (u ≠ 0 ∨ v ≠ 0)).toNat
+
+private theorem writeMembershipRow_spec (s : Data 84) (w count left right output : ℕ)
+    (hm : s.regs m = count) (hleft : s.regs currentRow = left)
+    (hright : s.regs sampleEnd = right) (hout : s.regs outputRow = output)
+    (hzero : s.regs zero = 0) (hone : s.regs one = 1)
+    (hfit : Fits w (max (max left right) output + count))
+    (hleftSep : left + count ≤ output ∨ output + count ≤ left)
+    (hrightSep : right + count ≤ output ∨ output + count ≤ right)
+    (hword₀ : ∀ i < count, Fits w (s.mem (left + i)))
+    (hword₁ : ∀ i < count, Fits w (s.mem (right + i))) :
+    ∃ y, ExecWithin w writeMembershipRow s y (12 * count + 3) ∧
+      (∀ i < count, y.mem (output + i) =
+        membershipBit (s.mem (left + i)) (s.mem (right + i))) ∧
+      ∀ a, a < output ∨ output + count ≤ a → y.mem a = s.mem a := by
+  let P (k : ℕ) (u : Data 84) :=
+    u.regs m = count ∧ u.regs currentRow = left ∧ u.regs sampleEnd = right ∧
+    u.regs outputRow = output ∧ u.regs zero = 0 ∧ u.regs one = 1 ∧
+    (∀ i < k, u.mem (output + i) =
+      membershipBit (s.mem (left + i)) (s.mem (right + i))) ∧
+    ∀ a, a < output ∨ output + k ≤ a → u.mem a = s.mem a
+  unfold writeMembershipRow
+  apply WP.exists_execWithin
+  have hleftMax := (le_max_left left right).trans (le_max_left (max left right) output)
+  have hrightMax := (le_max_right left right).trans (le_max_left (max left right) output)
+  have houtMax := le_max_right (max left right) output
+  wram_exec [hzero, fits_zero w]
+  refine WP.of_spec (ExecWithin.loop_count (N := count) (T := 10) P
+      (fun _ hu => hu.1) ?_ (by simp [Data.set_regs]) ?_) ?_
+  · intro u hu hi
+    obtain ⟨hum, hul, hur, huo, huz, hu1, hvalues, hframe⟩ := hu
+    apply WP.exists_execWithin
+    have hl : u.mem (left + u.regs state) = s.mem (left + u.regs state) := by
+      apply hframe
+      cases hleftSep <;> omega
+    have hr : u.mem (right + u.regs state) = s.mem (right + u.regs state) := by
+      apply hframe
+      cases hrightSep <;> omega
+    have hv : Fits w (s.mem (left + u.regs state) ||| s.mem (right + u.regs state)) :=
+      Nat.or_lt_two_pow (hword₀ _ hi) (hword₁ _ hi)
+    have hwrite (bit : ℕ)
+        (hb : bit = membershipBit (s.mem (left + u.regs state)) (s.mem (right + u.regs state))) :
+        P (u.regs state + 1)
+          ((((((((u.set addr (left + u.regs state)).set flag (s.mem (left + u.regs state))).set
+            addr (right + u.regs state)).set tmp (s.mem (right + u.regs state))).set flag
+            (s.mem (left + u.regs state) ||| s.mem (right + u.regs state))).set
+            addr (output + u.regs state)).write (output + u.regs state) bit).set
+            state (u.regs state + 1)) := by
+      refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+      · wram_simp [hum]
+      · wram_simp [hul]
+      · wram_simp [hur]
+      · wram_simp [huo]
+      · wram_simp [huz]
+      · wram_simp [hu1]
+      · intro i hi'
+        change Function.update u.mem (output + u.regs state) bit (output + i) = _
+        by_cases he : i = u.regs state
+        · rw [he, Function.update_self, hb]
+        · rw [Function.update_of_ne (by omega)]
+          exact hvalues i (by omega)
+      · intro a ha'
+        change Function.update u.mem (output + u.regs state) bit a = s.mem a
+        rw [Function.update_of_ne (by omega)]
+        exact hframe a (by omega)
+    wram_exec (disch := first | exact hv | exact hfit.of_le (by omega))
+      [hum, hul, hur, huo, huz, hu1, hl, hr, hv, fits_zero w]
+    · have hboth := Nat.or_eq_zero_iff.mp hc
+      exact ⟨hwrite _ (by simp [membershipBit, hboth.1, hboth.2]), rfl⟩
+    · have hsome : s.mem (left + u.regs state) ≠ 0 ∨ s.mem (right + u.regs state) ≠ 0 := by
+        simpa only [Nat.or_eq_zero_iff, not_and_or] using hc
+      exact ⟨hwrite _ (by simp [membershipBit, hsome]), rfl⟩
+  · refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+    · wram_simp [hm]
+    · wram_simp [hleft]
+    · wram_simp [hright]
+    · wram_simp [hout]
+    · wram_simp [hzero]
+    · wram_simp [hone]
+    · intro i hi
+      wram_simp at hi
+    · intros
+      rfl
+  · intro y ⟨hy, _⟩
+    exact ⟨by omega, hy.2.2.2.2.2.2.1, hy.2.2.2.2.2.2.2⟩
+
+private theorem witnessValue_le (x : Instance) (row : Fin x.states → Bool) (b : Bool)
+    (i : Fin x.states) : witnessValue x row b i ≤ x.states := by
+  unfold witnessValue
+  cases h : x.predecessor row b i with
+  | none => exact Nat.zero_le _
+  | some j => exact Nat.succ_le_iff.mpr j.isLt
+
+private theorem membershipBit_witnesses (x : Instance) (d : ℕ) (i : Fin x.states) :
+    membershipBit (witnessValue x (x.reachableAtLength d) false i)
+      (witnessValue x (x.reachableAtLength d) true i) =
+      (x.reachableAtLength (d + 1) i).toNat := by
+  cases h₀ : x.predecessor (x.reachableAtLength d) false i <;>
+    cases h₁ : x.predecessor (x.reachableAtLength d) true i <;>
+      simp [membershipBit, witnessValue, Instance.reachableAtLength, h₀, h₁]
+
+private def liveRowSteps (x : Instance) : ℕ :=
+  2 * (x.states * (12 * x.states + 12) + 10) + 12 * x.states + 10
+
+private theorem makeLiveRow_spec (x : Instance) (d : ℕ) (s : Data 84)
+    (w current scratch : ℕ)
+    (hm : s.regs m = x.states) (hd : s.regs depth = d) (hcur : s.regs liveRow = current)
+    (hfalse : s.regs falseLive = scratch) (htrue : s.regs trueLive = scratch + x.states)
+    (hzero : s.regs zero = 0) (hone : s.regs one = 1)
+    (hrow : ∀ i : Fin x.states, s.mem (current + i.val) = (x.reachableAtLength d i).toNat)
+    (hinput : TransitionColumns x s)
+    (hfalseBefore : s.regs falseColumns + x.states * x.states ≤ scratch)
+    (htrueBefore : s.regs trueColumns + x.states * x.states ≤ scratch)
+    (hspace : current + x.states + x.states ≤ scratch)
+    (hfit : Fits w (scratch + x.states + x.states)) (hdfit : Fits w (d + 1)) :
+    ∃ y, ExecWithin w makeLiveRow s y (liveRowSteps x) ∧
+      y.regs liveRow = current + x.states ∧ y.regs depth = d + 1 ∧
+      (∀ i : Fin x.states,
+        y.mem (current + x.states + i.val) = (x.reachableAtLength (d + 1) i).toNat) ∧
+      ∀ a, (a < current + x.states ∨ current + x.states + x.states ≤ a) →
+        (a < scratch ∨ scratch + x.states + x.states ≤ a) → y.mem a = s.mem a := by
+  have hc : Fits w (current + x.states) := hfit.of_le (by omega)
+  have hcolsStart : TransitionColumns x ((s.set currentRow current).set outputRow scratch) :=
+    ⟨hinput.false_read, hinput.true_read⟩
+  apply WP.exists_execWithin
+  unfold makeLiveRow
+  wram_exec [hcur, hfalse]
+  wram_call (makeWitnessPair_spec x (x.reachableAtLength d))
+    [hm, hcur, hfalse, hfit, hrow, hcolsStart, hfalseBefore, htrueBefore, hspace]
+    with y₁ ⟨_, hy₁false, hy₁true, hframe₁⟩
+  have hy₁live : y₁.regs liveRow = current := by regs_frame
+  have hy₁m : y₁.regs m = x.states := by regs_frame
+  have hy₁f : y₁.regs falseLive = scratch := by regs_frame
+  have hy₁t : y₁.regs trueLive = scratch + x.states := by regs_frame
+  have hy₁zero : y₁.regs zero = 0 := by regs_frame
+  have hy₁one : y₁.regs one = 1 := by regs_frame
+  have hy₁depth : y₁.regs depth = d := by regs_frame
+  have hmax : max (max scratch (scratch + x.states)) (current + x.states) =
+      scratch + x.states := by
+    rw [max_eq_right (show scratch ≤ scratch + x.states by omega), max_eq_left (by omega)]
+  have hw (i : ℕ) (hi : i < x.states) :
+      Fits w (y₁.mem (scratch + i)) ∧ Fits w (y₁.mem (scratch + x.states + i)) := by
+    rw [hy₁false ⟨i, hi⟩, hy₁true ⟨i, hi⟩]
+    exact ⟨hfit.of_le ((witnessValue_le ..).trans (by omega)),
+      hfit.of_le ((witnessValue_le ..).trans (by omega))⟩
+  wram_exec [hy₁f, hy₁t, hy₁live, hy₁m, hc]
+  wram_call (writeMembershipRow_spec (count := x.states) (left := scratch)
+      (right := scratch + x.states) (output := current + x.states))
+    [hy₁m, hy₁zero, hy₁one, hmax, hfit, hw, hspace] with y₂ ⟨hvalues, hframe₂⟩
+  · have hy₂out : y₂.regs outputRow = current + x.states := by regs_frame
+    have hy₂depth : y₂.regs depth = d := by regs_frame
+    have hy₂one : y₂.regs one = 1 := by regs_frame
+    wram_exec [hy₂out, hy₂depth, hy₂one, hdfit]
+    refine ⟨by unfold liveRowSteps; omega, by wram_simp, by wram_simp, ?_, ?_⟩
+    · intro i
+      apply (hvalues i.val i.isLt).trans
+      change membershipBit (y₁.mem (scratch + i.val))
+        (y₁.mem (scratch + x.states + i.val)) = _
+      rw [hy₁false i, hy₁true i, membershipBit_witnesses]
+    · intro a ha hs
+      exact (hframe₂ a ha).trans (hframe₁ a hs)
+
+private theorem TransitionColumns.frame {x : Instance} {s y : Data 84}
+    {table : ℕ} (h : TransitionColumns x s)
+    (hfalse : y.regs falseColumns = s.regs falseColumns)
+    (htrue : y.regs trueColumns = s.regs trueColumns)
+    (hf : s.regs falseColumns + x.states * x.states ≤ table)
+    (ht : s.regs trueColumns + x.states * x.states ≤ table)
+    (hmem : ∀ a < table, y.mem a = s.mem a) :
+    TransitionColumns x y := by
+  have ha (q i : Fin x.states) : x.states * q.val + i.val < x.states * x.states := by
+    rw [Nat.mul_comm x.states q.val]
+    exact List.mul_add_lt_sq q.isLt i.isLt
+  constructor
+  · intro q i
+    rw [hfalse, hmem _ (by have := ha q i; omega)]
+    exact h.false_read q i
+  · intro q i
+    rw [htrue, hmem _ (by have := ha q i; omega)]
+    exact h.true_read q i
+
+private def liveTableSteps (x : Instance) : ℕ :=
+  (7 * x.states + 3) + 2 + x.length * (liveRowSteps x + 2) + 2
+
+private theorem prepareLiveTable_preserves {i : Fin 84} (hlo : 20 ≤ i.val)
+    (hhi : i.val < 50 ∨ 78 ≤ i.val) :
+    prepareLiveTable.Preserves i := by
+  have hwitness : callWitnessRow.Preserves i := by
+    unfold callWitnessRow
+    apply Code.preserves_rename_of_forall_ne
+    intro j h
+    have hj := j.isLt
+    have he := congrArg Fin.val h
+    change j.val = i.val at he
+    omega
+  simp only [prepareLiveTable, fillInitialRow, makeLiveRow, makeWitnessPair, writeMembershipRow,
+    Code.Preserves, Op.dest, Op.bin, hwitness, true_and]
+  repeat' apply And.intro
+  all_goals
+    intro he
+    first
+    | contradiction
+    | have hai := congrArg Fin.val (Option.some.inj he)
+      norm_num [reg, state, addr, depth, liveRow, currentRow, outputRow, arg0, arg1, arg9,
+        arg10, arg11, sampleEnd, flag, tmp] at hai
+      omega
+
+private theorem prepareLiveTable_spec (x : Instance) (s : Data 84) (w table scratch : ℕ)
+    (hm : s.regs m = x.states) (hn : s.regs n = x.length)
+    (hstart : s.regs startState = x.start.val) (hbase : s.regs liveTable = table)
+    (hf : s.regs falseLive = scratch) (ht : s.regs trueLive = scratch + x.states)
+    (hzero : s.regs zero = 0) (hone : s.regs one = 1)
+    (hinput : TransitionColumns x s)
+    (hfalseBefore : s.regs falseColumns + x.states * x.states ≤ table)
+    (htrueBefore : s.regs trueColumns + x.states * x.states ≤ table)
+    (hspace : table + (x.length + 1) * x.states ≤ scratch)
+    (hfit : Fits w (scratch + x.states + x.states)) (hnfit : Fits w x.length) :
+    ∃ y, ExecWithin w prepareLiveTable s y (liveTableSteps x) ∧ TransitionColumns x y ∧
+      ∀ d ≤ x.length, ∀ i : Fin x.states,
+        y.mem (table + d * x.states + i.val) = (x.reachableAtLength d i).toNat := by
+  have htable : Fits w (table + x.states) := hfit.of_le (by
+    rw [Nat.add_mul, one_mul] at hspace
+    omega)
+  have keep (i : Fin 84) (lo : 20 ≤ i.val) (hi : i.val < 50) :
+      prepareLiveTable.Preserves i := prepareLiveTable_preserves lo (Or.inl hi)
+  let P (d : ℕ) (u : Data 84) :=
+    (∀ i, prepareLiveTable.Preserves i → u.regs i = s.regs i) ∧
+    u.regs liveRow = table + d * x.states ∧ TransitionColumns x u ∧
+    ∀ k ≤ d, ∀ i : Fin x.states,
+      u.mem (table + k * x.states + i.val) = (x.reachableAtLength k i).toNat
+  apply WP.exists_execWithin
+  unfold prepareLiveTable
+  wram_call (fillInitialRow_spec x s table w hm hstart hbase hzero hone htable)
+    with y₀ ⟨hrow₀, hframe₀⟩
+  have hframe (i : Fin 84) (hi : prepareLiveTable.Preserves i) :
+      y₀.regs i = s.regs i := by
+    -- Every register preserved by the complete setup is preserved by the initial row loop.
+    exact (by assumption : ExecWithin w fillInitialRow s y₀ (7 * x.states + 3)).regs_eq hi.1
+  have hy₀base : y₀.regs liveTable = table := by regs_frame
+  have hy₀zero : y₀.regs zero = 0 := by regs_frame
+  have hy₀n : y₀.regs n = x.length := by regs_frame
+  wram_exec [hy₀base, hy₀zero, fits_zero w]
+  refine WP.of_spec (ExecWithin.loop_count (N := x.length) (T := liveRowSteps x) P
+      (fun _ hu => (hu.1 n (keep n (by decide) (by decide))).trans hn)
+      ?_ (by wram_simp [Nat.zero_le]) ?_) ?_
+  · intro u hu hi
+    obtain ⟨hregs, hcur, huCols, huRows⟩ := hu
+    let d := u.regs depth
+    let current := table + d * x.states
+    have huSpace : current + x.states + x.states ≤ scratch := by
+      have hh := Nat.mul_le_mul_right x.states (show d + 2 ≤ x.length + 1 by omega)
+      simp only [Nat.add_mul, Nat.two_mul, one_mul, d] at hh
+      simp only [Nat.add_mul, one_mul] at hspace
+      dsimp only [current, d]
+      omega
+    have huF : u.regs falseColumns + x.states * x.states ≤ scratch := by
+      rw [hregs falseColumns (keep falseColumns (by decide) (by decide))]
+      omega
+    have huT : u.regs trueColumns + x.states * x.states ≤ scratch := by
+      rw [hregs trueColumns (keep trueColumns (by decide) (by decide))]
+      omega
+    have hm' := (hregs m (keep m (by decide) (by decide))).trans hm
+    have hf' := (hregs falseLive (keep falseLive (by decide) (by decide))).trans hf
+    have ht' := (hregs trueLive (keep trueLive (by decide) (by decide))).trans ht
+    have hz' := (hregs zero (keep zero (by decide) (by decide))).trans hzero
+    have ho' := (hregs one (keep one (by decide) (by decide))).trans hone
+    obtain ⟨y, hy, hyCur, hyDepth, hyRow, hyMem⟩ :=
+      makeLiveRow_spec x d u w current scratch hm' rfl hcur hf' ht' hz' ho'
+        (huRows d le_rfl) huCols huF huT huSpace hfit (hnfit.of_le (by omega))
+    have hnewCur : current + x.states = table + (d + 1) * x.states := by
+      rw [Nat.add_mul, one_mul, ← Nat.add_assoc]
+    have frame (i : Fin 84) (hi : prepareLiveTable.Preserves i) :
+        y.regs i = u.regs i := by
+      exact hy.regs_eq hi.2.2.2
+    refine ⟨y, hy, ⟨fun i hi => (frame i hi).trans (hregs i hi), hyCur.trans hnewCur,
+      ?_, ?_⟩, hyDepth⟩
+    · have hFalse := keep falseColumns (by decide) (by decide)
+      have hTrue := keep trueColumns (by decide) (by decide)
+      refine huCols.frame (table := table) (frame falseColumns hFalse) (frame trueColumns hTrue)
+        (by rwa [hregs falseColumns hFalse]) (by rwa [hregs trueColumns hTrue]) ?_
+      intro a ha
+      exact hyMem _ (Or.inl (by dsimp only [current]; omega)) (Or.inl (by omega))
+    · intro k hk i
+      by_cases he : k = d + 1
+      · rw [he, ← hnewCur]
+        exact hyRow i
+      · have hk' : k ≤ d := by omega
+        have hle := Nat.mul_le_mul_right x.states hk'
+        have hi' := i.isLt
+        have hprev : table + k * x.states + i.val < current + x.states := by
+          dsimp only [current]
+          omega
+        exact (hyMem _ (Or.inl hprev) (Or.inl (by omega))).trans (huRows k hk' i)
+  · refine ⟨?_, ?_, ?_, ?_⟩
+    · intro i hi
+      have hd : i ≠ depth := fun h => hi.2.1 (congrArg some h.symm)
+      have hl : i ≠ liveRow := fun h => hi.2.2.1 (congrArg some h.symm)
+      simpa only [Data.set_regs, Function.update_of_ne hd, Function.update_of_ne hl]
+        using hframe i hi
+    · wram_simp [Nat.zero_mul, Nat.add_zero]
+    · exact hinput.frame (table := table)
+        (hframe falseColumns (keep falseColumns (by decide) (by decide)))
+        (hframe trueColumns (keep trueColumns (by decide) (by decide)))
+        hfalseBefore htrueBefore (fun a ha => hframe₀ a (Or.inl ha))
+    · intro d hd i
+      have he : d = 0 := by wram_simp at hd; omega
+      subst d
+      simpa only [Nat.zero_mul, Nat.add_zero, Data.set_mem] using hrow₀ i
+  · rintro y ⟨⟨_, _, hc, hvalues⟩, _⟩
+    refine ⟨?_, hc, hvalues⟩
+    unfold liveTableSteps
+    wram_simp
+    omega
+
+private def machineLayout (x : Instance) (p t : ℕ) : ScratchLayout :=
+  scratchLayout x.states (cubicParameters x p) (keyAddress x + 2 * (8 * t + 1))
+
+private theorem scratch_after_live (x : Instance) (p t : ℕ) :
+    keyAddress x ≤ (machineLayout x p t).live₀ := by
+  dsimp only [machineLayout, scratchLayout]
+  omega
+
+private theorem input_stateCount_fits {x : Instance} {p t w : ℕ}
+    (hw : countNFAWordWidth x p t ≤ w) :
+    Fits w (7 + 2 * x.states * x.states) :=
+  (scratch_fits x p t w hw).of_le (by
+    have hh := scratch_after_live x p t
+    change 7 + 2 * x.states * x.states ≤ (machineLayout x p t).endAddress
+    dsimp only [machineLayout, scratchLayout, keyAddress] at hh ⊢
+    omega)
+
+private theorem input_lengthParameter_fits {x : Instance} {p t w : ℕ}
+    (hw : countNFAWordWidth x p t ≤ w) : Fits w x.length := by
+  apply smallValue_fits _ _ _ _ _ hw
+  let scale := p + t + x.length + x.states + (cubicParameters x p).sampleCap +
+    rateMultiplierBound x (cubicParameters x p) + estimateKeyWidth x (cubicParameters x p) + 1
+  change x.length ≤ 128 * scale ^ 3
+  have hs : 1 ≤ scale := by dsimp [scale]; omega
+  calc
+    _ ≤ scale := by dsimp [scale]; omega
+    _ ≤ scale ^ 3 := by
+      simpa only [pow_one] using Nat.pow_le_pow_right hs (by decide : 1 ≤ 3)
+    _ ≤ _ := Nat.le_mul_of_pos_left _ (by decide)
+
+private def preprocessingSteps (x : Instance) (p : ℕ) : ℕ :=
+  20 + (parameterSteps x p + (34 + liveTableSteps x))
+
+private theorem prepareMachine_spec (x : Instance) (p t w : ℕ)
+    (hw : countNFAWordWidth x p t ≤ w) :
+    ∃ y, ExecWithin w prepareMachine (Data.init (countNFAInput x p t)) y
+        (preprocessingSteps x p) ∧
+      ParametersLoaded x p t y ∧
+      ScratchAllocated y (machineLayout x p t) ∧
+      y.regs replicas = (cubicParameters x p).batchSize * (cubicParameters x p).batches ∧
+      TransitionColumns x y ∧
+      ∀ d ≤ x.length, ∀ i : Fin x.states,
+        y.mem (y.regs liveTable + d * x.states + i.val) = (x.reachableAtLength d i).toNat := by
+  let input := Data.init (countNFAInput x p t) (r := 84)
+  let table := 7 + 2 * x.states * x.states
+  let layout := machineLayout x p t
+  obtain ⟨s₁, h₁, hm₁, hz₁, ho₁, ht₁, hheader⟩ :=
+    loadInput_spec x p t w (input_stateCount_fits hw)
+  obtain ⟨s₂, h₂, hm₂, hloaded⟩ := setParameters_spec x p t w s₁ hw hheader hz₁ ho₁ ht₁
+  have hfit : Fits w layout.endAddress := scratch_fits x p t w hw
+  obtain ⟨s₃, h₃, hm₃, hrep, halloc, hloaded'⟩ := allocateCore_spec x p t w s₂ hloaded hfit
+  have hin : s₃.mem = input.mem := hm₃.trans (hm₂.trans hm₁)
+  have hcolumns : TransitionColumns x s₃ := by
+    constructor
+    · intro q i
+      rw [hloaded'.false_eq, hin]
+      have h := input_columns x p t false i q
+      cases hb : x.transition i false q <;> simpa [input, hb] using h
+    · intro q i
+      rw [hloaded'.true_eq, hin]
+      have h := input_columns x p t true i q
+      cases hb : x.transition i true q <;> simpa [input, hb] using h
+  have hfalse : s₃.regs falseColumns + x.states * x.states ≤ table := by
+    rw [hloaded'.false_eq]
+    dsimp only [table]
+    nlinarith
+  have htrue : s₃.regs trueColumns + x.states * x.states ≤ table := by
+    rw [hloaded'.true_eq]
+    dsimp only [table]
+    nlinarith
+  have hspace : table + (x.length + 1) * x.states ≤ layout.live₀ := scratch_after_live x p t
+  have hscratch : s₃.regs trueLive = layout.live₀ + x.states := halloc.live₁_eq
+  have hscratchFit : Fits w (layout.live₀ + x.states + x.states) := hfit
+  obtain ⟨y, h₄, hcols', hlive⟩ := prepareLiveTable_spec x s₃ w table layout.live₀
+    hloaded'.states_eq hloaded'.length_eq hloaded'.start_eq hloaded'.live_eq
+    halloc.live₀_eq hscratch hloaded'.zero_eq hloaded'.one_eq hcolumns
+    hfalse htrue hspace hscratchFit (input_lengthParameter_fits hw)
+  have frame (i : Fin 84) (lo : 20 ≤ i.val) (hi : i.val < 50 ∨ 78 ≤ i.val) :
+      y.regs i = s₃.regs i :=
+    h₄.regs_eq (prepareLiveTable_preserves lo hi)
+  have hp : ParametersLoaded x p t y := by
+    cases hloaded'
+    constructor <;> rwa [frame _ (by decide) (by decide)]
+  have ha : ScratchAllocated y layout := by
+    cases halloc
+    constructor <;> rwa [frame _ (by decide) (by decide)]
+  refine ⟨y, h₁.seq (h₂.seq (h₃.seq h₄)), hp, ha, ?_, hcols', ?_⟩
+  · rw [frame _ (by decide) (by decide)]
+    exact hrep
+  · rw [hp.live_eq]
+    exact hlive
+
+private theorem preprocessingSteps_le (x : Instance) (p : ℕ) (hn : 0 < x.length) :
+    preprocessingSteps x p + 7 ≤ 320 * (cubicParameters x p).sampleCap * x.states ^ 2 := by
+  let params := cubicParameters x p
+  let c := params.sampleCap
+  have hnB : x.length ≤ params.batchSize := by
+    change x.length ≤ 128 * (x.length + 1) * (p + 1)^2
+    exact (by omega : x.length ≤ 128 * (x.length + 1)).trans
+      (Nat.le_mul_of_pos_right _ (Nat.pow_pos (Nat.succ_pos p)))
+  have hg : 1 ≤ params.batches := by change 1 ≤ 8 * _ + 1; omega
+  have hnc : x.length ≤ c := by
+    change x.length ≤ 32 * params.batchSize * params.batches * (1 + x.length * x.states)
+    calc
+      _ ≤ params.batchSize := hnB
+      _ ≤ 32 * params.batchSize := Nat.le_mul_of_pos_left _ (by decide)
+      _ ≤ 32 * params.batchSize * params.batches := Nat.le_mul_of_pos_right _ hg
+      _ ≤ _ := Nat.le_mul_of_pos_right _ (by omega)
+  have hc : 1 ≤ c := hn.trans_le hnc
+  have hm : 1 ≤ x.states := x.start.isLt.pos
+  have hm2 : x.states ≤ x.states ^ 2 := by
+    rw [pow_two]
+    exact Nat.le_mul_of_pos_right _ hm
+  have hm2pos : 1 ≤ x.states ^ 2 := hm.trans hm2
+  have hstep : liveRowSteps x + 2 ≤ 92 * x.states ^ 2 := by
+    unfold liveRowSteps
+    have he : 2 * (x.states * (12 * x.states + 12) + 10) + 12 * x.states + 10 + 2 =
+        24 * x.states ^ 2 + 36 * x.states + 32 := by ring
+    rw [he]
+    omega
+  have hl := Nat.mul_le_mul_right (x.states ^ 2) hnc
+  have hmc : x.states ^ 2 ≤ c * x.states ^ 2 := Nat.le_mul_of_pos_left _ hc
+  have hcm : c ≤ c * x.states ^ 2 := Nat.le_mul_of_pos_right _ hm2pos
+  have hz : x.states ≤ c * x.states ^ 2 := hm2.trans hmc
+  have h1 : 1 ≤ c * x.states ^ 2 := hm2pos.trans hmc
+  have hparams := parameterSteps_le x p hn
+  change 20 + (parameterSteps x p + (34 + liveTableSteps x)) + 7 ≤ 320 * c * x.states ^ 2
+  rw [Nat.mul_assoc]
+  unfold liveTableSteps
+  calc
+    _ ≤ 20 + (135 * c + (34 + (7 * x.states + 3 + 2 +
+        x.length * (92 * x.states ^ 2) + 2))) + 7 := by
+      exact Nat.add_le_add_right
+        (Nat.add_le_add_left (Nat.add_le_add hparams (Nat.add_le_add_left
+          (Nat.add_le_add_right (Nat.add_le_add_left (Nat.mul_le_mul_left _ hstep) _) _) _)) _) _
+    _ ≤ _ := by
+      rw [show x.length * (92 * x.states ^ 2) = 92 * (x.length * x.states ^ 2) by ring]
+      omega
+
+private theorem countNFACode_empty_spec (x : Instance) (p t w : ℕ)
+    (hw : countNFAWordWidth x p t ≤ w) (hzero : acceptedWordCount x = 0) :
+    ∃ y, ExecWithin w countNFACode (Data.init (countNFAInput x p t)) y
+        (preprocessingSteps x p + 6) ∧ y.regs 10 = 0 := by
+  apply WP.exists_execWithin
+  unfold countNFACode
+  wram_call (prepareMachine_spec x p t w hw) with y ⟨hy, _, _, _, hrows⟩
+  have hreach : x.reachableAtLength x.length x.accept = false :=
+    Bool.eq_false_of_not_eq_true fun he => by
+      have hh := (acceptedWordCount_pos_iff x).mpr he
+      omega
+  have hz := hrows x.length le_rfl x.accept
+  rw [hreach] at hz
+  have haddr : y.regs liveTable + x.length * x.states + x.accept.val < keyAddress x := by
+    rw [hy.live_eq]
+    unfold keyAddress
+    rw [Nat.add_mul, one_mul]
+    have := x.accept.isLt
+    omega
+  have hkeys : Fits w (keyAddress x) :=
+    (scratch_fits x p t w hw).of_le ((scratch_after_live x p t).trans
+      (Nat.le_add_right _ _ |>.trans (Nat.le_add_right _ _)))
+  wram_exec (disch := exact hkeys.of_le (by omega))
+    [hy.states_eq, hy.length_eq, hy.accept_eq, hy.zero_eq, hz]
+  wram_simp [Nat.add_comm]
+
+/-- On an empty accepted slice the native sampler halts with packed zero, with the cubic
+sample-budget instruction bound. This is the deterministic precheck case of the sampler. -/
+theorem countNFAProgram_halts_empty (x : Instance) (p t w : ℕ) (hn : 0 < x.length)
+    (hw : countNFAWordWidth x p t ≤ w) (hzero : acceptedWordCount x = 0) :
+    let T := 320 * (cubicParameters x p).sampleCap * x.states ^ 2
+    let s : State 84 := ⟨0, Data.init (countNFAInput x p t)⟩
+    RandHaltsWithin w countNFAProgram s T ∧
+      (evalRand w countNFAProgram T s).map
+        (fun cfg => match cfg with | .halted v _ => v | _ => 0) = PMF.pure 0 := by
+  obtain ⟨y, hy, hv⟩ := countNFACode_empty_spec x p t w hw hzero
+  have h := ExecRandLaw.of_execWithin (P := (· = y)) (f := fun z => z.regs 10) hy rfl
+  have hb : preprocessingSteps x p + 6 + 1 ≤
+      320 * (cubicParameters x p).sampleCap * x.states ^ 2 := by
+    exact (by omega : preprocessingSteps x p + 6 + 1 ≤ preprocessingSteps x p + 7).trans
+      (preprocessingSteps_le x p hn)
+  obtain ⟨hhalt, _, _, hlaw⟩ := h.program 10 hb
+    (fun cfg => match cfg with | .halted v _ => v | _ => 0) (fun _ _ => rfl)
+  exact ⟨hhalt, hlaw.trans (congrArg PMF.pure hv)⟩
 
 end Cslib.Complexity.SharpNFA
