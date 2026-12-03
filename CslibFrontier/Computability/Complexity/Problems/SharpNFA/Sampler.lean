@@ -997,6 +997,134 @@ def sampleCachedLayer (x : Instance) (params : SamplerParameters) :
       ProbComp (Option (SampleBanks (Vector Bool x.states))) :=
   sampleLayerWith x params extendCache
 
+/-- Candidates from the cached membership rows for one destination and one replica. The scan
+visits source states in order and tries the false extension before the true extension of each
+parent. The candidate carries the rate of its source bank. -/
+def cachedStateCandidates (x : Instance) (rows : Array (StateSamples (Vector Bool x.states)))
+    (j : Fin x.states) (r : ℕ) : List (Vector Bool x.states × ℚ) :=
+  candidates x j (prepareLayerWith extendCache rows) r
+
+/-- The state sampling step on membership rows, before charging the cumulative cap. -/
+def sampleCachedState (x : Instance) (params : SamplerParameters)
+    (rows : Array (StateSamples (Vector Bool x.states))) (depth : ℕ) (j : Fin x.states) :
+    ProbComp (StateSamples (Vector Bool x.states)) :=
+  sampleState x params (prepareLayerWith extendCache rows) depth j (fun _ => true)
+
+/-- The first-stage normalization rate for cached samples. It depends only on the current
+live-state row, transition columns and stored rates. -/
+def cachedPredecessorRate (x : Instance)
+    (rows : Array (StateSamples (Vector Bool x.states))) (depth : ℕ) (j : Fin x.states) : Rate :=
+  predecessorRate x depth j (fun i => (rows[i.val]?.getD emptySamples).rate)
+
+/-- The cached minimum is the same ordered reduction over predecessor states, before and after
+materializing their extension witnesses. -/
+theorem cachedPredecessorRate_eq (x : Instance)
+    (rows : Array (StateSamples (Vector Bool x.states))) (depth : ℕ) (j : Fin x.states) :
+    cachedPredecessorRate x rows depth j =
+      (List.finRange x.states).foldl (fun bound i =>
+        if x.reachableAtLength depth i && (x.transition i false j || x.transition i true j)
+        then bound.smaller ((rows[i.val]?.map StateSamples.rate).getD Rate.one)
+        else bound) Rate.one := by
+  unfold cachedPredecessorRate predecessorRate
+  congr 1
+  funext bound i
+  cases h : rows[i.val]? <;> simp [h, emptySamples]
+
+/-- Cached witness rows can be reconstructed from their parent row and extension label.
+This equation specifies both the selection test and the exact scan order. -/
+theorem cachedStateCandidates_eq (x : Instance)
+    (rows : Array (StateSamples (Vector Bool x.states))) (j : Fin x.states) (r : ℕ) :
+    cachedStateCandidates x rows j r =
+      (List.finRange x.states).flatMap (fun i =>
+        let bank := ((rows[i.val]?.bind (fun row => row.replicas[r]?))).getD []
+        let q := (rows[i.val]?.map StateSamples.rate).getD Rate.one
+        bank.flatMap fun parent => ([false, true] : List Bool).filterMap fun b =>
+          if x.predecessor (fun k => parent[k.val]) b j = some i then
+            some (Vector.ofFn (fun k => (x.predecessor (fun a => parent[a.val]) b k).isSome),
+              q.value)
+          else none) := by
+  unfold cachedStateCandidates candidates
+  apply congrArg (List.flatMap · (List.finRange x.states))
+  funext i
+  simp only [prepareLayerWith, Array.getElem?_map]
+  cases h : rows[i.val]? with
+  | none => rfl
+  | some row =>
+    simp only [Option.map_some, Option.getD_some, Option.bind_some, Array.getElem?_map]
+    cases hr : row.replicas[r]? with
+    | none => rfl
+    | some bank =>
+      simp only [Option.map_some, Option.getD_some, List.filterMap_flatMap]
+      apply congrArg (List.flatMap · bank)
+      funext parent
+      simp only [List.filterMap_cons, List.filterMap_nil, extendCache, cachedWitnesses,
+        Vector.getElem_ofFn, beq_iff_eq, Vector.map_ofFn]
+      rfl
+
+/-- The cached state's exact two-stage sampling kernel, with the integer batch median visible.
+This uses the raw rational representation retained by the native rate update. -/
+theorem sampleCachedState_eq (x : Instance) (params : SamplerParameters)
+    (rows : Array (StateSamples (Vector Bool x.states))) (depth : ℕ) (j : Fin x.states)
+    (hbatch : 0 < params.batchSize) :
+    sampleCachedState x params rows depth j = (do
+      let prior := cachedPredecessorRate x rows depth j
+      let staged ← (List.range (params.batchSize * params.batches)).mapM
+        (fun r => normalize prior.value (cachedStateCandidates x rows j r))
+      let values := replicaBatchTotals params fun r => (staged[r]?.getD []).length
+      let middle := (values.mergeSort (fun a b => decide (a ≤ b)))[values.length / 2]?.getD 0
+      let next := prior.update params.batchSize middle hbatch
+      let samples ← staged.mapM fun bank =>
+        normalize next.value (bank.map fun sample => (sample, prior.value))
+      pure ⟨next, samples.toArray⟩) := by
+  have hr (i : Fin x.states) :
+      (((prepareLayerWith extendCache rows)[i.val]?).getD emptySamples).rate =
+        (rows[i.val]?.getD emptySamples).rate := by
+    simp only [prepareLayerWith, Array.getElem?_map]
+    cases rows[i.val]? <;> rfl
+  have hprior : predecessorRate x depth j (fun i =>
+      ((prepareLayerWith extendCache rows)[i.val]?.getD emptySamples).rate) =
+      cachedPredecessorRate x rows depth j := by
+    simp only [cachedPredecessorRate, hr]
+  have hstage : stageReplica (prepareLayerWith extendCache rows) j
+      (cachedPredecessorRate x rows depth j) (fun _ => true) =
+      fun r => normalize (cachedPredecessorRate x rows depth j).value
+        (cachedStateCandidates x rows j r) := by
+    funext r
+    simp only [stageReplica, ite_true, cachedStateCandidates]
+  unfold sampleCachedState sampleState proposeState
+  simp only [hprior, hstage, List.mapM_toArray]
+  simp only [← bind_pure_comp, bind_assoc, pure_bind, proposeRate, median, dite_eq_left hbatch,
+    Proposal.finish, Array.mapM_eq_mapM_toList, ← Array.getElem?_toList]
+
+/-- A cached layer starts with the existing cumulative count and stores the destination banks
+in order. Once the cap is reached the remaining iterations have no sampling effect. -/
+theorem sampleCachedLayer_some (x : Instance) (params : SamplerParameters)
+    (current : SampleBanks (Vector Bool x.states)) (depth : ℕ) :
+    sampleCachedLayer x params (some current) depth =
+      (List.finRange x.states).foldlM (fun acc j =>
+        match acc with
+        | none => pure none
+        | some previous => do
+          let state ← sampleCachedState x params current.rows depth j
+          let total := state.replicas.foldl (fun n bank => n + bank.length) previous.total
+          pure (if total < params.sampleCap then some ⟨previous.rows.push state, total⟩ else none))
+        (some ⟨#[], current.total⟩) := by
+  unfold sampleCachedLayer sampleLayerWith
+  change (List.finRange x.states).foldlM
+    (cappedStep x params (prepareLayerWith extendCache current.rows) depth)
+    (some ⟨#[], current.total⟩) = _
+  apply congrArg (fun step :
+      Option (SampleBanks (Vector Bool x.states)) → Fin x.states →
+        ProbComp (Option (SampleBanks (Vector Bool x.states))) =>
+    (List.finRange x.states).foldlM step (some ⟨#[], current.total⟩))
+  funext acc j
+  cases acc with
+  | none => rfl
+  | some previous =>
+    simp only [cappedStep, layerStep, SampleBanks.trim, SampleBanks.append,
+      sampleCachedState, bind_pure_comp, Functor.map_map]
+    rfl
+
 private def uncappedLayer (x : Instance) (params : SamplerParameters)
     (samples : CoreSamples x) (depth : ℕ) : ProbComp (CoreSamples x) :=
   (List.finRange x.states).foldlM (layerStep x params (prepareLayer samples.rows) depth)
