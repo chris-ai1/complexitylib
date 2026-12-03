@@ -139,6 +139,27 @@ example : RandHaltsWithin (countNFAWordWidth emptySlice 1 1) countNFAProgram
   (countNFAProgram_halts_empty emptySlice 1 1 _ (by decide)
     le_rfl (by decide +kernel)).1
 
+open scoped ENNReal in
+-- Exercise the full statement on the ambiguous word with a proper relative-error interval.
+example :
+    let fuel := cubicCountNFATime ambiguous 2 1
+    let start : State 84 := ⟨0, Data.init (countNFAInput ambiguous 2 1)⟩
+    RandHaltsWithin (countNFAWordWidth ambiguous 2 1) countNFAProgram start fuel ∧
+      ((evalRand (countNFAWordWidth ambiguous 2 1) countNFAProgram fuel start).map
+        (decodeCountNFA ambiguous 2)).toOuterMeasure (Set.Icc (1 / 2 : ℚ) (3 / 2))ᶜ ≤ 1 / 2 := by
+  have hc : acceptedWordCount ambiguous = 1 := by decide +kernel
+  simpa only [hc, Nat.cast_one, Nat.cast_ofNat, mul_one, pow_one,
+    show (1 - 1 / 2 : ℚ) = 1 / 2 by norm_num,
+    show (1 + 1 / 2 : ℚ) = 3 / 2 by norm_num] using
+    countNFAProgram_cubic ambiguous 2 1 _ (by decide) (by decide) le_rfl
+
+example :
+    (evalRand (countNFAWordWidth emptySlice 2 1) countNFAProgram (cubicCountNFATime emptySlice 2 1)
+      ⟨0, Data.init (countNFAInput emptySlice 2 1)⟩).map (decodeCountNFA emptySlice 2) =
+        PMF.pure 0 := by
+  rw [(countNFAProgram_law emptySlice 2 1 _ (by decide) (by decide) le_rfl).2.2,
+    estimateCapped_of_count_zero emptySlice 2 1 (by decide +kernel), ProbComp.eval_pure]
+
 end Cslib.Complexity.SharpNFA
 
 namespace Cslib.WordRAM

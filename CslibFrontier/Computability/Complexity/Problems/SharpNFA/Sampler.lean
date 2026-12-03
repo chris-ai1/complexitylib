@@ -33,7 +33,7 @@ not share that draw. This changes Algorithms 2 and 4 of [MeelDeColnet2025, pp. 9
 The sampler has a checked output-law guarantee. Conditional on the complete incoming history of
 each phase, separate destinations, replicas and candidate keys use independent draws. The mixed
 moment uses the rate at the last shared canonical prefix as its correction coefficient.
-Machine-time bounds are tracked in cslib-frontier #9669.
+The companion Machine module proves the worst-case instruction bound.
 -/
 
 public section
@@ -2101,8 +2101,8 @@ theorem estimate_from_rates (x : Instance) (params : SamplerParameters) (repetit
 
 /-- The global-cap sampler schedule for error `1 / p`, using internal rate tolerance
 `1 / (p + 1)`. The block size uses the revised mixed-moment constant from Algorithm 4
-of the December 2026 manuscript of Meel and de Colnet. The block count uses a binary
-logarithm and is odd. -/
+of the author-supplied October 22, 2026 manuscript of Meel and de Colnet. The odd block count
+uses a binary logarithm. -/
 @[expose] def cubicParameters (x : Instance) (p : ℕ) : SamplerParameters :=
   let states := 1 + x.length * x.states
   let batchSize := 128 * (x.length + 1) * (p + 1)^2
@@ -2453,8 +2453,21 @@ end
 
 /-- Run the global-cap sampler at inverse error `p` and confidence parameter `t`,
 with target failure probability `2⁻ᵗ`. The output is the upper median of independent cores. -/
-def estimateCapped (x : Instance) (p t : ℕ) : ProbComp ℚ :=
+@[expose] def estimateCapped (x : Instance) (p t : ℕ) : ProbComp ℚ :=
   estimate x (cubicParameters x p) (8 * t + 1)
+
+/-- The amplified estimator returns exactly zero if the accepted slice is empty. -/
+theorem estimateCapped_of_count_zero (x : Instance) (p t : ℕ) (h : acceptedWordCount x = 0) :
+    estimateCapped x p t = pure 0 := by
+  let k := 8 * t + 1
+  have hs : (List.replicate k (0 : ℚ)).mergeSort (fun a b => decide (a ≤ b)) =
+      List.replicate k 0 :=
+    List.perm_replicate.mp (List.mergeSort_perm _ _)
+  have he : median (0 : ℚ) (List.replicate k 0) = 0 := by
+    simp only [median, hs, List.length_replicate, List.getElem?_replicate]
+    split <;> rfl
+  change median (0 : ℚ) <$> (List.range k).mapM (fun _ => runCore x (cubicParameters x p)) = _
+  simp [runCore_of_count_zero x _ h, he, List.map_const']
 
 open Classical in
 open scoped ENNReal in
