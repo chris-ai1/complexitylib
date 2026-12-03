@@ -487,6 +487,7 @@ public import CslibFrontier.Algorithms.WordRAM.TwoSAT.ImplFill
 public import CslibFrontier.Computability.Complexity.Problems.NCL.QBF.Normalize
 public import CslibFrontier.Crypto.Computational.SchnorrEavesdrop
 public import CslibFrontier.Computability.Circuit.Boolean.Zhegalkin.StageStep
+public import CslibFrontier.Computability.Complexity.Problems.SharpNFA.PhaseMoments
 public import CslibFrontier.Computability.Circuit.Arithmetic.Separation.Sort.Runs
 public import CslibFrontier.Computability.Machines.Turing.MultiTape.BlockComputation.OuterSearchParameters
 public import CslibFrontier.Computability.Probabilistic.Retry
@@ -4712,6 +4713,7 @@ public import CslibFrontier.Computability.Complexity.Problems.SAT.LeftSet
 public import CslibFrontier.Computability.Complexity.Problems.Graph.OrthogonalPath
 public import CslibFrontier.Foundations.Algebra.Polynomial.RealRoot.SparseRootProduct
 public import CslibFrontier.Languages.Probabilistic.Basic
+public import CslibFrontier.Computability.Complexity.Problems.SharpNFA.Rate
 public import CslibFrontier.Languages.Probabilistic.RandomPermutation.ExtPermsCard
 public import CslibFrontier.Algorithms.WordRAM.MatrixMultiplication.Schonhage.BoxTable.Input
 public import CslibFrontier.Foundations.Analysis.InnerProductSpace.CHSH

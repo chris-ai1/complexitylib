@@ -11,6 +11,7 @@ public import CslibFrontier.Init
 public import Cslib.Computability.Automata.NA.Basic
 public import Mathlib.Data.Finset.Card
 import Mathlib.Data.Fintype.Pi
+import Mathlib.Data.List.OfFn
 
 /-!
 # Counting distinct words accepted by a binary automaton
@@ -106,9 +107,39 @@ theorem Instance.reachableAtLength_iff (x : Instance) (n : ℕ) (j : Fin x.state
         · exact Or.inl ⟨w, hlen, hw⟩
         · exact Or.inr ⟨w, hlen, hw⟩
 
+/-- The distinct words of length `depth` that reach a state from the initial state. -/
+def Instance.wordsAt (x : Instance) (depth : ℕ) (j : Fin x.states) :
+    Finset (Fin depth → Bool) :=
+  Finset.univ.filter fun w => x.reachable (List.ofFn w) j
+
+theorem Instance.mem_wordsAt_iff (x : Instance) {depth : ℕ} {j : Fin x.states}
+    {w : Fin depth → Bool} :
+    w ∈ x.wordsAt depth j ↔ x.automaton.MTr x.start (List.ofFn w) j := by
+  simp only [wordsAt, Finset.mem_filter, Finset.mem_univ, true_and, x.reachable_iff]
+
+/-- Every prefix reaching `via` can be followed by every suffix from `via` to `target`.
+The concatenations are distinct because the split length is fixed. This is the counting
+argument used to bound the number of partners that diverge at one layer. -/
+theorem Instance.card_wordsAt_mul_card_le (x : Instance) {depth remaining : ℕ}
+    (via target : Fin x.states) (suffixes : Finset (Fin remaining → Bool))
+    (hpath : ∀ z ∈ suffixes, x.automaton.MTr via (List.ofFn z) target) :
+    (x.wordsAt depth via).card * suffixes.card ≤ (x.wordsAt (depth + remaining) target).card := by
+  rw [← Finset.card_product]
+  refine Finset.card_le_card_of_injOn (fun p => Fin.append p.1 p.2) ?_ ?_
+  · intro p hp
+    obtain ⟨hp₁, hp₂⟩ := Finset.mem_product.mp hp
+    change Fin.append p.1 p.2 ∈ x.wordsAt (depth + remaining) target
+    rw [x.mem_wordsAt_iff, List.ofFn_fin_append, LTS.MTr.append_iff]
+    exact ⟨via, x.mem_wordsAt_iff.mp hp₁, hpath _ hp₂⟩
+  · intro p _ q _ h
+    apply Prod.ext
+    · funext i
+      simpa only [Fin.append_left] using congrFun h (Fin.castAdd remaining i)
+    · funext i
+      simpa only [Fin.append_right] using congrFun h (Fin.natAdd depth i)
+
 /-- Count accepted words of the given length, counting each word once. -/
 def acceptedWordCount (x : Instance) : ℕ :=
-  (Finset.univ.filter fun w : Fin x.length → Bool =>
-    x.reachable (List.ofFn w) x.accept).card
+  (x.wordsAt x.length x.accept).card
 
 end Cslib.Complexity.SharpNFA

@@ -57,12 +57,37 @@ private def twoWords : Instance where
 -- at that state before the final thinning. A separately generated sample of rate 1/4 does not
 -- encode this observation.
 private def adaptiveTrial : ProbComp (Bool × Bool) := do
-  let first ← sampleState twoWords ⟨1, 1, 8⟩ #[⟨1, #[[[]]]⟩] ⟨1, by decide +kernel⟩
-  let last ← sampleState twoWords ⟨1, 1, 8⟩ #[emptySamples, first] ⟨2, by decide +kernel⟩
-  pure (last.rate == 1 / 4, (last.replicas[0]?.getD []).length == 2)
+  let first ← sampleState twoWords ⟨1, 1, 8⟩ (prepareLayer (initialSamples twoWords 1))
+    ⟨1, by decide +kernel⟩
+  let last ← sampleState twoWords ⟨1, 1, 8⟩ (prepareLayer #[emptySamples, first])
+    ⟨2, by decide +kernel⟩
+  pure (last.rate.value == 1 / 4, (last.replicas[0]?.getD []).length == 2)
 
 #guard ProbComp.evalRat (Prod.fst <$> adaptiveTrial) true == 1 / 4
 #guard ProbComp.evalRat adaptiveTrial (true, true) == 1 / 16
+
+-- The first witnessing predecessor is the same when looked up in the prepared cache.
+private def ambiguousHead : PrefixSample ambiguous := ((PrefixSample.initial ambiguous).extend
+  false).sample
+
+example :
+    (ambiguousHead.extend false).witnesses[3] = some ⟨1, by decide +kernel⟩ := by
+  let final : Fin ambiguous.states := ⟨3, by decide +kernel⟩
+  exact (PrefixSample.extend_witness ambiguousHead false final).trans (by decide +kernel)
+
+open WordRAM
+
+private def ratioInput : Data 8 := ⟨![1, 3, 2, 3, 0, 0, 0, 0], fun _ => 0⟩
+
+example :
+    (evalRand 3 (Rate.ratioCoin.program 7) 9 ⟨0, ratioInput⟩).map RandCfg.accepts =
+      ProbComp.eval (ProbComp.bernoulliRat (1 / 2)) := by
+  let p : Rate := ⟨1, 3, by decide, by decide⟩
+  let q : Rate := ⟨2, 3, by decide, by decide⟩
+  have law := Rate.ratioCoin_law (w := 3) p q ratioInput rfl rfl rfl rfl
+    (by decide +kernel) (by decide +kernel)
+  have he := (law.program 7 (T' := 9) (by decide) RandCfg.accepts (fun _ _ => rfl)).2.2.2
+  rw [he, show p.value / q.value = 1 / 2 by decide +kernel]
 
 end Cslib.Complexity.SharpNFA
 

@@ -8,13 +8,16 @@ module
 -- upstream: candidate
 
 public import CslibFrontier.Computability.Complexity.Problems.SharpNFA.Basic
+public import CslibFrontier.Computability.Complexity.Problems.SharpNFA.Rate
 public import CslibFrontier.Languages.Probabilistic.Rational
 import Mathlib.Data.Nat.Log
 
 /-!
 # A capped word-counting sampler for binary automata
 
-A layer retains sample lists and thinning rates for each state. A word extension is assigned to
+A layer retains sample lists, cached membership rows and thinning rates for each state.
+The witness rows for the two extensions of each sampled prefix are computed once when preparing
+the next layer. A word extension is assigned to
 its first eligible predecessor before the normalization draw, so its two distinct extensions do
 not share that draw. This changes Algorithms 2 and 4 of [MeelDeColnet2025, pp. 9–10].
 The program supplies an executable probability model for the sampler.
@@ -34,32 +37,67 @@ structure SamplerParameters where
   /-- Cumulative sample limit. The clipped core applies this separately to each replica. -/
   sampleCap : ℕ
 
-private structure StateSamples where
-  rate : ℚ
-  replicas : Array (List (List Bool))
+-- The word connects the cached row to the automaton semantics.
+private structure PrefixSample (x : Instance) where
+  word : List Bool
+  row : Vector Bool x.states
+  valid : ∀ j, row[j.val] = x.reachable word j
 
-private def emptySamples : StateSamples := ⟨1, #[]⟩
+private def PrefixSample.initial (x : Instance) : PrefixSample x :=
+  ⟨[], Vector.ofFn (fun j => decide (x.start = j)), fun _ => Vector.getElem_ofFn _⟩
+
+private structure Extension (x : Instance) where
+  sample : PrefixSample x
+  witnesses : Vector (Option (Fin x.states)) x.states
+
+-- Materialize both the witness row and the next membership row before traversing destinations.
+private def PrefixSample.extend {x : Instance} (parent : PrefixSample x) (b : Bool) :
+    Extension x :=
+  let witnesses := Vector.ofFn (fun j => x.predecessor (fun i => parent.row[i.val]) b j)
+  let row := witnesses.map Option.isSome
+  ⟨⟨parent.word ++ [b], row, fun j => by
+      rw [Vector.getElem_map, Vector.getElem_ofFn, Instance.reachable_append]
+      congr 2
+      exact funext parent.valid⟩, witnesses⟩
+
+private theorem PrefixSample.extend_witness {x : Instance} (parent : PrefixSample x)
+    (b : Bool) (j : Fin x.states) :
+    (parent.extend b).witnesses[j.val] = x.predecessor (x.reachable parent.word) b j := by
+  simp only [PrefixSample.extend, Vector.getElem_ofFn]
+  exact congrArg (fun row => x.predecessor row b j) (funext parent.valid)
+
+private structure StateSamples (α : Type) where
+  rate : Rate
+  replicas : Array (List α)
+
+private def emptySamples {α : Type} : StateSamples α := ⟨Rate.one, #[]⟩
 
 private def median {α : Type} [LinearOrder α] (fallback : α) (values : List α) : α :=
   (values.mergeSort (fun a b => decide (a ≤ b)))[values.length / 2]?.getD fallback
 
-private def candidates (x : Instance) (j : Fin x.states) (prev : Array StateSamples)
-    (r : ℕ) : List ((List Bool) × ℚ) :=
+private def prepareLayer {x : Instance} (prev : Array (StateSamples (PrefixSample x))) :
+    Array (StateSamples (Extension x)) :=
+  prev.map fun source =>
+    ⟨source.rate, source.replicas.map (·.flatMap fun parent =>
+      [parent.extend false, parent.extend true])⟩
+
+private def candidates (x : Instance) (j : Fin x.states)
+    (prev : Array (StateSamples (Extension x))) (r : ℕ) :
+    List (PrefixSample x × ℚ) :=
   (List.finRange x.states).flatMap fun i =>
     let source := prev[i.val]?.getD emptySamples
-    (source.replicas[r]?.getD []).flatMap fun w =>
-      [false, true].filterMap fun b =>
-        if x.predecessor (x.reachable w) b j == some i then
-          some (w ++ [b], source.rate)
-        else none
+    (source.replicas[r]?.getD []).filterMap fun extension =>
+      if extension.witnesses[j.val] == some i then
+        some (extension.sample, source.rate.value)
+      else none
 
 /-- Retain each eligible extension with a fresh rational coin of rate `rho / prior`
 clamped to the unit interval. -/
-def normalize (rho : ℚ) (extensions : List (List Bool × ℚ)) :
-    ProbComp (List (List Bool)) :=
-  extensions.filterMapM fun (w, prior) => do
+def normalize {α : Type} (rho : ℚ) (extensions : List (α × ℚ)) :
+    ProbComp (List α) :=
+  extensions.filterMapM fun (sample, prior) => do
     let keep ← ProbComp.bernoulliRat (rho / prior)
-    pure (if keep then some w else none)
+    pure (if keep then some sample else none)
 
 /-- On two candidates, the probability of retaining both is the product of their individual
 coin probabilities. In particular, two extensions of one prefix use separate draws. -/
@@ -82,11 +120,6 @@ theorem normalize_two (rho p p' : ℚ) (w w' : List Bool) :
       cases b <;> rfl
   rw [h, ProbComp.evalRat_bind, Fintype.sum_bool]
   simp [ProbComp.evalRat_map]
-
-/-- The median count determines the next rate once the predecessor rates have been fixed.
-A zero median leaves the rate at the minimum predecessor rate. -/
-def rateOfCount (rho : ℚ) (batchSize middle : ℕ) : ℚ :=
-  if middle = 0 then rho else min rho (rho * batchSize / middle)
 
 private def batchTotals (params : SamplerParameters) (size : ℕ → ℕ) : List ℕ :=
   (List.range params.batches).map fun b =>
@@ -126,33 +159,36 @@ theorem rateOfSamples_has_bounded_count (params : SamplerParameters) (rho : ℚ)
       exact htotal _ ((List.mergeSort_perm _ _).mem_iff.mp hm)
   exact ⟨⟨median 0 totals, Nat.lt_succ_of_le hmedian⟩, rfl⟩
 
-private def sampleState (x : Instance) (params : SamplerParameters) (prev : Array StateSamples)
-    (j : Fin x.states) (active : ℕ → Bool := fun _ => true) : ProbComp StateSamples := do
+private def sampleState (x : Instance) (params : SamplerParameters)
+    (prev : Array (StateSamples (Extension x))) (j : Fin x.states)
+    (active : ℕ → Bool := fun _ => true) : ProbComp (StateSamples (PrefixSample x)) := do
   let rho := (List.finRange x.states).foldl (fun rate i =>
     if x.transition i false j || x.transition i true j then
-      min rate (prev[i.val]?.getD emptySamples).rate else rate) 1
+      rate.smaller (prev[i.val]?.getD emptySamples).rate else rate) Rate.one
   let staged ← (List.range (params.batchSize * params.batches)).toArray.mapM fun r =>
-    if active r then normalize rho (candidates x j prev r) else pure []
-  let rate := rateOfSamples params rho fun r => (staged[r]?.getD []).length
+    if active r then normalize rho.value (candidates x j prev r) else pure []
+  let middle := median 0 (batchTotals params fun r => (staged[r]?.getD []).length)
+  let rate := if h : 0 < params.batchSize then rho.update params.batchSize middle h else rho
   let samples ← staged.mapM fun batch =>
-    batch.filterM fun _ => ProbComp.bernoulliRat (rate / rho)
+    batch.filterM fun _ => ProbComp.bernoulliRat (rate.value / rho.value)
   pure ⟨rate, samples⟩
 
 private def sampleLayer (x : Instance) (params : SamplerParameters)
-    (prev : Array StateSamples) (total : ℕ) : ProbComp (Option (Array StateSamples × ℕ)) :=
+    (prev : Array (StateSamples (PrefixSample x))) (total : ℕ) :
+    ProbComp (Option (Array (StateSamples (PrefixSample x)) × ℕ)) :=
+  let prepared := prepareLayer prev
   (List.finRange x.states).foldlM (fun result j =>
     match result with
     | none => pure none
     | some (acc, oldSize) => do
-      let next ← sampleState x params prev j
+      let next ← sampleState x params prepared j
       let size := next.replicas.foldl (fun s ws => s + ws.length) oldSize
       pure (if size ≥ params.sampleCap then none else some (acc.push next, size)))
     (some (#[], total))
 
-private def initialSamples (x : Instance) (count : ℕ) : Array StateSamples :=
+private def initialSamples (x : Instance) (count : ℕ) : Array (StateSamples (PrefixSample x)) :=
   (List.finRange x.states).toArray.map fun i =>
-    if i = x.start then ⟨1, Array.replicate count [[]]⟩
-    else ⟨1, Array.replicate count []⟩
+    ⟨Rate.one, Array.replicate count (if i = x.start then [PrefixSample.initial x] else [])⟩
 
 /-- One capped execution of the estimator with independent draws for distinct extensions.
 A cap breach or an empty accepted slice returns zero. -/
@@ -165,20 +201,37 @@ def runCore (x : Instance) (params : SamplerParameters) : ProbComp ℚ := do
     | some (prev, size) => sampleLayer x params prev size) (some (initialSamples x count, count))
   return match last with
   | none => 0
-  | some (rows, _) => (rows[x.accept.val]?.getD emptySamples).rate⁻¹
+  | some (rows, _) => (rows[x.accept.val]?.getD emptySamples).rate.value⁻¹
 
 /-- Repeat the capped estimator and return the upper median of its estimates. -/
 def estimate (x : Instance) (params : SamplerParameters) (repetitions : ℕ) : ProbComp ℚ :=
   median 0 <$> (List.range repetitions).mapM (fun _ => runCore x params)
 
-private def clip (cap used : ℕ) (samples : List (List Bool)) : List (List Bool) × ℕ :=
+/-- The global-cap sampler schedule for error `1 / p`, using internal rate tolerance
+`1 / (p + 1)`. The block size uses the revised mixed-moment constant from Algorithm 4
+of the December 2026 manuscript of Meel and de Colnet. The block count uses a binary
+logarithm and is odd. -/
+def cubicParameters (x : Instance) (p : ℕ) : SamplerParameters :=
+  let states := 1 + x.length * x.states
+  let batchSize := 128 * (x.length + 1) * (p + 1)^2
+  let batches := 8 * Nat.clog 2 (16 * states) + 1
+  ⟨batchSize, batches, 32 * batchSize * batches * states⟩
+
+/-- Run the global-cap sampler at inverse error `p` and confidence parameter `t`,
+with target failure probability `2⁻ᵗ`. The output is the upper median of independent cores. -/
+def estimateCapped (x : Instance) (p t : ℕ) : ProbComp ℚ :=
+  estimate x (cubicParameters x p) (8 * t + 1)
+
+private def clip {α : Type} (cap used : ℕ) (samples : List α) : List α × ℕ :=
   if used + samples.length < cap then (samples, used + samples.length) else ([], cap)
 
 private def clippedLayer (x : Instance) (params : SamplerParameters)
-    (prev : Array StateSamples) (used : Array ℕ) : ProbComp (Array StateSamples × Array ℕ) :=
+    (prev : Array (StateSamples (PrefixSample x))) (used : Array ℕ) :
+    ProbComp (Array (StateSamples (PrefixSample x)) × Array ℕ) :=
+  let prepared := prepareLayer prev
   (List.finRange x.states).foldlM (fun (rows, totals) j => do
     let active := fun r => decide (totals[r]?.getD params.sampleCap < params.sampleCap)
-    let next ← sampleState x params prev j active
+    let next ← sampleState x params prepared j active
     let kept := next.replicas.mapIdx fun r ws =>
       clip params.sampleCap (totals[r]?.getD params.sampleCap) ws
     pure (rows.push ⟨next.rate, kept.map Prod.fst⟩, kept.map Prod.snd)) (#[], used)
@@ -190,7 +243,7 @@ def runClippedCore (x : Instance) (params : SamplerParameters) : ProbComp ℚ :=
   let count := params.batchSize * params.batches
   let (rows, _) ← (List.range x.length).foldlM (fun (rows, totals) _ =>
     clippedLayer x params rows totals) (initialSamples x count, Array.replicate count 1)
-  return (rows[x.accept.val]?.getD emptySamples).rate⁻¹
+  return (rows[x.accept.val]?.getD emptySamples).rate.value⁻¹
 
 /-- Parameters for the finite-history analysis with inverse relative error `p`.
 The batch count allows a union bound over all possible prior rates.
