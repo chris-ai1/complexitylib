@@ -1727,17 +1727,6 @@ private def observeLayer (x : Instance) (params : SamplerParameters) (p : ℕ) (
     (observeStep x params (prepareLayer current.core.rows) p depth correct)
     ⟨⟨#[], current.core.total⟩, current.failed⟩
 
-private theorem foldlM_independent {ι α β : Type} (items : List ι)
-    (sample : ι → ProbComp α) (update : β → α → β) (initial : β) :
-    items.foldlM (fun state i => update state <$> sample i) initial =
-      (List.foldl update initial) <$> items.mapM sample := by
-  induction items generalizing initial with
-  | nil => simp
-  | cons i items ih =>
-    simp only [List.foldlM_cons, List.mapM_cons, ← bind_pure_comp, bind_assoc, pure_bind]
-    refine congrArg _ (funext fun value => ?_)
-    simpa only [List.foldl_cons, ← bind_pure_comp] using ih (update initial value)
-
 -- View the whole layer as one batch of proposals followed by a batch of final thinnings.
 -- Interleaving the two phases by destination gives the same law, since destinations only
 -- consult rows from the preceding layer.
@@ -1778,7 +1767,7 @@ private theorem eval_observeLayer_twoPhase (x : Instance) (params : SamplerParam
   unfold observeLayer
   rw [show observeStep x params (prepareLayer start.core.rows) p depth correct =
     (fun current q => next current <$> (first q >>= second q)) from
-      funext fun current => funext (he current), foldlM_independent, ProbComp.eval_map,
+      funext fun current => funext (he current), List.foldlM_map_eq_mapM, ProbComp.eval_map,
     ← ProbComp.eval_pi_map_ofFn, ProbComp.eval_pi_eq_piFin, PMF.map_comp]
   simp only [ProbComp.eval_bind]
   rw [← Probability.PMF.piFin_bind (fun q => ProbComp.eval (first q))

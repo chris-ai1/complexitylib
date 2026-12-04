@@ -19,6 +19,8 @@ import CslibFrontier.Computability.WordRAM.Admission
 import CslibFrontier.Computability.WordRAM.CountingLoop
 import CslibFrontier.Computability.WordRAM.SymbolicExec.Call
 import CslibFrontier.Foundations.Control.Monad.MapM
+import CslibFrontier.Foundations.Data.List.Fold
+import CslibFrontier.Foundations.Data.List.Forall2
 import CslibFrontier.Foundations.Data.List.RowMajor
 import CslibFrontier.Foundations.Data.Nat.Clog
 import Mathlib.Data.List.GetD
@@ -2355,11 +2357,9 @@ private theorem stageBank_law (s : Data 84) (w states output : ℕ) (p : Rate)
     simp only [used, replicaLengthSum, Nat.zero_add, List.sum_eq_foldl_nat, List.foldl_map]
   have hsumTime (xs : List ℕ) :
       (xs.map (fun n => 26 + 18 * n + 2)).sum = 28 * xs.length + 18 * xs.sum := by
-    induction xs with
-    | nil => rfl
-    | cons hd tl ih =>
-      simp only [List.map_cons, List.sum_cons, List.length_cons, ih]
-      omega
+    simp only [List.sum_map_add, List.map_const', List.sum_replicate_nat]
+    rw [List.sum_map_mul_left xs (fun n => n) 18, List.map_id']
+    omega
   have ht : ((List.range states).map (fun i => 26 + 18 * (bs i).flags.length + 2)).sum =
       28 * states + 18 * used states := by
     calc
@@ -2410,6 +2410,26 @@ private theorem stagedBankAt_eq {table r pointer : ℕ} {s : Data 84} {values : 
   · simp [stagedBankAt, hl]
   · intro j h₁ h₂
     simpa only [stagedBankAt, hp, hl, List.getElem_ofFn, Fin.val_cast] using hm.get j h₂
+
+private theorem stagedBankAt_holds (table r : ℕ) (s : Data 84) :
+    Block.HoldsList (s.mem (table + (r + r))) (stagedBankAt table r s) s.mem := by
+  intro i
+  change s.mem (s.mem (table + (r + r)) + i.val) = (stagedBankAt table r s)[i.val]
+  simp only [stagedBankAt, List.getElem_ofFn]
+
+private theorem stagedBankAt_length (table r : ℕ) (s : Data 84) :
+    (stagedBankAt table r s).length = s.mem (table + (r + r) + 1) := by
+  simp only [stagedBankAt, List.length_ofFn]
+
+private theorem stagedBankAt_congr (table r : ℕ) (s y : Data 84)
+    (hPtr : y.mem (table + (r + r)) = s.mem (table + (r + r)))
+    (hLen : y.mem (table + (r + r) + 1) = s.mem (table + (r + r) + 1))
+    (hRows : ∀ i < (stagedBankAt table r s).length,
+      y.mem (s.mem (table + (r + r)) + i) = s.mem (s.mem (table + (r + r)) + i)) :
+    stagedBankAt table r y = stagedBankAt table r s := by
+  apply stagedBankAt_eq hPtr (hLen.trans (stagedBankAt_length ..).symm)
+  intro i
+  exact (hRows i.val i.isLt).trans ((stagedBankAt_holds table r s).get i.val i.isLt)
 
 private structure StageReplicaPost (s y : Data 84) (bound : ℕ) : Prop where
   replica_eq : y.regs replica = s.regs replica + 1
@@ -2719,6 +2739,17 @@ private theorem StageReplicaPost.frame {s y : Data 84} {width a : ℕ}
     omega)
   simpa only [ite_eq_right (not_or.mpr ⟨h₁, h₂⟩)] using hm
 
+private theorem foldAppend_eq_mapM {α β γ : Type} (ids : List α) (draw : α → PMF β) (key : β → γ)
+    (acc : List γ) :
+    ids.foldlM (fun acc i => (draw i).map fun x => acc ++ [key x]) acc =
+      (ids.mapM draw).map (fun vals => acc ++ vals.map key) := by
+  change ids.foldlM (fun acc i => (fun x => acc ++ [key x]) <$> draw i) acc =
+    (fun vals => acc ++ vals.map key) <$> ids.mapM draw
+  rw [List.foldlM_map_eq_mapM ids draw (fun acc x => acc ++ [key x]) acc]
+  congr 1
+  funext vals
+  exact List.foldl_append_singleton_eq_append_map key vals acc
+
 private theorem stageDestination_law (s : Data 84) (w states copies : ℕ) (p : Rate)
     (plans : ℕ → ℕ → SourcePlan)
     (hm : s.regs m = states) (hr : s.regs replicas = copies)
@@ -2814,13 +2845,10 @@ private theorem stageDestination_law (s : Data 84) (w states copies : ℕ) (p : 
       have hp := hbanks i hi
       have hptr := hdestframe z hz (table + (i + i)) (Or.inr (by omega)) (Or.inl (by omega))
       have hlen := hdestframe z hz (table + (i + i) + 1) (Or.inr (by omega)) (Or.inl (by omega))
-      apply List.ext_getElem
-      · simp only [stagedBankAt, List.length_ofFn, hlen]
-      · intro j hj _
-        simp only [stagedBankAt, List.getElem_ofFn, hptr]
-        have hj' : j < (y.mem (table + (i + i) + 1)) := by
-          simpa only [stagedBankAt, List.length_ofFn, hlen] using hj
-        exact hdestframe z hz _ (Or.inl (by omega)) (Or.inl (by omega))
+      apply stagedBankAt_congr _ _ _ _ hptr hlen
+      intro j hj
+      rw [stagedBankAt_length] at hj
+      exact hdestframe z hz _ (Or.inl (by omega)) (Or.inl (by omega))
     refine ((hl.withRegisterFrame.map (fun v => obs y ++ [v])).congr_observation obs ?_
       ).mono ?_ le_rfl le_rfl
     · intro z ⟨hz, _⟩
@@ -2829,11 +2857,8 @@ private theorem stageDestination_law (s : Data 84) (w states copies : ℕ) (p : 
         apply List.map_congr_left
         intro i hi
         exact hprev z hz (List.mem_range.mp hi)
-      simp only [obs, hzR, stagedPrefix, hyR, List.range_succ, List.map_append,
-        List.map_cons, List.map_nil]
-      rw [show (List.range r).map (fun i => stagedBankAt table i z) =
-        (List.range r).map (fun i => stagedBankAt table i y) from hlist]
-      rw [hyM]
+      simpa only [obs, hzR, hyR, hyM, stagedPrefix, List.range_succ, List.map_append,
+        List.map_cons, List.map_nil] using congrArg (· ++ [stagedBankAt table r z]) hlist
     · intro z ⟨hz, hpres⟩
       have hzLo := hz.cursor_low
       have hzHi : z.regs stageCount ≤ y.regs stageCount + scan r := hz.cursor_high
@@ -2872,22 +2897,11 @@ private theorem stageDestination_law (s : Data 84) (w states copies : ℕ) (p : 
   have htime (rs : List ℕ) :
       (rs.map (fun r => 28 * states + 18 * scan r + 11 + 2)).sum =
         (28 * states + 13) * rs.length + 18 * (rs.map scan).sum := by
-    induction rs with
-    | nil => simp
-    | cons i rs ih =>
-      simp only [List.map_cons, List.sum_cons, List.length_cons, ih, Nat.mul_add, Nat.mul_one]
-      omega
+    simp only [List.sum_map_add, List.sum_map_mul_left, List.map_const', List.sum_replicate_nat]
+    ring
   have hdraw (rs : List ℕ) (initial : List (List ℕ)) :
       rs.foldlM transition initial = (rs.mapM draw).map (initial ++ ·) := by
-    induction rs generalizing initial with
-    | nil => simp
-    | cons a rs ih =>
-      simp only [List.foldlM_cons, List.mapM_cons]
-      change (transition initial a).bind _ =
-        ((draw a).bind fun bank => (rs.mapM draw).bind fun rest => PMF.pure (bank :: rest)).map _
-      simp only [transition, PMF.bind_map, PMF.map_bind, PMF.pure_map, ih,
-        Function.comp_def, List.append_assoc, List.singleton_append]
-      rfl
+    simpa only [transition, id_eq, List.map_id] using foldAppend_eq_mapM rs draw id initial
   simp only [← List.range_eq_range', htime, List.length_range, ← replicaLengthSum_eq_sum, hdraw,
     obs, hu0, stagedPrefix, List.range_zero, List.map_nil, List.nil_append] at hloop
   have hmap (μ : PMF (List (List ℕ))) : μ.map (fun xs => xs) = μ := PMF.map_id μ
@@ -3202,6 +3216,20 @@ private theorem finishedBankAt_eq {states cache addr ptr : ℕ} {s : Data 84}
   · simp only [finishedBankAt, List.length_ofFn, hlen]
   · intro j h₁ h₂
     simpa only [finishedBankAt, List.getElem_ofFn, hp, hlen, Fin.val_cast] using hvals j h₂
+
+private theorem finishedBankAt_congr {states cache addr : ℕ} {s y : Data 84}
+    (hPtr : y.mem addr = s.mem addr) (hLen : y.mem (addr + 1) = s.mem (addr + 1))
+    (hRow : ∀ i < s.mem (addr + 1), ∀ j : Fin states,
+      y.mem (cache + (s.mem addr + i) * states + j.val) =
+        s.mem (cache + (s.mem addr + i) * states + j.val)) :
+    finishedBankAt states cache addr y = finishedBankAt states cache addr s := by
+  apply finishedBankAt_eq hPtr
+  · simpa only [finishedBankAt, List.length_ofFn] using hLen
+  · intro i hi
+    simp only [finishedBankAt, List.length_ofFn] at hi
+    simp only [finishedBankAt, List.getElem_ofFn]
+    funext j
+    simp only [readCacheRow, hRow i hi j]
 
 private structure FinishReplicaPost (s y : Data 84) (budget : ℕ) : Prop where
   replica_eq : y.regs replica = s.regs replica + 1
@@ -3710,29 +3738,18 @@ private theorem finishDestination_law (s : Data 84) (w copies refEnd scratch sta
         (Or.inl (by dsimp only [a]; omega)) (Or.inl (by dsimp only [a]; omega))
       have hlen := hspan z hz (a + 1) (Or.inr (by dsimp only [a]; omega))
         (Or.inl (by dsimp only [a]; omega)) (Or.inl (by dsimp only [a]; omega))
-      apply List.ext_getElem
-      · simp only [finishedBankAt, List.length_ofFn, hlen]
-      · intro j hj _
-        simp only [finishedBankAt, List.getElem_ofFn, hp]
-        funext q
-        have hj' : j < y.mem (a + 1) := by
-          simpa only [finishedBankAt, List.length_ofFn, hlen] using hj
-        have hq := q.isLt
-        have hh := Nat.mul_le_mul_right states (show y.mem a + j + 1 ≤ y.regs newCount by omega)
-        rw [Nat.add_mul, one_mul] at hh
-        have had : cache + (y.mem a + j) * states + q.val < cache + y.regs newCount * states := by
-          omega
-        have ha' := hspan z hz (cache + (y.mem a + j) * states + q.val)
-          (Or.inl had) (Or.inl (by omega)) (Or.inl (by omega))
-        simp only [readCacheRow, ha']
+      apply finishedBankAt_congr hp hlen
+      intro j hj q
+      have hcell := Nat.mul_add_lt_mul_of_lt_of_lt
+        (show y.mem a + j < y.regs newCount by omega) q.isLt
+      rw [Nat.mul_comm states (y.mem a + j)] at hcell
+      exact hspan z hz _ (Or.inl (by omega)) (Or.inl (by omega)) (Or.inl (by omega))
     have hpost (z : Data 84) (hz : FinishReplicaPost y z (refs r).length) :
         finishedPrefix states cache table (r + 1) z =
           finishedPrefix states cache table r y ++
             [finishedBankAt states cache (table + (r + r)) z] := by
-      simp only [finishedPrefix, List.range_succ, List.map_append, List.map_cons, List.map_nil]
-      rw [show (List.range r).map (fun i => finishedBankAt states cache (table + (i + i)) z) =
-        (List.range r).map (fun i => finishedBankAt states cache (table + (i + i)) y) from
-          hPrev z hz]
+      simpa only [finishedPrefix, List.range_succ, List.map_append, List.map_cons, List.map_nil]
+        using congrArg (· ++ [finishedBankAt states cache (table + (r + r)) z]) (hPrev z hz)
     refine ((hlo.map (fun xs => read y ++ [xs])).congr_observation read ?_).mono ?_ ?_ le_rfl
     · intro z ⟨⟨hz, _⟩, _⟩
       change finishedPrefix states cache table (z.regs replica) z = _
@@ -3758,9 +3775,10 @@ private theorem finishDestination_law (s : Data 84) (w copies refEnd scratch sta
       · intro i hi hj j hj'
         have ht₀ : s.regs newMeta ≤ table := Nat.le_add_right ..
         by_cases hit : i < y.regs newCount
-        · have hh := Nat.mul_le_mul_right states (Nat.succ_le_of_lt hit)
-          rw [Nat.succ_eq_add_one, Nat.add_mul, one_mul] at hh
-          have ha : cache + i * states + j < cache + y.regs newCount * states := by omega
+        · have hh := Nat.mul_add_lt_mul_of_lt_of_lt hit (show j < states from hj')
+          rw [Nat.mul_comm states i] at hh
+          have ha : cache + i * states + j < cache + y.regs newCount * states := by
+            simpa only [Nat.add_assoc] using Nat.add_lt_add_left hh cache
           change z.mem (cache + i * states + j) ≤ 1
           rw [hspan z hz _ (Or.inl ha) (Or.inl (by omega)) (Or.inl (by omega))]
           exact hy.bits i hi hit j hj'
@@ -3784,9 +3802,7 @@ private theorem finishDestination_law (s : Data 84) (w copies refEnd scratch sta
           omega
         · have ilt : i < r := by omega
           have hp := hy.bank_bounds i ilt
-          have ht : cache + z.regs newCount * states ≤ s.regs newMeta := by
-            exact (Nat.add_le_add_left (Nat.mul_le_mul_right states hHi) cache).trans (by
-              simpa only [outputCacheEnd, hyCache, hyM] using hyOut)
+          have ht := hEnd z hz
           rw [hspan z hz _ (Or.inr (by omega)) (Or.inl (by omega)) (Or.inl (by omega)),
             hspan z hz _ (Or.inr (by omega)) (Or.inl (by omega)) (Or.inl (by omega))]
           exact ⟨hp.1, hp.2.trans hLo⟩
@@ -3798,22 +3814,11 @@ private theorem finishDestination_law (s : Data 84) (w copies refEnd scratch sta
   have htime (rs : List ℕ) :
       (rs.map (fun r => (12 * states + 29) * (refs r).length + 31 + 2)).sum =
         (12 * states + 29) * (rs.map fun r => (refs r).length).sum + 33 * rs.length := by
-    induction rs with
-    | nil => simp
-    | cons i rs ih =>
-      simp only [List.map_cons, List.sum_cons, List.length_cons, ih, Nat.mul_add, Nat.mul_one]
-      omega
+    simp only [Nat.add_assoc, List.sum_map_add, List.sum_map_mul_left, List.map_const',
+      List.sum_replicate_nat, Nat.mul_comm rs.length 33]
   have hdraw (rs : List ℕ) (initial : List (List (Fin states → Bool))) :
       rs.foldlM transition initial = (rs.mapM draw).map (initial ++ ·) := by
-    induction rs generalizing initial with
-    | nil => simp
-    | cons a rs ih =>
-      simp only [List.foldlM_cons, List.mapM_cons]
-      change (transition initial a).bind _ =
-        ((draw a).bind fun bank => (rs.mapM draw).bind fun rest => PMF.pure (bank :: rest)).map _
-      simp only [transition, PMF.bind_map, PMF.map_bind, PMF.pure_map, ih,
-        Function.comp_def, List.append_assoc, List.singleton_append]
-      rfl
+    simpa only [transition, id_eq, List.map_id] using foldAppend_eq_mapM rs draw id initial
   simp only [← List.range_eq_range', htime, List.length_range, ← replicaLengthSum_eq_sum, hdraw,
     read, show u.regs replica = 0 from rfl, finishedPrefix, List.range_zero, List.map_nil,
     List.nil_append] at hloop
@@ -4961,16 +4966,6 @@ private theorem updateStageNative_spec (x : Instance) (p t w depth : ℕ) (s : D
     (by simpa only [hp.two_eq] using hBounded.1 two)
     hProdNum hProdDen ((hBounded.1 falseLive).of_le hDAddr)
   exact ⟨out, he.mono (cubicRateUpdateSteps_le x p), ⟨hnum, hden, hnumMem, hdenMem, hframe⟩, hNext⟩
-private theorem stagedBankAt_holds (table r : ℕ) (s : Data 84) :
-    Block.HoldsList (s.mem (table + (r + r))) (stagedBankAt table r s) s.mem := by
-  intro i
-  change s.mem (s.mem (table + (r + r)) + i.val) = (stagedBankAt table r s)[i.val]
-  simp only [stagedBankAt, List.getElem_ofFn]
-
-private theorem stagedBankAt_length (table r : ℕ) (s : Data 84) :
-    (stagedBankAt table r s).length = s.mem (table + (r + r) + 1) := by
-  simp only [stagedBankAt, List.length_ofFn]
-
 private theorem thinDistribution_empty_eq (next prior : Rate) (refs : List ℕ) :
     thinDistribution next prior refs [] =
       ProbComp.eval (normalize next.value (refs.map fun i => (i, prior.value))) := by
@@ -5183,42 +5178,23 @@ private theorem stageReferences_usesIDs (prior : Rate) (copies : ℕ) (entries :
     (h : staged ∈ (ProbComp.eval (stageReferences prior copies entries)).support) :
     ∀ bank ∈ staged, ∀ ref ∈ bank, ref < bound := by
   unfold stageReferences at h
-  have hh := (ProbComp.mem_support_mapM_iff _ _ _).mp h
+  have hBanks := (ProbComp.mem_support_mapM_iff _ _ _).mp h
   intro bank hbank ref href
-  obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp hbank
-  have hir : i < copies := by
-    have hh := hh.length_eq
-    rw [List.length_range] at hh
-    omega
-  have hh' := hh.get (by simpa only [List.length_range] using hir) hi
-  simp only [List.get_eq_getElem, List.getElem_range, Function.comp_apply] at hh'
-  obtain ⟨entry, hEntry, hRef⟩ := List.mem_map.mp ((normalize_sublist _ _ hh').subset href)
-  exact hRef ▸ hEntries i hir entry hEntry
+  obtain ⟨i, hi, hDraw⟩ := hBanks.flip.exists_mem_of_mem hbank
+  obtain ⟨entry, hEntry, rfl⟩ := List.mem_map.mp ((normalize_sublist _ _ hDraw).subset href)
+  exact hEntries i (List.mem_range.mp hi) entry hEntry
 
 private theorem finishReferences_usesIDs (prior next : Rate) (staged kept : List (List ℕ))
     (bound : ℕ) (hStaged : ∀ bank ∈ staged, ∀ ref ∈ bank, ref < bound)
     (h : kept ∈ (ProbComp.eval (finishReferences prior next staged)).support) :
     ∀ bank ∈ kept, ∀ ref ∈ bank, ref < bound := by
   unfold finishReferences at h
-  have hh := (ProbComp.mem_support_mapM_iff _ _ _).mp h
+  have hBanks := (ProbComp.mem_support_mapM_iff _ _ _).mp h
   intro bank hbank ref href
-  obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp hbank
-  have his : i < staged.length := by have := hh.length_eq; omega
-  have hh' := hh.get his hi
-  simp only [List.get_eq_getElem] at hh'
-  obtain ⟨entry, hEntry, hRef⟩ := List.mem_map.mp ((normalize_sublist _ _ hh').subset href)
+  obtain ⟨source, hSource, hDraw⟩ := hBanks.flip.exists_mem_of_mem hbank
+  obtain ⟨entry, hEntry, rfl⟩ := List.mem_map.mp ((normalize_sublist _ _ hDraw).subset href)
   obtain ⟨a, ha, rfl⟩ := List.mem_map.mp hEntry
-  exact hRef ▸ hStaged staged[i] (List.getElem_mem his) a ha
-
-private theorem stagedBankAt_congr (table r : ℕ) (s y : Data 84)
-    (hPtr : y.mem (table + (r + r)) = s.mem (table + (r + r)))
-    (hLen : y.mem (table + (r + r) + 1) = s.mem (table + (r + r) + 1))
-    (hRows : ∀ i < (stagedBankAt table r s).length,
-      y.mem (s.mem (table + (r + r)) + i) = s.mem (s.mem (table + (r + r)) + i)) :
-    stagedBankAt table r y = stagedBankAt table r s := by
-  apply stagedBankAt_eq hPtr (hLen.trans (stagedBankAt_length ..).symm)
-  intro i
-  exact (hRows i.val i.isLt).trans ((stagedBankAt_holds table r s).get i.val i.isLt)
+  exact hStaged source hSource a ha
 
 private theorem decodeWitness_congr (x : Instance) (s y : Data 84) (ref : ℕ)
     (hBase : y.regs witnesses = s.regs witnesses)
@@ -5997,17 +5973,11 @@ private theorem readState_transport {s y : Data 84} {layout : BankLayout}
   unfold readBank
   apply congrArg (List.map Vector.ofFn)
   change finishedBankAt states layout.cache addr y = finishedBankAt states layout.cache addr s
-  apply List.ext_getElem
-  · simp only [finishedBankAt, List.length_ofFn, hlen]
-  · intro j hj _
-    have hj' : j < s.mem (addr + 1) := by
-      simpa only [finishedBankAt, List.length_ofFn, hlen] using hj
-    simp only [finishedBankAt, List.getElem_ofFn, hp]
-    funext a
-    have hh := Nat.mul_add_lt_mul_of_lt_of_lt (show s.mem addr + j < stored by omega) a.isLt
-    rw [Nat.mul_comm states (s.mem addr + j)] at hh
-    have hmem := hf.cache (layout.cache + (s.mem addr + j) * states + a.val) (by omega) (by omega)
-    simp only [readCacheRow, hmem]
+  apply finishedBankAt_congr hp hlen
+  intro j hj a
+  have hh := Nat.mul_add_lt_mul_of_lt_of_lt (show s.mem addr + j < stored by omega) a.isLt
+  rw [Nat.mul_comm states (s.mem addr + j)] at hh
+  exact hf.cache _ (by omega) (by omega)
 
 private theorem readLayer_rows_transport {s y : Data 84} {layout : BankLayout}
     {states copies processed stored bound : ℕ}
@@ -7816,24 +7786,6 @@ private theorem executeAndSave_law (x : Instance) (p t w idx : ℕ) (s : Data 84
   change ExecRandLaw w (.seq executeCore saveRawKey) s P _ _ obs _
   simpa only [Nat.add_zero, PMF.map, Function.comp_def] using hExec
 
-private theorem foldKeys_eq_mapM {α β : Type} (ids : List α) (μ : PMF β) (key : β → ℕ)
-    (acc : List ℕ) :
-    ids.foldlM (fun acc _ => μ.map fun x => acc ++ [key x]) acc =
-      (ids.mapM fun _ => μ).map (fun vals => acc ++ vals.map key) := by
-  induction ids generalizing acc with
-  | nil =>
-    change PMF.pure acc = (PMF.pure []).map _
-    rw [PMF.pure_map, List.map_nil, List.append_nil]
-  | cons i ids ih =>
-    simp only [List.foldlM_cons, List.mapM_cons, ih]
-    let tail := ids.mapM fun _ => μ
-    change (μ.map (fun x => acc ++ [key x])).bind
-      (fun start => tail.map (fun vals => start ++ vals.map key)) =
-        (μ.bind (fun x => tail.bind (fun vals => PMF.pure (x :: vals)))).map _
-    have hBind (x : β) : tail.bind (fun vals => PMF.pure (x :: vals)) = tail.map (x :: ·) := rfl
-    simp only [PMF.bind_map, PMF.map_bind, hBind, PMF.map_comp, Function.comp_def,
-      List.append_assoc, List.singleton_append, List.map_cons]
-
 private def decodedMedian (base : ℕ) (keys : List ℕ) : ℚ :=
   ((keys.map (decodeEstimate base)).mergeSort
     (fun a b => decide (a ≤ b)))[keys.length / 2]?.getD 0
@@ -7889,7 +7841,7 @@ private theorem repeatCores_law (x : Instance) (p t w : ℕ) (s : Data 84)
     have hObs : obs u = [] := rfl
     rw [hObs, ← List.range_eq_range']
     unfold κ draws
-    rw [foldKeys_eq_mapM, eval_mapM_eq]
+    rw [foldAppend_eq_mapM, eval_mapM_eq]
     rfl
   let selection := Cslib.Algorithms.WordRAM.RadixSort.timeBound repetitions
     (5 * estimateKeyWidth x params) + 9
@@ -7931,15 +7883,9 @@ private theorem repeatCores_law (x : Instance) (p t w : ℕ) (s : Data 84)
       rw [List.length_map]
       rfl
     · have hRel := (ProbComp.mem_support_mapM_iff _ _ _).mp hrs
-      intro rate hr q hq
-      obtain ⟨i, hi, rfl⟩ := List.mem_iff_getElem.mp hr
-      have hi' : i < (List.range repetitions).length := by
-        have := hRel.length_eq
-        omega
-      have hSupport := hRel.get hi' hi
-      simp only [List.get_eq_getElem, eval_runCachedCoreRate] at hSupport
-      have hq' : rates[i] = some q := hq
-      rw [hq'] at hSupport
+      intro rate hr q rfl
+      obtain ⟨_, _, hSupport⟩ := hRel.flip.exists_mem_of_mem hr
+      rw [eval_runCachedCoreRate] at hSupport
       exact runCoreRate_fits_key x params hSupport
   have hAll := ExecRandLaw.seq_det hu (hEnd.congr_law hEst)
   refine hAll.mono (fun _ h => h) ?_ ?_
