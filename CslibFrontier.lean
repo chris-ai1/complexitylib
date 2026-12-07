@@ -2014,6 +2014,7 @@ public import CslibFrontier.DataStructure.Dictionary.WordRAM.SubconstantRedundan
 public import CslibFrontier.Algorithms.Lean.EditDistance.Grid
 public import CslibFrontier.Computability.Circuit.Frontier.TensorNetwork.ActiveCall
 public import CslibFrontier.Crypto.Computational.Homomorphic.Leveled.GameCoinTape.Runtime
+public import CslibFrontier.Computability.Complexity.Problems.SharpNFA.Client.MedianCert
 public import CslibFrontier.Computability.Complexity.Problems.NCL.ConstraintGraph.Refutation
 public import CslibFrontier.Foundations.Data.Nat.SqrtLog.LowerBound
 public import CslibFrontier.Computability.Complexity.Classes.Space.TQBF.Membership
@@ -3733,6 +3734,7 @@ public import CslibFrontier.Probability.PMF.Bool
 public import CslibFrontier.Foundations.Analysis.Lattice.Dual
 public import CslibFrontier.Probability.StatisticalDistance.CommitmentAmplification
 public import CslibFrontier.Computability.Machines.Turing.MultiTape.Encodings.BitString
+public import CslibFrontier.Computability.Complexity.Problems.SharpNFA.Client.CoreCert
 public import CslibFrontier.Computability.Circuit.Frontier.Quantum.WireNetwork.ActiveSplit
 public import CslibFrontier.Computability.Circuit.Formula.Composition
 public import CslibFrontier.DataStructure.PriorityQueue.WordRAM.FibonacciHeap.Trees
@@ -12732,6 +12734,7 @@ public import CslibFrontier.Crypto.Protocols.Quantum.OneTimePad
 public import CslibFrontier.Foundations.Data.Nat.IntermediateValue
 public import CslibFrontier.Computability.Circuit.Arithmetic.Separation.Dealing.Choices
 public import CslibFrontier.Probability.RejectionSampling
+public import CslibFrontier.Computability.Complexity.Problems.SharpNFA.Client.RunCert
 public import CslibFrontier.Computability.Communication.Lifting.Complexity
 public import CslibFrontier.Computability.PolyTime.BitString.InitialTestsSearch
 public import CslibFrontier.Computability.Circuit.Arithmetic.Separation.Uni.Exact
