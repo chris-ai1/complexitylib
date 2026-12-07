@@ -265,4 +265,160 @@ theorem realizes_prepareExtensions :
     exact ⟨hfit, hr, hf.trans htf⟩
   · rw [iterationWork_zero]
 
+/-! ## Initial banks -/
+
+/-- The unit rate for state `i`. -/
+def initRateStep : ℕ × ℕ → Memory.Prog ℕ
+  | (rates, i) => do
+    Memory.write (rates + 2 * i) 1
+    Memory.write (rates + 2 * i + 1) 1
+    pure (i + 1)
+
+/-- The bank metadata entry `idx = R * i + r`: the replicas of the start state, whose index
+range is `[lo, hi)`, hold sample `idx - lo`; every other bank is empty. -/
+def initMetaStep : (ℕ × ℕ × ℕ) × ℕ → Memory.Prog ℕ
+  | ((bankMeta, lo, hi), idx) => do
+    if lo ≤ idx ∧ idx < hi then do
+      Memory.write (bankMeta + 2 * idx) (idx - lo)
+      Memory.write (bankMeta + 2 * idx + 1) 1
+    else do
+      Memory.write (bankMeta + 2 * idx) 0
+      Memory.write (bankMeta + 2 * idx + 1) 0
+    pure (idx + 1)
+
+/-- The cache row of replica `r`: a copy of the start indicator row at `live`. -/
+def initCacheStep : (ℕ × ℕ × ℕ) × ℕ → Memory.Prog ℕ
+  | ((m, live, cache), r) => do
+    let _ ← membershipRow (live, live, cache + m * r, m)
+    pure (r + 1)
+
+theorem realizes_initRateStep :
+    Realizes .exact initRateStep WordEncoding.encode WordEncoding.encode
+      (fun w d _ => Fits w (d.1 + 2 * d.2 + 1) ∧ Fits w (d.2 + 1)) (fun _ _ => 0) := by
+  realize
+  all_goals
+    obtain ⟨rates, i⟩ := d
+    obtain ⟨h1, h2⟩ := h
+    first | exact h1 | exact h2 | exact h1.of_le (by omega)
+
+theorem realizes_initMetaStep :
+    Realizes .exact initMetaStep WordEncoding.encode WordEncoding.encode
+      (fun w d _ => Fits w (d.1.1 + 2 * d.2 + 1) ∧ Fits w (d.2 + 1)) (fun _ _ => 0) := by
+  realize
+  all_goals
+    obtain ⟨⟨bankMeta, lo, hi⟩, idx⟩ := d
+    obtain ⟨h1, h2⟩ := h
+    dsimp only at *
+    first | exact h1 | exact h2 | exact h1.of_le (by omega) | omega
+
+/-- The domain of `initCacheStep`. -/
+def InitCacheStepFits (w : ℕ) : (ℕ × ℕ × ℕ) × ℕ → Memory.State → Prop
+  | ((m, live, cache), r), s =>
+    live + m ≤ cache ∧ cache + m * (r + 1) ≤ s.frontier ∧ Fits w s.frontier ∧ Fits w (r + 1)
+
+theorem realizes_initCacheStep :
+    Realizes .exact initCacheStep WordEncoding.encode WordEncoding.encode InitCacheStepFits
+      (fun _ _ => 0) := by
+  realize [realizes_membershipRow]
+  all_goals
+    obtain ⟨⟨m, live, cache⟩, r⟩ := d
+    obtain ⟨h1, h2, h3, h4⟩ := h
+    dsimp only at *
+    have hr1 : m * (r + 1) = m * r + m := by ring
+  · exact h3.of_le (by omega)
+  · exact ⟨by omega, by omega, by omega, by omega, by omega, h3.of_le (by omega)⟩
+  · exact h4
+
+/-- The rates loop writes the unit rate of every state. -/
+theorem initRates_loop {w rates m : ℕ} {s : Memory.State} (h : rates + 2 * m ≤ s.frontier)
+    (hfront : Fits w s.frontier) :
+    iterationSafe initRateStep (fun w d _ => Fits w (d.1 + 2 * d.2 + 1) ∧ Fits w (d.2 + 1)) w
+      rates m 0 s ∧
+    Memory.FramedTriple w s (iterate initRateStep rates m 0) (2 * m)
+      (Set.Ico rates (rates + 2 * m)) fun r t => r = m ∧ t.frontier = s.frontier ∧
+        ∀ i < m, t.mem (rates + 2 * i) = 1 ∧ t.mem (rates + 2 * i + 1) = 1 := by
+  refine Memory.FramedTriple.iterate (a₀ := 0) (fun k (a : ℕ) t => k ≤ m ∧ a = k ∧
+      t.frontier = s.frontier ∧ ∀ i < k, t.mem (rates + 2 * i) = 1 ∧ t.mem (rates + 2 * i + 1) = 1)
+    ⟨Nat.zero_le _, rfl, rfl, fun _ h => absurd h (Nat.not_lt_zero _)⟩
+    (fun k hk a t ⟨_, ha, htf, hset⟩ _ => ?_) fun a t ⟨_, ha, htf, hset⟩ _ => ⟨ha, htf, hset⟩
+  subst ha
+  refine ⟨by dsimp only; exact ⟨hfront.of_le (by omega), hfront.of_le (by omega)⟩, ?_⟩
+  dsimp only [initRateStep]
+  framed_triple
+  refine ⟨hk, rfl, htf, fun i hi => ?_⟩
+  dsimp only
+  rcases Nat.lt_succ_iff_lt_or_eq.mp hi with hi | rfl
+  · rw [Function.update_of_ne (by omega), Function.update_of_ne (by omega),
+      Function.update_of_ne (by omega), Function.update_of_ne (by omega)]
+    exact hset i hi
+  · rw [Function.update_self, Function.update_of_ne (by omega), Function.update_self]
+    exact ⟨rfl, rfl⟩
+
+/-- The metadata loop writes one sample per replica of the start state and empty banks
+elsewhere. -/
+theorem initMeta_loop {w bankMeta lo hi n : ℕ} {s : Memory.State}
+    (h : bankMeta + 2 * n ≤ s.frontier) (hfront : Fits w s.frontier) :
+    iterationSafe initMetaStep (fun w d _ => Fits w (d.1.1 + 2 * d.2 + 1) ∧ Fits w (d.2 + 1)) w
+      (bankMeta, lo, hi) n 0 s ∧
+    Memory.FramedTriple w s (iterate initMetaStep (bankMeta, lo, hi) n 0) (2 * n)
+      (Set.Ico bankMeta (bankMeta + 2 * n)) fun r t => r = n ∧ t.frontier = s.frontier ∧
+        ∀ idx < n, t.mem (bankMeta + 2 * idx) = (if lo ≤ idx ∧ idx < hi then idx - lo else 0) ∧
+          t.mem (bankMeta + 2 * idx + 1) = if lo ≤ idx ∧ idx < hi then 1 else 0 := by
+  refine Memory.FramedTriple.iterate (a₀ := 0) (fun k (a : ℕ) t => k ≤ n ∧ a = k ∧
+      t.frontier = s.frontier ∧ ∀ idx < k,
+        t.mem (bankMeta + 2 * idx) = (if lo ≤ idx ∧ idx < hi then idx - lo else 0) ∧
+          t.mem (bankMeta + 2 * idx + 1) = if lo ≤ idx ∧ idx < hi then 1 else 0)
+    ⟨Nat.zero_le _, rfl, rfl, fun _ h => absurd h (Nat.not_lt_zero _)⟩
+    (fun k hk a t ⟨_, ha, htf, hset⟩ _ => ?_) fun a t ⟨_, ha, htf, hset⟩ _ => ⟨ha, htf, hset⟩
+  subst ha
+  refine ⟨by dsimp only; exact ⟨hfront.of_le (by omega), hfront.of_le (by omega)⟩, ?_⟩
+  dsimp only [initMetaStep]
+  framed_triple
+  all_goals
+    rename_i hc
+    refine ⟨hk, rfl, htf, fun i hi => ?_⟩
+    dsimp only
+    rcases Nat.lt_succ_iff_lt_or_eq.mp hi with hi | rfl
+    · rw [Function.update_of_ne (by omega), Function.update_of_ne (by omega),
+        Function.update_of_ne (by omega), Function.update_of_ne (by omega)]
+      exact hset i hi
+    · rw [Function.update_self, Function.update_of_ne (by omega), Function.update_self]
+      first
+      | exact ⟨(ite_eq_left hc).symm, (ite_eq_left hc).symm⟩
+      | exact ⟨(ite_eq_right hc).symm, (ite_eq_right hc).symm⟩
+
+/-- The cache loop copies the row at `live` to the cache row of every replica. -/
+theorem initCache_loop {w m live cache R : ℕ} {s : Memory.State}
+    (h1 : live + m ≤ cache) (h2 : cache + m * R ≤ s.frontier) (hfront : Fits w s.frontier)
+    (hR : Fits w R) :
+    iterationSafe initCacheStep InitCacheStepFits w (m, live, cache) R 0 s ∧
+    Memory.FramedTriple w s (iterate initCacheStep (m, live, cache) R 0) ((3 * m) * R)
+      (Set.Ico cache (cache + m * R)) fun r t => r = R ∧ t.frontier = s.frontier ∧
+        ∀ q < R, ∀ j < m, t.mem (cache + m * q + j) = if s.mem (live + j) = 0 then 0 else 1 := by
+  refine Memory.FramedTriple.iterate (a₀ := 0) (fun k (a : ℕ) t => k ≤ R ∧ a = k ∧
+      t.frontier = s.frontier ∧
+        ∀ q < k, ∀ j < m, t.mem (cache + m * q + j) = if s.mem (live + j) = 0 then 0 else 1)
+    ⟨Nat.zero_le _, rfl, rfl, fun _ h => absurd h (Nat.not_lt_zero _)⟩
+    (fun k hk a t ⟨_, ha, htf, hset⟩ hmod => ?_) fun a t ⟨_, ha, htf, hset⟩ _ => ⟨ha, htf, hset⟩
+  subst ha
+  have ha1 : m * (a + 1) = m * a + m := by ring
+  have haR : m * (a + 1) ≤ m * R := Nat.mul_le_mul_left _ hk
+  have hlive : ∀ j < m, t.mem (live + j) = s.mem (live + j) := fun j hj =>
+    hmod.mem_eq_of_not_mem (by omega) (by simp only [Set.mem_Ico]; omega)
+  refine ⟨⟨h1, by omega, htf ▸ hfront, hR.of_le (by omega)⟩, ?_⟩
+  refine (?_ : Memory.FramedTriple w t _ (3 * m + 0) _ _).mono (by omega) fun _ _ h => h
+  dsimp only [initCacheStep]
+  refine Memory.FramedTriple.call (membershipRow_loop (w := w) (s := t) (a := live) (b := live)
+    (out := cache + m * a) (m := m) ⟨by omega, by omega, by omega, by omega, by omega,
+      hfront.of_le (by omega)⟩ (htf ▸ hfront)).2
+    (fun c hc => by simp only [Set.mem_Ico] at hc ⊢; omega) fun _ t' ⟨_, hf, hw⟩ hm => ?_
+  refine Memory.FramedTriple.pure ⟨hk, rfl, hf.trans htf, fun q hq j hj => ?_⟩
+  rcases Nat.lt_succ_iff_lt_or_eq.mp hq with hq | rfl
+  · have hqa : m * (q + 1) ≤ m * a := Nat.mul_le_mul_left _ hq
+    have hq1 : m * (q + 1) = m * q + m := by ring
+    rw [hm.mem_eq_of_not_mem (by omega) (by simp only [Set.mem_Ico]; omega)]
+    exact hset q hq j hj
+  · rw [hw j hj, hlive j hj]
+    exact if_congr and_self_iff rfl rfl
+
 end Cslib.Complexity.SharpNFA.Client
