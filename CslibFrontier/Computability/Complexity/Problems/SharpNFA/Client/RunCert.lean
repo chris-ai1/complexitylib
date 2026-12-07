@@ -15,8 +15,8 @@ import CslibFrontier.Tactic.RealizeRand
 /-!
 # Certificates of the core run, the repetitions and the estimator
 
-`realize` certifies the core run (`coreRunBranch`, with the initial abort flag and the copy of the
-last rates as branches), one repetition (`repStepBranch`, with the key's `if` as branches) and
+`realize` certifies the core run, one repetition (`repStepBranch`, with the key's `if` as
+branches, since `realize` cannot compute the key `packedEstimate` as glue) and
 the estimator `outerRun`, whose loop over the repetitions has a constant budget per repetition.
 Their domains carry the hypotheses of the couplings (`coreRun_refines`, `repLoop_refines`,
 `medianKey_spec`), which give the facts needed at the reached states.
@@ -37,41 +37,6 @@ Their domains carry the hypotheses of the couplings (`coreRun_refines`, `repLoop
 namespace Cslib.Complexity.SharpNFA.Client
 
 open Cslib.DataStructure Cslib.WordRAM Cslib.WordRAM.Realization
-
-/-- `coreRun` with the initial abort flag and the copy holding the last rates as branches, the
-form `realize` certifies. -/
-def coreRunBranch : CoreEnv × ℕ × ℕ × ℕ × ℕ → Rand (ℕ × ℕ × ℕ)
-  | (c, n, start, accept, scratch) => do
-    let _ ← OracleComp.liftRight
-      (liveTable ⟨c.states, n, start, c.colF, c.colT, c.live, scratch⟩)
-    let a ← OracleComp.liftRight (Memory.read (c.live + c.states * n + accept))
-    if a = 0 then Pure.pure (0, 0, 0) else do
-      let _ ← OracleComp.liftRight
-        (initBanks ⟨c.states, c.replicas, start, c.live, c.initRates, c.initMeta, c.initCache⟩)
-      let r ← if c.replicas < c.cap then randIterate coreStep c n (0, c.replicas, c.replicas, 1)
-        else randIterate coreStep c n (0, c.replicas, c.replicas, 0)
-      if r.2.2.2 = 0 then Pure.pure (0, 0, 0) else do
-        let rates ← if n = 0 then Pure.pure c.initRates
-          else if n % 2 = 0 then Pure.pure c.ratesB else Pure.pure c.ratesA
-        let num ← OracleComp.liftRight (Memory.read (rates + 2 * accept))
-        let den ← OracleComp.liftRight (Memory.read (rates + 2 * accept + 1))
-        Pure.pure (1, num, den)
-
-theorem coreRunBranch_eq (y : CoreEnv × ℕ × ℕ × ℕ × ℕ) : coreRunBranch y = coreRun y := by
-  obtain ⟨c, n, start, accept, scratch⟩ := y
-  have hrates : (c.oldCopy n).2.2 =
-      if n = 0 then c.initRates else if n % 2 = 0 then c.ratesB else c.ratesA := by
-    simp only [CoreEnv.oldCopy, CoreEnv.newCopy]
-    rcases Nat.eq_zero_or_pos n with rfl | hn
-    · simp
-    · rcases Nat.mod_two_eq_zero_or_one n with h | h
-      · have h' : (n - 1) % 2 = 1 := by omega
-        simp [hn.ne', h, h']
-      · have h' : (n - 1) % 2 = 0 := by omega
-        simp [hn.ne', h, h']
-  simp only [coreRunBranch, coreRun, hrates]
-  by_cases hR : c.replicas < c.cap <;> by_cases h0 : n = 0 <;> by_cases h2 : n % 2 = 0 <;>
-    simp [hR, h0, h2]
 
 /-- The domain of the core run: the arguments are those of an instance whose matrices are in
 memory, with a core layout of the arena. -/
@@ -174,36 +139,13 @@ theorem coreRun_setup {x : Instance} {params : SamplerParameters} {w : ℕ} {c :
     exact ⟨x, params, cols, scratch, none, rfl, hf2' ▸ hlay, ⟨rfl, rfl, rfl, fun _ _ => rfl⟩,
       fun _ h => by cases h⟩
 
-/-- The addresses of the readout of the last rates fit. -/
-theorem coreRun_reads {x : Instance} {params : SamplerParameters} {w : ℕ} {c : CoreEnv}
-    {cols : Bool → ℕ} {scratch F : ℕ} (hlay : CoreLayout x params w c cols scratch F) {ok : ℕ} :
-    if ok = 0 then True else if x.length = 0 then Fits w (c.initRates + 2 * x.accept.val) ∧
-      Fits w (c.initRates + 2 * x.accept.val + 1) ∧ Fits w 1
-    else (2 ≠ 0 ∧ Fits w 2) ∧ if x.length % 2 = 0 then
-      Fits w (c.ratesB + 2 * x.accept.val) ∧ Fits w (c.ratesB + 2 * x.accept.val + 1) ∧ Fits w 1
-    else Fits w (c.ratesA + 2 * x.accept.val) ∧ Fits w (c.ratesA + 2 * x.accept.val + 1) ∧
-      Fits w 1 := by
-  have hpos : 0 < x.states := x.start.pos
-  have hacc := x.accept.isLt
-  have hlast := hlay.last
-  have h1 : Fits w 1 := hlay.states_fit.of_le (by omega)
-  have h2 : Fits w 2 := hlay.states_fit.of_le (by omega)
-  have F := hlay.front
-  simp only [CoreEnv.oldCopy, CoreEnv.newCopy] at hlast
-  split_ifs at hlast ⊢ <;> dsimp only at hlast <;>
-    first
-      | (exfalso; omega)
-      | exact And.intro (F.of_le (by omega)) (And.intro (F.of_le (by omega)) h1)
-      | exact And.intro (And.intro (by omega) h2)
-          (And.intro (F.of_le (by omega)) (And.intro (F.of_le (by omega)) h1))
-
 theorem pathMax_flag_le (p : Rand (ℕ × ℕ × ℕ × ℕ)) (t : Memory.State) :
     pathMax p (fun a (_ : Memory.State) => if a.2.2.2 = 0 then 0 else 1 + 1) t ≤ 2 :=
   pathMax_le fun a _ _ => by split_ifs <;> omega
 
 /-- **The core run.** -/
-theorem realizes_coreRunBranch :
-    RealizesRand .exact coreRunBranch WordEncoding.encode WordEncoding.encode
+theorem realizes_coreRun :
+    RealizesRand .exact coreRun WordEncoding.encode WordEncoding.encode
       CoreRunFits (fun y _ => coreTime y.1 y.2.1) (fun y _ => coreTime y.1 y.2.1) := by
   realize [realizes_liveTable, realizes_initBanks, realizes_coreLoop]
   all_goals
@@ -224,11 +166,14 @@ theorem realizes_coreRunBranch :
   · exact hIF
   · exact hlay.states_fit.of_le (by omega)
   · rw [ite_eq_left ‹_›] at hloop; exact hloop
-  · exact fun _ _ _ => coreRun_reads hlay
   · rw [ite_eq_right ‹_›] at hloop; exact hloop
-  · exact fun _ _ _ => coreRun_reads hlay
+  · -- the readout of the last rates, from the copy that layer `n - 1` wrote
+    intro _ _ _
+    simp only [CoreEnv.oldCopy, CoreEnv.newCopy] at hlast
+    split_ifs at hlast ⊢ <;> dsimp only at hlast <;> and_intros <;>
+      first | trivial | omega | exact hlay.front.of_le (by omega)
   all_goals
-    simp only [memoryCost_read, ite_self, coreLoopStep, coreLoopPot, coreTime, hm]
+    simp only [memoryCost_read, coreLoopStep, coreLoopPot, coreTime, hm]
     split_ifs
   all_goals
     try rw [show d.1.replicas + (d.1.cap - d.1.replicas) = d.1.cap by omega]
@@ -255,11 +200,6 @@ theorem realizes_coreRunBranch :
     generalize x.length * (64 * (x.states + 1) ^ 2 * (d.1.replicas + d.1.gamma * d.1.gamma + 1))
       = L0 at hmono ⊢
     omega
-
-theorem realizes_coreRun :
-    RealizesRand .exact coreRun WordEncoding.encode WordEncoding.encode
-      CoreRunFits (fun y _ => coreTime y.1 y.2.1) (fun y _ => coreTime y.1 y.2.1) :=
-  realizes_coreRunBranch.congr coreRunBranch_eq
 
 /-! ## One repetition -/
 
