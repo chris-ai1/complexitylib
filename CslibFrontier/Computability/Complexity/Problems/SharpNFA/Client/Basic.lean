@@ -70,11 +70,18 @@ the sample cap `cap`:
    The whole step is `destination` (`Client.Dest`); its staging loop (`stageLoop_refines`) and
    finishing loop (`finishLoop_refines`) are coupled with the replicas' passes. The randomized
    clients have `RealizesRand` certificates (`Client.ThinCert`) and admissibility lemmas.
-5. To be assembled: the coupling and certificate of the whole destination step with its middle
-   deterministic part, the layer loop with the cap check after each destination
-   (`sampleCachedLayer_some`), the core loop over the layers reading the accepting state's rate
-   (`runCachedCoreRate_of_live`), and the outer loop repeating the core with the median of the
-   packed estimates (`estimate`).
+5. Assembled as couplings (`Refines`): the destination loop of a layer with the fold of
+   `sampleCachedLayer_some`, including the cap check (`destLoop_refines`, `Client.LayerLaw`); a
+   layer with its extensions (`layerRun_refines`, `Client.LayerRun`); the loop over the layers
+   with its alternating copies of the banks (`coreLoop_refines`) and the core run with the live
+   table, the initial banks and the readout of the accepting state's rate (`coreRun_refines`,
+   `Client.CoreRun`); the repetitions writing packed keys (`repLoop_refines`, `Client.RepRun`);
+   the upper median by binary radix passes of `countingSortProg` (`medianKey_spec`,
+   `Client.Radix`, `Client.Median`); and the whole estimator, whose decoded output has the law of
+   `estimate` (`outerRun_law`, `Client.Outer`). `Client.Arena` places all regions after the input
+   and checks the layout hypotheses. Still missing: reading the header and computing the
+   parameters, the certificates of the composite clients (the destination step and everything
+   that carries its environment), and the cost assembly with `layers_cost_le`.
 
 The coins of the thinning phases draw `u` uniform below `q.num * p.den` and keep a candidate
 when `u < p.num * q.den`; this is `ProbComp.bernoulliRat (p.value / q.value)` in law
