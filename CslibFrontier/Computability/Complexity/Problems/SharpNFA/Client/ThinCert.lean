@@ -131,7 +131,7 @@ theorem mem_support_run_bind {α β : Type} {w : ℕ} {p : Rand α} {k : α → 
 /-- The domain of `stageSampleStep`: both tags of the sample pass the candidate test's domain
 at every reached memory. -/
 def StageSampleFits (w : ℕ) : (StageEnv × ℕ × ℕ × ℕ × ℕ) × (ℕ × ℕ) → Memory.State → Prop
-  | ((e, i, qn, qd, first), (k, cursor)), s =>
+  | ((e, i, qn, qd, first), (k, cursor)), _ =>
     0 < e.states ∧ Fits w (e.wit + e.states * (2 * (first + k) + 1) + e.dest) ∧
       Fits w (e.states + 1) ∧ i < e.states ∧
       e.wit + e.states * (2 * (first + k) + 1) + e.dest < e.stage ∧
@@ -239,7 +239,6 @@ theorem le_bankTotal {mem : ℕ → ℕ} {m R r bankMeta i : ℕ} (hi : i < m) :
 
 theorem appended_stageSourceStep {w : ℕ} {e : StageEnv} {R r rates bankMeta i cursor : ℕ}
     {b : ℕ × ℕ} {s s' : Memory.State}
-    (hr : bankMeta + 2 * (R * i + r) + 1 < e.stage)
     (h : (b, s') ∈
       (runAt w (stageSourceStep ((e, R, r, rates, bankMeta), (i, cursor))) s).support) :
     b.1 = i + 1 ∧
@@ -290,7 +289,7 @@ theorem stageSources_reached {w : ℕ} {e : StageEnv} {R r rates bankMeta c j : 
       obtain ⟨b1, b2⟩ := b
       dsimp only at hb
       subst hb
-      obtain ⟨hb', happ'⟩ := appended_stageSourceStep (hr b1 (by omega)) hm
+      obtain ⟨hb', happ'⟩ := appended_stageSourceStep hm
       have hlen : t.mem (bankMeta + 2 * (R * b1 + r) + 1) =
           s.mem (bankMeta + 2 * (R * b1 + r) + 1) :=
         happ.2.2.2 _ (by have := hr b1 (by omega); have := happ.1; omega)
@@ -487,7 +486,7 @@ theorem valid_stageReplica {w : ℕ} {e : StageEnv} {R r rates bankMeta c : ℕ}
         fun _ _ _ => valid_pure _ _
     · obtain ⟨hb', happ''⟩ := appended_stageSampleStep hm'
       exact ⟨hb', (happ1.trans happ'').mono (by omega)⟩
-  · obtain ⟨hb', happ'⟩ := appended_stageSourceStep hr2 hm
+  · obtain ⟨hb', happ'⟩ := appended_stageSourceStep hm
     rw [hsame _ hr2] at happ'
     refine ⟨hb', (happ0.trans happ').mono ?_⟩
     rw [bankTotal_succ]

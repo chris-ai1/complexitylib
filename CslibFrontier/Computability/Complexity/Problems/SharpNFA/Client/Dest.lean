@@ -193,7 +193,7 @@ theorem sum_take_add_length_le {τ : Type} :
 
 theorem sum_take_succ {τ : Type} (l : List (List τ)) {r : ℕ} (hr : r < l.length) :
     ((l.take (r + 1)).map List.length).sum = ((l.take r).map List.length).sum + l[r].length := by
-  rw [List.take_succ, List.getElem?_eq_getElem hr, List.map_append, List.sum_append]
+  rw [List.take_add_one, List.getElem?_eq_getElem hr, List.map_append, List.sum_append]
   simp
 
 theorem clientState_write (s : Memory.State) (a v : ℕ) :
@@ -205,7 +205,8 @@ def StageLoopRel (s : Memory.State) (e : StageEnv) (R bankMeta stageMeta : ℕ) 
     (v : List (List ℕ)) :
     (ℕ × ℕ) × Memory.State → Prop
   | ((r, c), t) => r = k ∧ v.length = k ∧ c = (v.map List.length).sum ∧
-    c ≤ 2 * replicaTotal s.mem e.states R k bankMeta ∧ t.frontier = s.frontier ∧ (∀ a < e.stage, t.mem a = s.mem a) ∧
+    c ≤ 2 * replicaTotal s.mem e.states R k bankMeta ∧ t.frontier = s.frontier ∧
+    (∀ a < e.stage, t.mem a = s.mem a) ∧
     (∀ a, e.stage + c ≤ a → (a < stageMeta ∨ stageMeta + 2 * k ≤ a) → t.mem a = s.mem a) ∧
     StagedHold e.stage stageMeta v t.mem
 
@@ -220,7 +221,8 @@ theorem stageLoop_refines (w : ℕ) (s : Memory.State) (e : StageEnv) (prior : R
     (hroom : e.stage + 2 * replicaTotal s.mem e.states R R bankMeta + 1 ≤ stageMeta)
     (hmeta : stageMeta + 2 * R ≤ s.frontier) :
     Refines w (randIterate destStageStep (e, R, rates, bankMeta, stageMeta) R (0, 0)) s
-      ((List.range R).mapM fun r => normalize prior.value (tagCandidates s.mem e R r rates bankMeta))
+      ((List.range R).mapM fun r =>
+        normalize prior.value (tagCandidates s.mem e R r rates bankMeta))
       (StageLoopRel s e R bankMeta stageMeta R) := by
   refine Refines.iterate_mapM _ (StageLoopRel s e R bankMeta stageMeta) R
     (fun k hk v a t hR => ?_) ⟨rfl, rfl, rfl, by simp, rfl, fun _ _ => rfl, fun _ _ _ => rfl,
@@ -333,15 +335,13 @@ theorem finishLoop_refines (w : ℕ) (s : Memory.State) (e : DestEnv) (j : ℕ) 
     (hstaged : StagedHold e.stage e.stageMeta v s.mem)
     (htags : ∀ r (hr : r < v.length), ∀ tag ∈ v[r], tag < 2 * count)
     (hsum : (v.map List.length).sum ≤ 2 * count)
-    (hm0 : 0 < e.states) (hfront : Fits w s.frontier)
+    (hfront : Fits w s.frontier)
     (hwit : e.wit + e.states * (2 * count) ≤ e.stage)
     (hstage : e.stage + 2 * count ≤ e.stageMeta) (hsm : e.stageMeta + 2 * e.replicas ≤ e.finish)
     (hfin : e.finish + 2 * count < s.frontier)
     (hnc : e.newCache + e.states * (cnt0 + 2 * count) ≤ e.newMeta)
     (hnm : e.newMeta + 2 * (e.replicas * j + e.replicas) ≤ e.wit)
-    (hcount : Fits w (cnt0 + 2 * count)) (htot : Fits w (tot0 + 2 * count))
-    (hr1 : 1 ≤ prior.num * next.den) (hr2 : Fits w (prior.num * next.den))
-    (hr3 : Fits w (next.num * prior.den)) :
+    (hcount : Fits w (cnt0 + 2 * count)) :
     Refines w (randIterate destFinishStep (e, j, next.num, next.den, prior.num, prior.den)
         e.replicas (0, cnt0, tot0)) s
       ((List.range e.replicas).mapM fun r =>
