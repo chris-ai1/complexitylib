@@ -10,8 +10,7 @@ import all CslibFrontier.Computability.Complexity.Problems.SharpNFA.Sampler
 public meta import CslibFrontier.Computability.Complexity.Problems.SharpNFA.Sampler
 public meta import CslibFrontier.Languages.Probabilistic.Rational
 import CslibFrontier.Computability.WordRAM.Randomized.Threshold
-import CslibFrontier.Computability.Complexity.Problems.SharpNFA.Machine
-import CslibFrontier.Computability.Complexity.Problems.SharpNFA.WitnessScan
+import CslibFrontier.Computability.Complexity.Problems.SharpNFA.Program
 
 /-! The ambiguous word, two-label thinning, and adaptive sampling. -/
 
@@ -71,41 +70,12 @@ example :
 
 open WordRAM
 
-private def ratioInput : Data 8 := ⟨![1, 3, 2, 3, 0, 0, 0, 0], fun _ => 0⟩
-
-example : ∃ y, ExecWithin 3 Rate.smallerCode
-    (⟨![2, 3, 1, 2, 0, 0], fun _ => 0⟩ : Data 6) y 5 ∧ y.regs 0 = 1 ∧ y.regs 1 = 2 := by
-  let first : Rate := ⟨2, 3, by decide, by decide⟩
-  let second : Rate := ⟨1, 2, by decide, by decide⟩
-  obtain ⟨y, hy, _, hn, hd⟩ := Rate.smallerCode_spec (w := 3) first second
-    ⟨![2, 3, 1, 2, 0, 0], fun _ => 0⟩ rfl rfl rfl rfl (by decide +kernel) (by decide +kernel)
-  exact ⟨y, hy, hn.trans (by decide +kernel), hd.trans (by decide +kernel)⟩
-
-example :
-    (evalRand 3 (Rate.ratioCoin.program 7) 9 ⟨0, ratioInput⟩).map RandCfg.accepts =
-      ProbComp.eval (ProbComp.bernoulliRat (1 / 2)) := by
-  let p : Rate := ⟨1, 3, by decide, by decide⟩
-  let q : Rate := ⟨2, 3, by decide, by decide⟩
-  have law := Rate.ratioCoin_law (w := 3) p q ratioInput rfl rfl rfl rfl
-    (by decide +kernel) (by decide +kernel)
-  have he := (law.program 7 (T' := 9) (by decide) RandCfg.accepts (fun _ _ => rfl)).2.2.2
-  rw [he, show p.value / q.value = 1 / 2 by decide +kernel]
-
--- The RAM must return state 1 rather than state 2 when both are eligible predecessors.
-private def ambiguousRowCache : Data 14 :=
-  ⟨![0, 4, 0, 0, 0, 0, 0, 0, 0, 4, 20, 4, 0, 0],
-    fun address => if address ∈ [1, 2, 8, 12, 17, 18] then 1 else 0⟩
-
-example : ∃ y, ExecWithin 5 witnessRow ambiguousRowCache y 244 ∧
-    y.mem 20 = 0 ∧ y.mem 21 = 0 ∧ y.mem 22 = 0 ∧ y.mem 23 = 2 := by
-  let row := ambiguous.reachable [false]
-  obtain ⟨y, hy, hv, _⟩ := witnessRow_predecessors (w := 5) ambiguous row false
-    ambiguousRowCache rfl rfl (by decide +kernel) (by decide +kernel)
-    (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-  exact ⟨y, hy, (hv ⟨0, by decide +kernel⟩).trans (by decide +kernel),
-    (hv ⟨1, by decide +kernel⟩).trans (by decide +kernel),
-    (hv ⟨2, by decide +kernel⟩).trans (by decide +kernel),
-    (hv ⟨3, by decide +kernel⟩).trans (by decide +kernel)⟩
+-- The input encoding: the header, then the false and true matrices by destination column.
+example : countNFAInput ambiguous 2 1 =
+    [4, 2, 0, 3, 2, 1] ++
+      [0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0] ++
+      [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] := by
+  decide +kernel
 
 -- The initial state is accepting, but with no transitions the length-one slice is empty.
 private def emptySlice : Instance where
@@ -116,24 +86,28 @@ private def emptySlice : Instance where
   transition _ _ _ := false
 
 open scoped ENNReal in
--- Exercise the full statement on the ambiguous word with a proper relative-error interval.
-example :
-    let fuel := cubicCountNFATime ambiguous 2 1
-    let start : State 84 := ⟨0, Data.init (countNFAInput ambiguous 2 1)⟩
-    RandHaltsWithin (countNFAWordWidth ambiguous 2 1) countNFAProgram start fuel ∧
-      ((evalRand (countNFAWordWidth ambiguous 2 1) countNFAProgram fuel start).map
-        (decodeCountNFA ambiguous 2)).toOuterMeasure (Set.Icc (1 / 2 : ℚ) (3 / 2))ᶜ ≤ 1 / 2 := by
+-- Exercise the headline on the ambiguous word with a proper relative-error interval.
+example : ∃ (r C : ℕ) (prog : Program .standard r), ∀ w, Client.countNFAWidth ambiguous 2 1 ≤ w →
+    RandHaltsWithin w prog (State.init (countNFAInput ambiguous 2 1))
+        (C * Client.cubicBound ambiguous 2 1) ∧
+      ((evalRand w prog (C * Client.cubicBound ambiguous 2 1)
+        (State.init (countNFAInput ambiguous 2 1))).map (decodeCountNFA ambiguous 2)).toOuterMeasure
+        (Set.Icc (1 / 2 : ℚ) (3 / 2))ᶜ ≤ 1 / 2 := by
+  obtain ⟨r, C, prog, -, h⟩ := countNFA_program_error
+  refine ⟨r, C, prog, fun w hw => ?_⟩
   have hc : acceptedWordCount ambiguous = 1 := by decide +kernel
   simpa only [hc, Nat.cast_one, Nat.cast_ofNat, mul_one, pow_one,
     show (1 - 1 / 2 : ℚ) = 1 / 2 by norm_num,
-    show (1 + 1 / 2 : ℚ) = 3 / 2 by norm_num] using
-    countNFAProgram_cubic ambiguous 2 1 _ (by decide) (by decide) le_rfl
+    show (1 + 1 / 2 : ℚ) = 3 / 2 by norm_num] using h ambiguous 2 1 w (by decide) (by decide) hw
 
-example :
-    (evalRand (countNFAWordWidth emptySlice 2 1) countNFAProgram (cubicCountNFATime emptySlice 2 1)
-      ⟨0, Data.init (countNFAInput emptySlice 2 1)⟩).map (decodeCountNFA emptySlice 2) =
+-- On an empty accepted slice the program outputs exactly zero.
+example : ∃ (r C : ℕ) (prog : Program .standard r), ∀ w, Client.countNFAWidth emptySlice 2 1 ≤ w →
+    (evalRand w prog (C * Client.cubicBound emptySlice 2 1)
+      (State.init (countNFAInput emptySlice 2 1))).map (decodeCountNFA emptySlice 2) =
         PMF.pure 0 := by
-  rw [(countNFAProgram_law emptySlice 2 1 _ (by decide) (by decide) le_rfl).2.2,
+  obtain ⟨r, C, prog, -, h⟩ := countNFA_program
+  refine ⟨r, C, prog, fun w hw => ?_⟩
+  rw [(h emptySlice 2 1 w (by decide) (by decide) hw).2.2,
     estimateCapped_of_count_zero emptySlice 2 1 (by decide +kernel), ProbComp.eval_pure]
 
 end Cslib.Complexity.SharpNFA
