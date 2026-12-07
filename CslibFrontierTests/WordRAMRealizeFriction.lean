@@ -4,15 +4,19 @@ Released under Apache 2.0 license as described in the file LICENSE.
 Authors: Samuel Schlesinger
 -/
 
+import CslibFrontier.Computability.WordRAM.Realization.FramedLoop
+import CslibFrontier.Computability.WordRAM.Realization.KeepsFrontier
 import CslibFrontier.Tactic.Realize
 
-/-! `realize` on the shapes reported while porting the #NFA sampler (friction F1, F3, F4, F8,
-F10): loop domains in the client's terms, loop-invariant environment glue computed once,
-discarded results, query-paid loops after certified calls, and named projections. -/
+/-! `realize` on the shapes reported while porting the #NFA sampler: loop domains stated for the
+client's own step and environment (F3), loop-invariant environment glue computed once (F8),
+discarded results (F10), query-paid loops whose body queries after a certified call (F4), named
+projections and environment destructuring (F1, `realize … cases`), conditions shared by branches
+(F2), frontier-keeping calls (F5), read-only loops (F9) and cost bounds in framed calls (F11). -/
 
 namespace CslibFrontierTests.WordRAMRealizeFriction
 
-open Cslib.DataStructure Cslib.WordRAM Cslib.WordRAM.Realization
+open Cslib.DataStructure Cslib.DataStructure.Memory Cslib.WordRAM Cslib.WordRAM.Realization
 
 /-- Compare the word at `totals + k` with `c`, counting the words below and up to `c`. -/
 def countStep : (ℕ × ℕ) × (ℕ × ℕ × ℕ) → Memory.Prog (ℕ × ℕ × ℕ)
@@ -21,16 +25,28 @@ def countStep : (ℕ × ℕ) × (ℕ × ℕ × ℕ) → Memory.Prog (ℕ × ℕ 
     if v < c then pure (k + 1, lt + 1, le + 1)
     else if v = c then pure (k + 1, lt, le + 1) else pure (k + 1, lt, le)
 
+/-- The domain of `countStep`, by pattern matching. -/
 def CountStepFits (w : ℕ) : (ℕ × ℕ) × (ℕ × ℕ × ℕ) → Memory.State → Prop
   | ((totals, _), (k, lt, le)), _ =>
     Fits w (totals + k) ∧ Fits w (k + 1) ∧ Fits w (lt + 1) ∧ Fits w (le + 1)
 
+/-- F1/F2: `realize … cases` names the environment's components, states the fit of `k + 1`, which
+all three branches need, once, and closes the conditions that are conjuncts of the domain: here
+all of them. -/
 theorem realizes_countStep :
     Realizes .exact countStep WordEncoding.encode WordEncoding.encode CountStepFits
       (fun _ _ => 0) := by
-  realize as ⟨⟨totals, c⟩, ⟨k, lt, le⟩⟩
-  trace_state
-  all_goals sorry
+  realize cases ⟨⟨totals, c⟩, ⟨k, lt, le⟩⟩
+
+/-- Without the options, the conditions remain, one per branch. -/
+example : Realizes .exact countStep WordEncoding.encode WordEncoding.encode CountStepFits
+    (fun _ _ => 0) := by
+  realize
+  all_goals
+    obtain ⟨⟨totals, c⟩, ⟨k, lt, le⟩⟩ := d
+    obtain ⟨h0, h1, h2, h3⟩ := h
+    dsimp only at *
+    assumption
 
 /-- F8/F3: the loop environment `(totals, n / 2)` is computed once, before the loop. -/
 def rankCount : ℕ × ℕ → Memory.Prog ℕ
@@ -38,27 +54,33 @@ def rankCount : ℕ × ℕ → Memory.Prog ℕ
     let r ← iterate countStep (totals, n / 2) n (0, 0, 0)
     pure r.2.1
 
+/-- The domain is the division's definedness and fit, once, and the loop's domain for
+`countStep` itself at `(totals, n / 2)`: the spec of `countStep`'s loop applies as it is. -/
 example : Realizes .exact rankCount WordEncoding.encode WordEncoding.encode
-    (fun w d s => Fits w 2 ∧ iterationSafe countStep CountStepFits w (d.1, d.2 / 2) d.2 (0, 0, 0) s)
+    (fun w d s => Fits w 2 ∧
+      iterationSafe countStep CountStepFits w (d.1, d.2 / 2) d.2 (0, 0, 0) s)
     (fun _ _ => 0) := by
   realize [realizes_countStep]
-  trace_state
-  all_goals sorry
+  · decide
+  · exact h.1
+  · exact h.2
 
-/-- F10: discarded results. -/
+/-- F10: discarded results do not enter later loop environments. -/
 def twoLoops : ℕ × ℕ → Memory.Prog ℕ
   | (totals, n) => do
     let _ ← iterate countStep (totals, 0) n (0, 0, 0)
     let _ ← iterate countStep (totals, 1) n (0, 0, 0)
     pure n
 
-example : Realizes .exact twoLoops WordEncoding.encode WordEncoding.encode
-    (fun w d s => True) (fun _ _ => 0) := by
+example (hspec : ∀ w c s, iterationSafe countStep CountStepFits w c 0 (0, 0, 0) s) :
+    Realizes .exact (fun d : ℕ × ℕ => twoLoops (d.1, 0)) WordEncoding.encode
+      WordEncoding.encode (fun w _ _ => Fits w 1) (fun _ _ => 0) := by
   realize [realizes_countStep]
-  trace_state
-  all_goals sorry
+  · exact hspec w _ s
+  · exact h
+  · exact hspec w _ _
 
-/-- F4: the body begins with a certified call and writes afterwards. -/
+/-- F4: the loop body begins with a loop and writes afterwards: it pays for its own control. -/
 def countThenWrite : (ℕ × ℕ) × ℕ → Memory.Prog ℕ
   | ((totals, out), j) => do
     let r ← iterate countStep (totals, j) j (0, 0, 0)
@@ -70,7 +92,45 @@ example (h : Realizes .exact countThenWrite WordEncoding.encode WordEncoding.enc
     Realizes .exact (fun d : (ℕ × ℕ) × ℕ => iterate countThenWrite d.1 d.2 0)
       WordEncoding.encode WordEncoding.encode (fun _ _ _ => True) (fun _ _ => 0) := by
   realize [h]
-  trace_state
-  all_goals sorry
+
+/-- The same loop without the structural query detection leaves the loop's control work. -/
+example (h : Realizes .exact countThenWrite WordEncoding.encode WordEncoding.encode
+      (fun _ _ _ => True) (fun _ _ => 0)) :
+    Realizes .exact (fun d : (ℕ × ℕ) × ℕ => iterate countThenWrite d.1 d.2 0)
+      WordEncoding.encode WordEncoding.encode (fun _ _ _ => True)
+      (fun d _ => d.2) := by
+  set_option realize.queryPaidCalls false in realize [h]
+  simp
+
+/-! ## Frontier-keeping clients (F5) -/
+
+/-- `countThenWrite` allocates nowhere, through its loop. -/
+example : KeepsFrontier (countThenWrite ((3, 5), 7)) := by keeps_frontier
+
+example (s : Memory.State) (P : ℕ → Prop) (h : P s.frontier) :
+    P ((Memory.spec 0).clientState s (rankCount (0, 4))).frontier := by
+  frontier_simp
+  exact h
+
+/-! ## Read-only loops (F9) and cost bounds in framed calls (F11) -/
+
+/-- The words at `base`, in order. -/
+def valuesAt (mem : ℕ → ℕ) (base n : ℕ) : List ℕ := (List.range n).map fun i => mem (base + i)
+
+/-- A sum of the `n` words at `base`, as a read-only loop: its state after `k` iterations is the
+closed form `(k, ∑ of the first k words)`. -/
+def sumStep : ℕ × (ℕ × ℕ) → Memory.Prog (ℕ × ℕ)
+  | (base, (k, acc)) => do
+    let v ← Memory.read (base + k)
+    pure (k + 1, acc + v)
+
+example {w base n : ℕ} {s : Memory.State} (hb : base + n ≤ s.frontier) :
+    iterationSafe sumStep (fun _ _ _ => True) w base n (0, 0) s ∧
+      FramedTriple w s (iterate sumStep base n (0, 0)) (1 * n) ∅
+        fun a t => a = (n, (valuesAt s.mem base n).sum) ∧ t = s := by
+  refine FramedTriple.iterate_readOnly (F := fun k => (k, (valuesAt s.mem base k).sum))
+    fun k hk => ⟨trivial, ?_⟩
+  refine FramedTriple.read_bind_le (c₁ := 0) (by omega) (FramedTriple.pure ⟨?_, rfl⟩) le_rfl
+  simp [valuesAt, List.range_succ]
 
 end CslibFrontierTests.WordRAMRealizeFriction

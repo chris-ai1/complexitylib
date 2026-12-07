@@ -98,19 +98,20 @@ memory, input fits, memory well-formedness and the goal's domain. Nonzero genera
 adds the client's valid history as `hv`; `realize with <name>` retains the client's valid history
 under `<name>` for zero-work goals as well. It splits conjunctions and `if`s of the domain, then
 leaves the generated work's comparison with the requested budget under the same entry assumptions.
-Each presentation step below has an option, on by default, that restores the earlier goals when
-set to `false`:
+Goals and `h` use named projections (`d.1.2`), as user hypotheses do, so that `omega` sees the
+same atoms (`realize.namedProjections`, on by default). Three further presentation steps are
+options, off by default because existing proofs handle the goals they remove, and on in
+`realize … cases pat`:
 
-* `realize.namedProjections`: goals and `h` use named projections (`d.1.2`), as user
-  hypotheses do, so `omega` sees the same atoms.
 * `realize.hoistBranchGoals`: a condition required identically by both alternatives of an `if`
   is one goal, without the branch hypothesis.
 * `realize.closeNumerals`: conditions about numerals only (`2 ≠ 0`) are closed by `decide`.
 * `realize.closeFromDomain`: a condition that is a conjunct of the requested domain `h` (after
   unfolding its definitions) is closed.
 
-`realize … as pat` then destructures the environment `d` by the `rcases` pattern `pat` in every
-remaining goal and reduces the tuple projections, so goals name the environment's components as
+`realize … cases pat` turns these three on, then destructures the environment `d` by the `rcases`
+pattern `pat` in every remaining goal, reduces the tuple projections and closes the conditions
+that are now conjuncts of `h`, so goals name the environment's components as
 the client's `match` does. Domains written as definitions by pattern matching
 (`| ((row, col), j), s => …`) unfold to such names; definitions with projections (`d.1.2`) keep
 them.
@@ -192,19 +193,19 @@ register_option realize.namedProjections : Bool := {
 
 /-- State a condition required identically by both alternatives of an `if` once. -/
 register_option realize.hoistBranchGoals : Bool := {
-  defValue := true
+  defValue := false
   descr := "realize: state a condition common to both branches of an `if` once"
 }
 
 /-- Close an entry goal that is a conjunct of the requested domain `h`. -/
 register_option realize.closeFromDomain : Bool := {
-  defValue := true
+  defValue := false
   descr := "realize: close entry goals that are conjuncts of the requested domain"
 }
 
 /-- Close entry goals about numerals only (`2 ≠ 0`) by `decide`. -/
 register_option realize.closeNumerals : Bool := {
-  defValue := true
+  defValue := false
   descr := "realize: close entry goals about numerals only by `decide`"
 }
 
@@ -2510,7 +2511,7 @@ def entryGoal (g : MVarId) (historyName? : Option Name) : MetaM MVarId := do
     let named := realize.namedProjections.get (← getOptions)
     let norm (e : Expr) : MetaM Expr := do
       let e ← Core.betaReduce e
-      if named then etaContractStructures e else pure e
+      if named then etaContractStructures (← reduceProjections e) else pure e
     let g ← g.replaceTargetDefEq (← norm (← g.getType))
     let hdecl := (← getLCtx).lastDecl.get!
     g.replaceLocalDeclDefEq hdecl.fvarId (← norm hdecl.type)
@@ -2654,21 +2655,24 @@ macro_rules
     `(tactic| (conv => arg 2; ext d; simp only [$rules,*]);
       realize [$certificates,*] $[with $hv:ident]?)
 
-/-- `realize [c₁, …] rewriting [r₁, …] as pat` runs `realize` (both lists are optional), then
+/-- `realize [c₁, …] rewriting [r₁, …] cases pat` runs `realize` (both lists are optional), then
 destructures the environment `d` by the `rcases` pattern `pat` in every remaining goal and
 reduces the projections of the resulting tuples, so that goals and the domain hypothesis `h`
 name the environment's components as the client's own `match` does. -/
 scoped syntax (name := realizeAs) "realize" (" [" term,* "]")?
-    (" rewriting " "[" Lean.Parser.Tactic.simpLemma,* "]")? " as " Lean.Parser.Tactic.rcasesPatMed :
+    (" rewriting " "[" Lean.Parser.Tactic.simpLemma,* "]")? " cases " Lean.Parser.Tactic.rcasesPatMed :
     tactic
 
 macro_rules
-  | `(tactic| realize $[[$certificates,*]]? $[rewriting [$rules,*]]? as $pat) => do
+  | `(tactic| realize $[[$certificates,*]]? $[rewriting [$rules,*]]? cases $pat) => do
     let certificates := certificates.map (·.getElems) |>.getD #[]
     let base ← match rules with
       | some rules => `(tactic| realize [$certificates,*] rewriting [$rules,*])
       | none => `(tactic| realize [$certificates,*])
-    `(tactic| ($base; all_goals
-      (obtain $pat := $(Lean.mkIdent `d); try dsimp only at *); all_goals try realize_close_domain))
+    `(tactic| (set_option realize.hoistBranchGoals true in
+      set_option realize.closeNumerals true in
+      set_option realize.closeFromDomain true in $base;
+      all_goals (obtain $pat := $(Lean.mkIdent `d); try dsimp only at *)
+      all_goals try realize_close_domain))
 
 end Cslib.WordRAM

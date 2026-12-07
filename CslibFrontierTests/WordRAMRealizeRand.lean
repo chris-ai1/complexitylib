@@ -95,6 +95,7 @@ example (hc : RealizesRand .exact readCoin WordEncoding.encode WordEncoding.enco
     (fun w d s => d.2 + d.1 < s.frontier ∧ Fits w (d.1 + 1) ∧
       ∀ x, x + (d.1 + 1) < s.frontier) (fun _ _ => 3) (fun _ _ => 2) := by
   realize [hc]
+  · exact h.1
   · intro a s' hm
     rw [readCoin] at hm
     obtain ⟨i, -, hm⟩ := mem_support_run_coinWord_bind.mp hm
