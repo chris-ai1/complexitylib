@@ -172,7 +172,7 @@ theorem realizes_layerRun :
     obtain ⟨⟨e, oldCache, cap⟩, ⟨count, tot, ok⟩⟩ := d
     dsimp only at *
   all_goals
-    try rcases h with h0 | ⟨-, x, params, cols, live, n, dd, B, cur, rfl, hH⟩
+    rcases h with h0 | ⟨-, x, params, cols, live, n, dd, B, cur, rfl, hH⟩
   · exact absurd h0 hc
   · have hm := hH.layout.states
     have hF := hH.layout.colF; have hT := hH.layout.colT
