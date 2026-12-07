@@ -147,4 +147,15 @@ example (tail : Wide × ℕ × ℕ × ℕ × ℕ × ℕ → Memory.Prog ℕ)
       WordEncoding.encode WordEncoding.encode (fun _ _ _ => True) (fun _ _ => 0) := by
   realize [h]
 
+/-- An argument record chosen by the parity of a counter, as a definition. -/
+def pickArg (a b d : ℕ) : (ℕ × ℕ × ℕ) × ℕ := if d % 2 = 0 then ((a, b, d), b) else ((b, a, d), a)
+
+/-- R12: a randomized call whose argument is computed by a definition with an `if`. -/
+example (h : RealizesRand .exact callee WordEncoding.encode WordEncoding.encode
+    (fun _ _ _ => True) (fun _ _ => 0) (fun _ _ => 1)) :
+    RealizesRand .exact (fun d : ℕ × ℕ × ℕ => callee (pickArg d.1 d.2.1 d.2.2))
+      WordEncoding.encode WordEncoding.encode (fun w _ _ => Fits w 2) (fun _ _ => 0)
+      (fun _ _ => 1) := by
+  realize [h]
+
 end CslibFrontierTests.WordRAMRealizeRandLoops

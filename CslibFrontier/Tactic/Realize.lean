@@ -52,7 +52,9 @@ unfolding definitions, with one rule per form:
   before unfolding its implementation (across tuples, data structures, and finite word vectors).
   Non-live scalar coordinates inside composite arguments are staged individually by certified glue;
   other computed arguments fall back to whole-argument staging in the method's input encoding,
-  retaining the method's work.
+  retaining the method's work. Definitions in a computed argument or returned value whose
+  bodies select by an `if` (`c.dest d`) are unfolded, and the selection is lifted to a paid
+  branch (`unfoldSelections`, `liftArgumentIte?`).
 * `if` on natural `=`, `≠`, `<`, `≤`, `>` or `≥`, combined with `¬`, `∧` and `∨`:
   `Realizes.branch` (`branch₀` for zero component work), retaining short-circuiting.
   Named guards unfold to these forms.
@@ -1775,6 +1777,44 @@ private def tryRealizeCall (ctx : Ctx) (env : Env) (d : Expr) (atoms : Array Exp
       return some out
   return none
 
+/-- Unfold the definitions in `e` whose bodies expose a selection (`if`), where they depend on the
+environment `d`: instances, projections, matchers and constructors are kept. Literal projections
+are then reduced. -/
+def unfoldSelections (d e : Expr) : MetaM Expr := do
+  let env ← getEnv
+  let e' ← Meta.transform e (pre := fun s => do
+    let some c := s.getAppFn.constName? | return .continue
+    unless s.containsFVar d.fvarId! do return .continue
+    if env.isProjectionFn c || isInstanceCore env c || Meta.isMatcherCore env c ||
+        (env.find? c matches some (.ctorInfo _)) then
+      return .continue
+    let some s' ← withTransparency .default (unfoldDefinition? s) | return .continue
+    let s' := s'.headBeta
+    if (s'.find? (·.isAppOfArity ``ite 5)).isSome then return .visit s'
+    return .continue)
+  if e' == e then return e
+  etaContractStructures (← reduceProjections e')
+
+/-- A call `m C[if c then a else b]` whose argument selects by an `if`, possibly inside a
+definition (R12), as `if c then m C[a] else m C[b]`, with the proof that this equals the call. -/
+def liftArgumentIte? (d body : Expr) : MetaM (Option (Expr × Expr)) := do
+  unless body.isApp do return none
+  let arg ← unfoldSelections d body.appArg!
+  let some choice := arg.find? fun e => e.isAppOfArity ``ite 5 && !e.hasLooseBVars
+    | return none
+  let call := mkApp body.appFn! arg
+  let f ← withLocalDeclD `selected (← inferType choice) fun x => do
+    mkLambdaFVars #[x] ((← kabstract call choice).instantiate1 x)
+  let proof ← mkAppOptM ``apply_ite #[none, none, f, choice.getArg! 1,
+    choice.getArg! 2, choice.getArg! 3, choice.getArg! 4]
+  let some (_, _, rhs) := (← inferType proof).eq? | return none
+  let rhs := rhs.headBeta
+  let rhs ← if rhs.isAppOfArity ``ite 5 then
+      pure (mkAppN rhs.getAppFn (rhs.getAppArgs.modify 3 (·.headBeta) |>.modify 4 (·.headBeta)))
+    else pure rhs
+  let eq ← mkExpectedTypeHint (← mkEqSymm proof) (← mkEq rhs body)
+  return some (rhs, eq)
+
 /-- Lift returned selections through their constructor/application context. Only the listed
 equalities are used: arithmetic and method definitions are left for their existing rules. -/
 private def normalizePure? (d : Expr) (atoms : Array Expr) (body : Expr) :
@@ -1784,6 +1824,10 @@ private def normalizePure? (d : Expr) (atoms : Array Expr) (body : Expr) :
       e.isAppOfArity ``Nat.min 2 || e.isAppOfArity ``Nat.max 2 ||
       ((e.isAppOfArity ``Min.min 4 || e.isAppOfArity ``Max.max 4) &&
         (e.getArg! 0).isConstOf ``Nat)
+  -- A value computed by a definition with a selection inside (R12, `c.dest d` with an `if`),
+  -- when no selection is visible.
+  let body ← if (body.appArg!.find? interesting).isSome then pure body
+    else pure (mkApp body.appFn! (← unfoldSelections d body.appArg!))
   if (body.appArg!.find? interesting).isNone then return none
   -- Constants and already encoded words remain glue values, including inside a mixed result.
   -- Expanding their selections would introduce comparisons and stronger fit obligations.

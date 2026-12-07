@@ -193,4 +193,20 @@ example : Realizes .exact (fun d : (ℕ × ℕ) × ℕ => (pure (d.1.1 + d.2) : 
   unfold Fits
   omega
 
+/-! ## Call arguments computed by a definition with an `if` (R12) -/
+
+/-- An environment chosen by the parity of a counter, as a definition. -/
+def pick (a b d : ℕ) : ℕ × ℕ := if d % 2 = 0 then (a, b) else (b, a)
+
+/-- The definition is unfolded where it exposes a selection; the call is certified in both
+branches, and the parity test leaves its definedness and fit. -/
+example (m : ℕ × ℕ → Memory.Prog ℕ)
+    (hm : Realizes .exact m WordEncoding.encode WordEncoding.encode (fun _ _ _ => True)
+      (fun _ _ => 0)) :
+    Realizes .exact (fun d : ℕ × ℕ × ℕ => m (pick d.1 d.2.1 d.2.2))
+      WordEncoding.encode WordEncoding.encode (fun w _ _ => Fits w 2) (fun _ _ => 0) := by
+  realize [hm]
+  · decide
+  · exact h
+
 end CslibFrontierTests.WordRAMRealizeFriction

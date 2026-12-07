@@ -454,6 +454,11 @@ partial def tryRandCall (ctx : Ctx) (env : Env) (d : Expr) (atoms : Array Expr) 
       if let some o := output? then
         unless ← isDefEq o out.output do continue
       return some out
+    -- an argument selected by an `if`, possibly inside a definition (R12): one call per branch
+    if let some (rhs, eq) ← liftArgumentIte? d body then
+      let out ← realizeR ctx env (← mkLambdaFVars #[d] rhs) output?
+      let eq ← mkLambdaFVars #[d] eq
+      return some { out with proof := ← mkAppM ``RealizesRand.congr #[out.proof, eq] }
     -- compute the whole argument first, then call on the new live words
     let argTy ← inferType arg
     let M := (← whnfR (← inferType body)).appFn!
