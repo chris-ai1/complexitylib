@@ -275,25 +275,25 @@ theorem decodeBankRow_dest (x : Instance) {s t : Memory.State} {e : DestEnv} {j 
   rw [this]
   split_ifs with h0 <;> simp [h0]
 
-/-- **The destination loop.** The loop of `destLoopStep` over the destinations of a layer is
-coupled with `sampleCachedLayer`, given the facts about the current banks at every memory of the
-layer. -/
-theorem destLoop_refines (x : Instance) (params : SamplerParameters) (w : ℕ) (s : Memory.State)
-    (e : DestEnv) (count B depth : ℕ) (current : SampleBanks (Vector Bool x.states))
+/-- **The first destinations of a layer.** The loop of `destLoopStep` over the first `n`
+destinations is coupled with the first `n` steps of the fold of `sampleCachedLayer`, given the
+facts about the current banks at every memory of the layer. -/
+theorem destLoop_refines_upto (x : Instance) (params : SamplerParameters) (w : ℕ)
+    (s : Memory.State) (e : DestEnv) (count B depth : ℕ)
+    (current : SampleBanks (Vector Bool x.states))
     (hm : e.states = x.states) (hβ : params.batchSize = e.beta) (hγ : params.batches = e.gamma)
     (hcache : e.newCache + e.states * params.sampleCap ≤ e.newMeta)
     (hpre : ∀ j (hj : j < x.states), ∀ cnt ≤ params.sampleCap, ∀ t : Memory.State,
       t.frontier = s.frontier → (∀ a < s.frontier, ¬LayerWrites e count a → t.mem a = s.mem a) →
-      LayerPre x w e current.rows depth j cnt count B hj t) :
-    Refines w (randIterate destLoopStep (e, params.sampleCap) x.states (0, 0, current.total, 1))
-      s (sampleCachedLayer x params (some current) depth)
-      (LayerRel x s e count params.sampleCap current.total (B * (e.beta + 2 * count))
-        x.states) := by
-  rw [sampleCachedLayer_eq_loopSpec]
+      LayerPre x w e current.rows depth j cnt count B hj t) (n : ℕ) (hn : n ≤ x.states) :
+    Refines w (randIterate destLoopStep (e, params.sampleCap) n (0, 0, current.total, 1))
+      s (loopSpec (finStep (layerFoldStep x params current depth)) 0 n
+        (some ⟨#[], current.total⟩))
+      (LayerRel x s e count params.sampleCap current.total (B * (e.beta + 2 * count)) n) := by
   have := Refines.iterate (w := w) (body := destLoopStep) (d := (e, params.sampleCap))
     (finStep (layerFoldStep x params current depth))
     (LayerRel x s e count params.sampleCap current.total (B * (e.beta + 2 * count)))
-    x.states ?_ x.states 0
+    x.states ?_ n 0
     (some ⟨#[], current.total⟩) (0, 0, current.total, 1) s (by omega)
     ⟨rfl, rfl, rfl, rfl, Nat.zero_le _, rfl, (decodePrefix_zero ..).symm,
       fun _ h => absurd h (Nat.not_lt_zero _), fun _ h => absurd h (Nat.not_lt_zero _),
@@ -407,5 +407,24 @@ theorem destLoop_refines (x : Instance) (params : SamplerParameters) (w : ℕ) (
       refine Refines.pure ⟨rfl, rfl, htf'.trans htf, fun a ha => ?_⟩
       rw [hfr a (by omega) fun hw => by unfold DestWrites at hw; omega]
       exact hframe a (by rw [← htf]; omega) fun hw => by unfold LayerWrites at hw; omega
+
+
+/-- **The destination loop.** The loop of `destLoopStep` over the destinations of a layer is
+coupled with `sampleCachedLayer`, given the facts about the current banks at every memory of the
+layer. -/
+theorem destLoop_refines (x : Instance) (params : SamplerParameters) (w : ℕ) (s : Memory.State)
+    (e : DestEnv) (count B depth : ℕ) (current : SampleBanks (Vector Bool x.states))
+    (hm : e.states = x.states) (hβ : params.batchSize = e.beta) (hγ : params.batches = e.gamma)
+    (hcache : e.newCache + e.states * params.sampleCap ≤ e.newMeta)
+    (hpre : ∀ j (hj : j < x.states), ∀ cnt ≤ params.sampleCap, ∀ t : Memory.State,
+      t.frontier = s.frontier → (∀ a < s.frontier, ¬LayerWrites e count a → t.mem a = s.mem a) →
+      LayerPre x w e current.rows depth j cnt count B hj t) :
+    Refines w (randIterate destLoopStep (e, params.sampleCap) x.states (0, 0, current.total, 1))
+      s (sampleCachedLayer x params (some current) depth)
+      (LayerRel x s e count params.sampleCap current.total (B * (e.beta + 2 * count))
+        x.states) := by
+  rw [sampleCachedLayer_eq_loopSpec]
+  exact destLoop_refines_upto x params w s e count B depth current hm hβ hγ hcache hpre x.states
+    le_rfl
 
 end Cslib.Complexity.SharpNFA.Client

@@ -244,22 +244,36 @@ def LayerOut (x : Instance) (s : Memory.State) (e : DestEnv) (count cap tot₀ B
     ∀ a < s.frontier, ¬LayerWrites e count a →
       (a < e.wit ∨ e.wit + x.states * (2 * count) ≤ a) → t.mem a = s.mem a
 
-/-- **A layer.** From the current banks `cur` (with `count` samples), one layer is coupled with
-`sampleCachedLayer`. -/
-theorem layerRun_refines (x : Instance) (params : SamplerParameters) (w : ℕ) (s : Memory.State)
+/-- **The extensions of a layer.** After the extensions, the bank facts give the destinations'
+precondition at every memory of the destination loop; the extensions change only the witness
+rows and cost at most `2 * ((2 * m + 1) * m)` per sample. -/
+theorem layerRun_extensions (x : Instance) (params : SamplerParameters) (w : ℕ) (s : Memory.State)
     (e : DestEnv) (cols : Bool → ℕ) (oldCache live n d count B : ℕ)
     (cur : SampleBanks (Vector Bool x.states))
     (hL : LayerLayout x e cols oldCache live n d params.sampleCap s.frontier)
-    (hβ : params.batchSize = e.beta) (hγ : params.batches = e.gamma)
+    (hγ : params.batches = e.gamma)
     (hR : e.replicas = e.gamma * e.beta) (hβpos : 0 < e.beta)
     (hcount : count ≤ params.sampleCap) (hB : 1 ≤ B) (hfront : Fits w s.frontier)
     (hsf : Fits w (x.states + 1)) (hprod : Fits w (B * B * (e.beta + 2 * params.sampleCap)))
     (hcap : Fits w (3 * params.sampleCap + 1))
     (hbank : BankFacts x e.replicas count B cols live n oldCache e.oldMeta e.oldRates cur.rows
       s.mem) :
-    Refines w (layerRun ((e, oldCache, params.sampleCap), (count, cur.total, 1))) s
-      (sampleCachedLayer x params (some cur) d)
-      (LayerOut x s e count params.sampleCap cur.total (B * (e.beta + 2 * count))) := by
+    memoryCost (prepareExtensions ⟨x.states, cols false, cols true, oldCache, e.wit, count⟩) s ≤
+      2 * ((2 * x.states + 1) * x.states) * count ∧
+    (Memory.spec w).ValidHistory s ((Memory.spec w).clientHistory s
+      (prepareExtensions ⟨x.states, cols false, cols true, oldCache, e.wit, count⟩)) ∧
+    ((Memory.spec 0).clientState s
+      (prepareExtensions ⟨x.states, cols false, cols true, oldCache, e.wit, count⟩)).frontier =
+      s.frontier ∧
+    (∀ a < s.frontier, (a < e.wit ∨ e.wit + x.states * (2 * count) ≤ a) →
+      ((Memory.spec 0).clientState s
+        (prepareExtensions ⟨x.states, cols false, cols true, oldCache, e.wit, count⟩)).mem a =
+        s.mem a) ∧
+    ∀ j (hj : j < x.states), ∀ cnt ≤ params.sampleCap, ∀ t : Memory.State,
+      t.frontier = s.frontier → (∀ a < s.frontier, ¬LayerWrites e count a →
+        t.mem a = ((Memory.spec 0).clientState s
+          (prepareExtensions ⟨x.states, cols false, cols true, oldCache, e.wit, count⟩)).mem a) →
+      LayerPre x w e cur.rows d j cnt count B hj t := by
   have hm := hL.states
   have hF := hL.colF; have hT := hL.colT
   have h1 := hL.colF_le; have h2 := hL.colT_le; have h3 := hL.live_old
@@ -278,7 +292,7 @@ theorem layerRun_refines (x : Instance) (params : SamplerParameters) (w : ℕ) (
     (wit := e.wit) (count := count) (s := s)
     (by dsimp only [ExtensionFits]; exact ⟨by omega, by omega, by omega, by omega⟩) hfront
     (hcap.of_le (by omega)) hbank.columns
-  obtain ⟨hvh, -, hmod, -, hf1, hw1⟩ := framedTriple_iff_realization.mp hext.2
+  obtain ⟨hvh, hcost, hmod, -, hf1, hw1⟩ := framedTriple_iff_realization.mp hext.2
   set s₁ := (Memory.spec 0).clientState s
     (prepareExtensions ⟨x.states, cols false, cols true, oldCache, e.wit, count⟩) with hs₁
   have hkeep1 : ∀ a < s.frontier, (a < e.wit ∨ e.wit + x.states * (2 * count) ≤ a) →
@@ -289,11 +303,6 @@ theorem layerRun_refines (x : Instance) (params : SamplerParameters) (w : ℕ) (
     unfold BankRegion at ha
     unfold LayerWrites
     omega
-  dsimp only [layerRun]
-  simp only [one_ne_zero, ite_false]
-  rw [hm, ← hF, ← hT]
-  refine Refines.lift_bind hvh ?_
-  rw [← bind_pure (sampleCachedLayer x params (some cur) d)]
   have hpre : ∀ j (hj : j < x.states), ∀ cnt ≤ params.sampleCap, ∀ t : Memory.State,
       t.frontier = s₁.frontier → (∀ a < s₁.frontier, ¬LayerWrites e count a →
         t.mem a = s₁.mem a) → LayerPre x w e cur.rows d j cnt count B hj t := by
@@ -309,8 +318,49 @@ theorem layerRun_refines (x : Instance) (params : SamplerParameters) (w : ℕ) (
       (hcap.of_le (by omega)) hbank' (hw1.congr (fun a g1 g2 => hts a (by
         unfold BankRegion; omega)) fun a g1 g2 => ht a (by rw [hf1]; omega) (by
           unfold LayerWrites; omega))
+  refine ⟨hcost, hvh, hf1, hkeep1, fun j hj cnt hcnt t htf ht => hpre j hj cnt hcnt t
+    (htf.trans hf1.symm) (fun a ha hw => ht a (hf1 ▸ ha) hw)⟩
+
+/-- **A layer.** From the current banks `cur` (with `count` samples), one layer is coupled with
+`sampleCachedLayer`. -/
+theorem layerRun_refines (x : Instance) (params : SamplerParameters) (w : ℕ) (s : Memory.State)
+    (e : DestEnv) (cols : Bool → ℕ) (oldCache live n d count B : ℕ)
+    (cur : SampleBanks (Vector Bool x.states))
+    (hL : LayerLayout x e cols oldCache live n d params.sampleCap s.frontier)
+    (hβ : params.batchSize = e.beta) (hγ : params.batches = e.gamma)
+    (hR : e.replicas = e.gamma * e.beta) (hβpos : 0 < e.beta)
+    (hcount : count ≤ params.sampleCap) (hB : 1 ≤ B) (hfront : Fits w s.frontier)
+    (hsf : Fits w (x.states + 1)) (hprod : Fits w (B * B * (e.beta + 2 * params.sampleCap)))
+    (hcap : Fits w (3 * params.sampleCap + 1))
+    (hbank : BankFacts x e.replicas count B cols live n oldCache e.oldMeta e.oldRates cur.rows
+      s.mem) :
+    Refines w (layerRun ((e, oldCache, params.sampleCap), (count, cur.total, 1))) s
+      (sampleCachedLayer x params (some cur) d)
+      (LayerOut x s e count params.sampleCap cur.total (B * (e.beta + 2 * count))) := by
+  have hm := hL.states
+  have hF := hL.colF; have hT := hL.colT
+  obtain ⟨-, hvh, hf1, hkeep1, hpre⟩ := layerRun_extensions x params w s e cols oldCache live n d
+    count B cur hL hγ hR hβpos hcount hB hfront hsf hprod hcap hbank
+  set s₁ := (Memory.spec 0).clientState s
+    (prepareExtensions ⟨x.states, cols false, cols true, oldCache, e.wit, count⟩) with hs₁
+  have h1 := hL.colF_le; have h2 := hL.colT_le; have h3 := hL.live_old
+  have h4 := hL.oldCache_le; have h5 := hL.oldMeta_le; have h6 := hL.oldRates_le
+  have h7 := hL.wit_le; have h8 := hL.stage_le; have h9 := hL.stageMeta_le
+  have h10 := hL.totals_le; have h11 := hL.finish_lt; have h12 := hL.newCache_le
+  have h13 := hL.newMeta_le; have h14 := hL.newRates_le; have h15 := hL.live_new
+  have h16 := hL.oldCache_disj; have h17 := hL.oldMeta_disj; have h18 := hL.oldRates_disj
+  have hmc2 : x.states * (2 * count) ≤ x.states * (2 * params.sampleCap) :=
+    Nat.mul_le_mul_left _ (by omega)
+  have hmcap : x.states * params.sampleCap ≤ x.states * (3 * params.sampleCap) :=
+    Nat.mul_le_mul_left _ (by omega)
+  dsimp only [layerRun]
+  simp only [one_ne_zero, ite_false]
+  rw [hm, ← hF, ← hT]
+  refine Refines.lift_bind hvh ?_
+  rw [← bind_pure (sampleCachedLayer x params (some cur) d)]
   refine Refines.bind (destLoop_refines x params w s₁ e count B d cur hm hβ hγ
-    (by rw [hm]; omega) hpre) fun acc _ r t hrel => Refines.pure ?_
+    (by rw [hm]; omega) fun j hj cnt hcnt t htf ht => hpre j hj cnt hcnt t (htf.trans hf1)
+      fun a ha hw => ht a (hf1 ▸ ha) hw) fun acc _ r t hrel => Refines.pure ?_
   obtain ⟨j, cnt, tot, ok⟩ := r
   cases acc with
   | none =>
