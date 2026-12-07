@@ -9,6 +9,7 @@ module
 
 public import CslibFrontier.Computability.Complexity.Problems.SharpNFA.Client.RunCert
 public import CslibFrontier.Computability.Complexity.Problems.SharpNFA.Client.Arena
+public import CslibFrontier.Computability.Complexity.Problems.SharpNFA.Client.TimeBound
 import CslibFrontier.Tactic.RealizeRand
 import CslibFrontier.Foundations.Data.List.RowMajor
 
@@ -678,5 +679,126 @@ theorem countNFAClient_refines (x : Instance) (p t w : ℕ) (hn : 0 < x.length)
       omega))
   convert hO using 2
   all_goals first | exact hfront | rfl
+
+/-! ## The running time -/
+
+/-- **The running-time bound**: `n ^ 2 * m ^ 3 * p ^ 2 * clog (2 n m) * (t + 1)`. -/
+def cubicBound (x : Instance) (p t : ℕ) : ℕ :=
+  x.length ^ 2 * x.states ^ 3 * p ^ 2 * Nat.clog 2 (2 * x.length * x.states) * (t + 1)
+
+theorem clog_two_le_self (a : ℕ) : Nat.clog 2 a ≤ a :=
+  Nat.clog_le_of_le_pow (Nat.lt_two_pow_self).le
+
+theorem batches_le (x : Instance) (hn : 0 < x.length) :
+    8 * Nat.clog 2 (16 * (1 + x.length * x.states)) + 1 ≤
+      41 * Nat.clog 2 (2 * x.length * x.states) := by
+  have hm : 0 < x.states := x.start.pos
+  have hnm : 1 ≤ x.length * x.states := Nat.mul_le_mul hn hm
+  have e : 2 * x.length * x.states = 2 * (x.length * x.states) := Nat.mul_assoc _ _ _
+  have h1 : 1 ≤ Nat.clog 2 (2 * x.length * x.states) :=
+    Nat.clog_pos (by norm_num) (by rw [e]; omega)
+  have h2 : Nat.clog 2 (16 * (1 + x.length * x.states)) ≤
+      Nat.clog 2 (2 * x.length * x.states) + 4 := by
+    apply Nat.clog_le_of_le_pow
+    have := Nat.le_pow_clog (by norm_num : 1 < 2) (2 * x.length * x.states)
+    rw [pow_add]
+    omega
+  omega
+
+theorem keyLog_aux {n m p L2 G : ℕ} (hn : 0 < n) (hm : 0 < m) (hp : 0 < p) (hL2 : 0 < L2)
+    (hG : G ≤ 41 * L2) :
+    128 * (n + 1) * ((p + 1) * (p + 1)) +
+      2 * (32 * (128 * (n + 1) * ((p + 1) * (p + 1))) * G * (1 + n * m)) + 1 ≤
+      2 ^ (64 * (n + m + p + L2)) := by
+  have b1 := beta_le hn hp
+  have b2 := cap_le (m := m) hn hm hp hG
+  have P : n * (p * p) * L2 * (n * m) ≤ 2 ^ (2 * n + m + 2 * p + L2) := by
+    have h := Nat.mul_le_mul (Nat.mul_le_mul (Nat.mul_le_mul (Nat.lt_two_pow_self (n := n)).le
+      (Nat.mul_le_mul (Nat.lt_two_pow_self (n := p)).le (Nat.lt_two_pow_self (n := p)).le))
+      (Nat.lt_two_pow_self (n := L2)).le)
+      (Nat.mul_le_mul (Nat.lt_two_pow_self (n := n)).le (Nat.lt_two_pow_self (n := m)).le)
+    have e : 2 ^ (2 * n + m + 2 * p + L2) =
+        2 ^ n * (2 ^ p * 2 ^ p) * 2 ^ L2 * (2 ^ n * 2 ^ m) := by ring
+    rw [e]
+    exact h
+  have Q : n * (p * p) ≤ n * (p * p) * L2 * (n * m) := by
+    have : 1 ≤ L2 * (n * m) := Nat.mul_pos hL2 (Nat.mul_pos hn hm)
+    calc n * (p * p) = n * (p * p) * 1 := (Nat.mul_one _).symm
+      _ ≤ n * (p * p) * (L2 * (n * m)) := Nat.mul_le_mul_left _ this
+      _ = _ := by ring
+  have hE : 1 ≤ 2 ^ (2 * n + m + 2 * p + L2) := Nat.one_le_two_pow
+  calc _ ≤ 2 ^ 23 * 2 ^ (2 * n + m + 2 * p + L2) := by omega
+    _ = 2 ^ (23 + (2 * n + m + 2 * p + L2)) := (pow_add _ _ _).symm
+    _ ≤ 2 ^ (64 * (n + m + p + L2)) := Nat.pow_le_pow_right (by norm_num) (by omega)
+
+theorem keyLog_le (x : Instance) (p : ℕ) (hn : 0 < x.length) (hp : 0 < p) :
+    keyLog x p ≤ 64 * (x.length + x.states + p + Nat.clog 2 (2 * x.length * x.states)) := by
+  unfold keyLog
+  obtain ⟨hB, hG, hC⟩ := cubicParameters_eq x p
+  have hm : 0 < x.states := x.start.pos
+  rw [hC, hB, hG]
+  exact Nat.clog_le_of_le_pow (keyLog_aux hn hm hp (Nat.clog_pos (by norm_num)
+    (show 1 < 2 * x.length * x.states by
+      rw [Nat.mul_assoc]; have := Nat.mul_le_mul hn hm; omega)) (batches_le x hn))
+
+theorem topTime_le (x : Instance) (p t : ℕ) (hn : 0 < x.length) (hp : 0 < p) :
+    topTime (Memory.State.init (countNFAInput x p t)) ≤ 2 ^ 40 * cubicBound x p t := by
+  obtain ⟨e1, e2, e3, e4, e5, e6, -⟩ := init_header x p t
+  have hm : 0 < x.states := x.start.pos
+  have hnm : 1 ≤ x.length * x.states := Nat.mul_le_mul hn hm
+  have e2nm : 2 * x.length * x.states = 2 * (x.length * x.states) := Nat.mul_assoc _ _ _
+  have hL2 : 1 ≤ Nat.clog 2 (2 * x.length * x.states) :=
+    Nat.clog_pos (by norm_num) (by rw [e2nm]; omega)
+  have hL2le : Nat.clog 2 (2 * x.length * x.states) ≤ 2 * (x.length * x.states) := by
+    exact (clog_two_le_self (2 * x.length * x.states)).trans e2nm.le
+  have hG := batches_le x hn
+  have hCT := coreTime_arith (p := p) hn hm hp hL2 hL2le hG
+  have hCT' : ∀ c : CoreEnv, c.states = x.states →
+      c.replicas = (8 * Nat.clog 2 (16 * (1 + x.length * x.states)) + 1) *
+        (128 * (x.length + 1) * ((p + 1) * (p + 1))) →
+      c.gamma = 8 * Nat.clog 2 (16 * (1 + x.length * x.states)) + 1 →
+      c.cap = 32 * (128 * (x.length + 1) * ((p + 1) * (p + 1))) *
+        (8 * Nat.clog 2 (16 * (1 + x.length * x.states)) + 1) * (1 + x.length * x.states) →
+      coreTime c x.length + 3 ≤ 2 ^ 34 * (x.length ^ 2 * x.states ^ 3 * p ^ 2 *
+        Nat.clog 2 (2 * x.length * x.states)) := fun c h1 h2 h3 h4 => by
+    unfold coreTime coreLoopStep
+    rw [h1, h2, h3, h4]
+    exact hCT
+  have hX : 16 * (1 + x.length * x.states) + 6 +
+      (128 * (x.length + 1) * ((p + 1) * (p + 1)) + 2 *
+        (32 * (128 * (x.length + 1) * ((p + 1) * (p + 1))) *
+          (8 * Nat.clog 2 (16 * (1 + x.length * x.states)) + 1) * (1 + x.length * x.states)) +
+        1) + x.length + 1 ≤ 2 ^ 34 * (x.length ^ 2 * x.states ^ 3 * p ^ 2 *
+          Nat.clog 2 (2 * x.length * x.states)) := by
+    have b1 := beta_le hn hp
+    have b2 := cap_le (m := x.states) hn hm hp hG
+    set M := x.length ^ 2 * x.states ^ 3 * p ^ 2 * Nat.clog 2 (2 * x.length * x.states) with hM
+    have hMpos : 0 < M := by positivity
+    have d : ∀ u, u ∣ M → u ≤ M := fun u h => Nat.le_of_dvd hMpos h
+    have v1 : x.length * (p * p) * Nat.clog 2 (2 * x.length * x.states) *
+        (x.length * x.states) ≤ M := d _ ⟨x.states * x.states, by rw [hM]; ring⟩
+    have v2 : x.length * (p * p) ≤ M :=
+      d _ ⟨x.length * x.states ^ 3 * Nat.clog 2 (2 * x.length * x.states), by rw [hM]; ring⟩
+    have v3 : x.length * x.states ≤ M :=
+      d _ ⟨x.length * x.states ^ 2 * p ^ 2 * Nat.clog 2 (2 * x.length * x.states),
+        by rw [hM]; ring⟩
+    have v4 : x.length ≤ M :=
+      d _ ⟨x.length * x.states ^ 3 * p ^ 2 * Nat.clog 2 (2 * x.length * x.states),
+        by rw [hM]; ring⟩
+    omega
+  have hL := keyLog_le x p hn hp
+  unfold keyLog at hL
+  obtain ⟨hB, hGe, hC⟩ := cubicParameters_eq x p
+  rw [hC, hB, hGe] at hL
+  have hc := hCT' (arenaOfWords (arenaWords (topWords
+    (Memory.State.init (countNFAInput x p t))))).env
+    (by simp only [topWords, arenaOfWords, ArenaParams.env, e1])
+    (by simp only [topWords, arenaOfWords, ArenaParams.env, e1, e2, e5])
+    (by simp only [topWords, arenaOfWords, ArenaParams.env, e1, e2])
+    (by simp only [topWords, arenaOfWords, ArenaParams.env, e1, e2, e5])
+  simp only [topTime, topWords, keyTime, arenaWords, arenaTime_eq, outerTime, e1, e2, e3, e4, e5,
+    e6, cubicBound] at hc ⊢
+  have := time_arith (t := t) hn hm hp hL2 hL hc hX
+  omega
 
 end Cslib.Complexity.SharpNFA.Client
