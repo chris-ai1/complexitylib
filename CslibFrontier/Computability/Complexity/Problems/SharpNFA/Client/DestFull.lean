@@ -291,7 +291,6 @@ theorem realizes_finishLoop :
       restLen t.mem e.stageMeta (r + 1) e.replicas :=
     Finset.sum_congr rfl fun i hi => hmem' _ (by omega)
       (by have := (Finset.mem_Ico.mp hi).2; omega)
-  dsimp only
   rw [hrest, restLen_of_lt hrR]
   constructor <;> nlinarith
 
@@ -550,7 +549,6 @@ theorem realizes_destTail :
   all_goals
     obtain ⟨e, j, cnt, tot, pn, pd⟩ := d
     obtain ⟨count, B, v, prior, rfl, rfl, hP⟩ := h
-    try dsimp only
     obtain ⟨hgfits, hcost2, hmodg, hfr2, hvals⟩ := tail_groupTotals hP
     generalize (Memory.spec 0).clientState s
       (groupTotals (e.stageMeta + 1, e.beta, e.gamma, e.totals)) = t2 at hmodg hfr2 hvals ⊢

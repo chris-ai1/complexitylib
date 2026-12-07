@@ -322,7 +322,6 @@ theorem realizes_initMetaStep :
   all_goals
     obtain ⟨⟨bankMeta, lo, hi⟩, idx⟩ := d
     obtain ⟨h1, h2⟩ := h
-    dsimp only at *
     first | exact h1 | exact h2 | exact h1.of_le (by omega) | omega
 
 /-- The domain of `initCacheStep`. -/

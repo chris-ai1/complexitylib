@@ -128,7 +128,6 @@ theorem realizes_witnessRowStep :
   all_goals
     obtain ⟨⟨row, col, m, out⟩, j⟩ := d
     obtain ⟨h1, h2, h3, h4, h5⟩ := h
-    dsimp only at *
     have hfront := hmem.frontier_fits
     first
     | exact h3

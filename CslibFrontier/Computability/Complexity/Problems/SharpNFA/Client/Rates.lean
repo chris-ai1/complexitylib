@@ -305,7 +305,6 @@ theorem realizes_countStep :
   all_goals
     obtain ⟨⟨totals, c⟩, ⟨k, lt, le⟩⟩ := d
     obtain ⟨h1, h2, h3, h4⟩ := h
-    dsimp only at *
     first | exact h1 | exact h2 | exact h3 | exact h4
 
 /-- The `n` words at `base`, in order. -/
@@ -550,7 +549,6 @@ theorem realizes_groupStep :
   all_goals
     obtain ⟨⟨lens, beta, totals⟩, g⟩ := d
     obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
-    dsimp only at *
     first
     | exact h5 | exact h6 | exact h7
     | exact (sumLoop_spec h1 h2 le_rfl h3 h4).1

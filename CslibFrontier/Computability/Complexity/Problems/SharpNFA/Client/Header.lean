@@ -137,7 +137,6 @@ theorem clogF_iterate (X : ℕ) :
   | 0 => by simp
   | j + 1 => by
     rw [Function.iterate_succ_apply', clogF_iterate X j, clogF]
-    dsimp only
     by_cases hj : j < Nat.clog 2 X
     · have hp : 2 ^ j < X := (Nat.lt_clog_iff_pow_lt (by norm_num)).mp hj
       rw [min_eq_left hj.le, min_eq_left hj, ite_eq_left hp, pow_succ]
@@ -459,7 +458,6 @@ theorem iterationSafe_clog {w X : ℕ} {δ : Type} {d : δ} {body : δ × (ℕ �
   rw [hbody, clogStep_eq]
   refine ⟨hs _ _ ?_, ?_, ?_⟩
   · rw [ha, clogF_iterate]
-    dsimp only
     split_ifs with h
     exact ⟨hX.of_le (by omega), hX.of_le (by omega)⟩
   · simp only [client_simps]

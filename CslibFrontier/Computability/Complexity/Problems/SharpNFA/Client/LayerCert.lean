@@ -38,7 +38,6 @@ theorem realizes_destLoopStep :
   all_goals
     obtain ⟨⟨e, cap⟩, ⟨j, cnt, tot, ok⟩⟩ := d
     obtain ⟨hj, hd⟩ := h
-    dsimp only at *
   · exact hd hc
   · intro a s' _
     split_ifs
