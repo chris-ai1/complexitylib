@@ -13,6 +13,7 @@ public import CslibFrontier.Computability.WordRAM.Realization.Consequence
 public import CslibFrontier.Computability.WordRAM.Realization.QueryPaid
 public meta import Mathlib.Tactic.FunProp.Theorems
 public import CslibFrontier.Tactic.ProductAtoms
+public import CslibFrontier.Computability.WordRAM.Realization.ProgFrame
 
 /-!
 # The `realize` tactic
@@ -136,6 +137,11 @@ Zero work and definitionally matching budgets close automatically. Local method 
 are tried in context order; the remaining rule selection follows the client syntax, without
 searching for bounds. An unsupported form is reported with its subterm.
 
+`realize [certificate₁, …] using I₁, …` then proves the loop domains, in order, from
+invariants `Iᵢ j a s` indexed by the number of iterations done (`realize_using`): an `iterate`
+domain by `iterationSafe_of_invariant`, a `randIterate` reached-state domain by
+`forall_reached_of_inv`, leaving the invariant at the start and its preservation.
+
 `realize [certificate₁, …]` first adds the supplied proof terms as local facts in list order,
 then runs the same tactic. Existing local certificates retain priority. Scalar theorem parameters
 are inferred from the call and must be fixed before the runtime inputs; varying scalar arguments
@@ -156,7 +162,7 @@ interpreter's run. The kernel checks, locally at each form, that the rule's stat
   `realize.queryPaidCalls`,
   `realize.namedProjections`, `realize.hoistBranchGoals`, `realize.closeNumerals`,
   `realize.closeFromDomain`.
-* `realize`: the tactic.
+* `realize`: the tactic; `realize_using`: loop domains from invariants.
 
 `omega_products` (`CslibFrontier.Tactic.ProductAtoms`, imported here) closes the fit and budget
 goals whose values are wide products of earlier words, on which `omega` alone exceeds the maximum
@@ -2883,6 +2889,55 @@ macro_rules
     for certificate in certificates.getElems.reverse do
       script ← `(tactic| (have hcert := $certificate; $script))
     return script
+
+/-- `realize_using I₁, …` proves loop domains left by `realize` from invariants indexed by the
+number of iterations done: for each `Iᵢ` in turn, the first remaining goal that is the domain of
+a `randIterate` loop (`∀ j < n, ∀ b s', (b, s') ∈ (run (randIterate …) s).support → P b s'`) or
+of an `iterate` loop (`iterationSafe body safe w d n a s`) is reduced by
+`forall_reached_of_inv Iᵢ` (respectively `iterationSafe_of_invariant Iᵢ`) to the invariant at the
+start, its preservation by the body, and (for `randIterate`) the domain from the invariant. -/
+scoped syntax "realize_using " term,+ : tactic
+
+open Lean Elab Tactic in
+elab_rules : tactic
+  | `(tactic| realize_using $invs,*) => do
+    for inv in invs.getElems do
+      let gs ← getGoals
+      let mut done := false
+      for g in gs do
+        let attempt (tac : TacticM Unit) : TacticM Bool := do
+          let saved ← saveState
+          try
+            setGoals [g]
+            withoutRecover tac
+            let new ← getGoals
+            setGoals (gs.flatMap fun g' => if g' == g then new else [g'])
+            return true
+          catch _ =>
+            saved.restore
+            return false
+        -- by name: `RandomValid` is imported by the randomized entry, not here
+        let reached := mkIdent `Cslib.WordRAM.Realization.forall_reached_of_inv
+        if ← attempt (evalTactic (← `(tactic| refine $reached $inv _ ?_ ?_ ?_))) then
+          done := true
+          break
+        if (← instantiateMVars (← g.getType)).isAppOf ``Cslib.WordRAM.Realization.iterationSafe then
+          if ← attempt (evalTactic (← `(tactic|
+              refine Cslib.WordRAM.Realization.iterationSafe_of_invariant $inv ?_ ?_))) then
+            done := true
+            break
+      unless done do
+        throwError "realize: no loop domain left that the invariant{indentD inv} proves"
+
+/-- `realize [c₁, …] using I₁, …` runs `realize [c₁, …]`, then `realize_using I₁, …`: the loop
+domains, in order, from the invariants `Iᵢ : ℕ → σ → Memory.State → Prop` (iterations done,
+state, memory), which may mention the entry variables `w d s`. -/
+scoped syntax "realize" (" [" term,* "]")? " using " term,+ : tactic
+
+macro_rules
+  | `(tactic| realize $[[$certificates,*]]? using $invs,*) => do
+    let certificates := certificates.map (·.getElems) |>.getD #[]
+    `(tactic| (realize [$certificates,*]; realize_using $invs,*))
 
 /-- `realize [c₁, …] rewriting [r₁, …]` first rewrites the client, under its environment binder,
 with `simp only [r₁, …]`, and then runs `realize [c₁, …]`; the certificate list may be omitted.

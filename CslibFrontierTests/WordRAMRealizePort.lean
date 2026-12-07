@@ -9,7 +9,8 @@ import CslibFrontier.Tactic.RealizeRand
 /-! `realize` on the shapes reported in the last rounds of the #NFA sampler port: calls whose
 staged arguments the kernel compared by unfolding the callee (R15), computed words given by
 definitions or long `abbrev` chains (R16), equal-printing atoms in time goals (R13), and wide
-products and loop lemmas after `realize` (R17). -/
+products and loop lemmas after `realize` (R17), and loop domains from invariants
+(`realize … using I`). -/
 
 namespace CslibFrontierTests.WordRAMRealizePort
 
@@ -216,5 +217,46 @@ example (hloop : ∀ {w X n : ℕ} {s : Memory.State}, Fits w (2 ^ (n + 1)) →
   · exact h.1
   · exact h.1.of_le (by omega)
   · exact hloop h.2
+
+/-! ## Loop domains from invariants (`realize … using I`) -/
+
+/-- A sum of `fuel` coins in `[0, n]`. -/
+def coinTotal (n fuel : ℕ) : ProbOracleComp Memory.Op.Result ℕ :=
+  randIterate (fun x : ℕ × ℕ => do let c ← coinWord x.1; pure (x.2 + c)) n fuel 0
+
+/-- The reached-state domain of a `randIterate` loop from the invariant "after `j` iterations the
+sum is at most `j * n`": the goals are the invariant at the start, its preservation by every
+outcome of the body, and the body's domain from it (`forall_reached_of_inv`). -/
+example : RealizesRand .exact (fun d : ℕ × ℕ => coinTotal d.1 d.2) WordEncoding.encode
+    WordEncoding.encode (fun w d _ => Fits w (d.1 * d.2)) (fun d _ => d.2)
+    (fun d _ => d.2) := by
+  realize using fun j b _ => b ≤ j * d.1
+  · simp
+  · intro j a t ha b t' hm
+    obtain ⟨c, hc, hm⟩ := mem_support_run_coinWord_bind.mp hm
+    obtain ⟨rfl, -⟩ := mem_support_run_pure.mp hm
+    dsimp only at hc
+    rw [Nat.succ_mul]
+    omega
+  · intro j hj b s' hb i hi
+    refine h.of_le ?_
+    have := Nat.mul_le_mul_left d.1 (Nat.succ_le_of_lt hj)
+    rw [Nat.mul_comm j, Nat.mul_succ] at *
+    omega
+
+/-- The domain of an `iterate` loop from the invariant "after `k` iterations the state is `2 ^ k`
+and the memory is unchanged" (`iterationSafe_of_invariant`). -/
+example : Realizes .exact (fun d : ℕ × ℕ => iterate dblStep d.1 d.2 1) WordEncoding.encode
+      WordEncoding.encode (fun w d _ => Fits w (2 ^ (d.2 + 1)))
+      (fun d s => iterationWork dblStep (fun _ _ => 0) d.1 d.2 1 s) := by
+  realize [realizes_dblStep] using fun k a t => a = 2 ^ k ∧ t = s
+  · exact h.of_le (Nat.le_self_pow (by omega) _ |>.trans' (by omega))
+  · exact ⟨rfl, rfl⟩
+  · rintro k hk a t ⟨rfl, rfl⟩
+    refine ⟨h.of_le ?_, ?_, ?_⟩
+    · rw [← Nat.pow_succ']
+      exact Nat.pow_le_pow_right (by omega) (by omega)
+    · simp only [dblStep, client_simps, Nat.pow_succ']
+    · simp only [dblStep, client_simps]
 
 end CslibFrontierTests.WordRAMRealizePort

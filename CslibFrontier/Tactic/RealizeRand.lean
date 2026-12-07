@@ -47,6 +47,8 @@ environment, word-encoding and live-word conventions as the deterministic engine
   domain at every state reached before the cutoff) and grades (`iterationMax`) are stated for the
   client's own loop `randIterate step D`. `randWhile G step D n a` is the iteration of its guarded
   body for the whole cutoff (`randWhile_eq_randIterate`), so its time counts the cutoff.
+* `realize … using I` proves the reached-state domain of a `randIterate` loop from an invariant
+  `I j b s'` indexed by the iterations done (`forall_reached_of_inv`, R1).
 * A recursive client with the iteration equations is first restated as `randIterate` with
   `realize [...] rewriting [h]`, `h` its equation with `randIterate` (proved by induction).
 
