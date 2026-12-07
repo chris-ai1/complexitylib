@@ -206,4 +206,248 @@ theorem minimumFold_eq_cachedPredecessorRate (x : Instance) {R n depth live : �
   rw [hl, hF, hT, decodeBanks_getElem? x R mem cache bankMeta rates i.isLt]
   cases x.transition i false j <;> cases x.transition i true j <;> rfl
 
+/-! ## Upper median by rank counting
+
+The median of the `batches` group totals is selected by counting, for each total `c`, the totals
+below and up to `c`: `c` is the entry of rank `k` of the sorted list exactly when
+`#{< c} ≤ k < #{≤ c}`. This takes quadratically many reads in the number of totals, which is
+logarithmic in the instance size. -/
+
+/-! ### General helpers (candidates for `Mathlib.Data.List.Sort`) -/
+
+/-- In a sorted list, a down-closed predicate holds exactly on a prefix, whose length is the
+number of entries satisfying it. -/
+theorem sorted_getElem_iff_lt_countP {L : List ℕ} (hL : L.Pairwise (· ≤ ·)) {P : ℕ → Bool}
+    (hP : ∀ a b, a ≤ b → P b = true → P a = true) {i : ℕ} (hi : i < L.length) :
+    P L[i] = true ↔ i < L.countP P := by
+  induction L generalizing i with
+  | nil => exact absurd hi (Nat.not_lt_zero _)
+  | cons a L ih =>
+    obtain ⟨ha, hL⟩ := List.pairwise_cons.mp hL
+    by_cases hPa : P a = true
+    · rw [List.countP_cons_of_pos hPa]
+      cases i with
+      | zero => simp [hPa]
+      | succ i => simpa using ih hL (by simpa using hi)
+    · have hnone : ∀ b ∈ L, P b = false := fun b hb => by
+        cases h : P b
+        · rfl
+        · exact absurd (hP a b (ha b hb) h) hPa
+      rw [List.countP_cons_of_neg hPa, List.countP_eq_zero.mpr (fun b hb => by
+        simp [hnone b hb])]
+      cases i with
+      | zero => simpa using hPa
+      | succ i => simp [hnone _ (List.getElem_mem (by simpa using hi))]
+
+/-- The entry of rank `k` of the sorted list is the value `c` exactly when fewer than `k + 1`
+entries are below `c` and more than `k` are at most `c`. -/
+theorem mergeSort_getElem_eq_iff {l : List ℕ} {k : ℕ} (hk : k < l.length) (c : ℕ) :
+    (l.mergeSort (fun a b => decide (a ≤ b)))[k]'(by simpa using hk) = c ↔
+      l.countP (fun v => decide (v < c)) ≤ k ∧ k < l.countP (fun v => decide (v ≤ c)) := by
+  set L := l.mergeSort (fun a b => decide (a ≤ b))
+  have hperm : L.Perm l := List.mergeSort_perm l _
+  have hsorted : L.Pairwise (· ≤ ·) := by
+    simpa using List.pairwise_mergeSort' (fun a b : ℕ => a ≤ b) l
+  have hkL : k < L.length := by simpa [L] using hk
+  have hlt := sorted_getElem_iff_lt_countP hsorted (P := fun v => decide (v < c))
+    (fun a b hab h => by simp only [decide_eq_true_eq] at h ⊢; omega) hkL
+  have hle := sorted_getElem_iff_lt_countP hsorted (P := fun v => decide (v ≤ c))
+    (fun a b hab h => by simp only [decide_eq_true_eq] at h ⊢; omega) hkL
+  rw [hperm.countP_eq] at hlt hle
+  simp only [decide_eq_true_eq] at hlt hle
+  constructor
+  · intro h
+    rw [h] at hlt hle
+    exact ⟨Nat.le_of_not_lt fun h' => (lt_irrefl c) (hlt.mpr h'), hle.mp le_rfl⟩
+  · rintro ⟨h1, h2⟩
+    exact le_antisymm (hle.mpr h2) (Nat.le_of_not_lt fun h' => absurd (hlt.mp h') (by omega))
+
+/-! ### The selection client -/
+
+/-- Compare the total at `totals + k` with `c`, counting the totals below and up to `c`. -/
+def countStep : (ℕ × ℕ) × (ℕ × ℕ × ℕ) → Memory.Prog (ℕ × ℕ × ℕ)
+  | ((totals, c), (k, lt, le)) => do
+    let v ← Memory.read (totals + k)
+    if v < c then pure (k + 1, lt + 1, le + 1)
+    else if v = c then pure (k + 1, lt, le + 1) else pure (k + 1, lt, le)
+
+/-- Keep the total `c` at `totals + i` if it has rank `rank`. -/
+def selectStep : (ℕ × ℕ × ℕ) × (ℕ × ℕ) → Memory.Prog (ℕ × ℕ)
+  | ((totals, n, rank), (i, found)) => do
+    let c ← Memory.read (totals + i)
+    let r ← iterate countStep (totals, c) n (0, 0, 0)
+    if r.2.1 ≤ rank ∧ rank < r.2.2 then pure (i + 1, c) else pure (i + 1, found)
+
+/-- The upper median of the `n` totals at `totals`, or `0` if `n = 0`. -/
+def rankMedian : ℕ × ℕ → Memory.Prog ℕ
+  | (totals, n) => do
+    let r ← iterate selectStep (totals, n, n / 2) n (0, 0)
+    pure r.2
+
+theorem realizes_countStep :
+    Realizes .exact countStep WordEncoding.encode WordEncoding.encode
+      (fun w d _ => Fits w (d.1.1 + d.2.1) ∧ Fits w (d.2.1 + 1) ∧ Fits w (d.2.2.1 + 1) ∧
+        Fits w (d.2.2.2 + 1))
+      (fun _ _ => 0) := by
+  realize
+  all_goals
+    obtain ⟨⟨totals, c⟩, ⟨k, lt, le⟩⟩ := d
+    obtain ⟨h1, h2, h3, h4⟩ := h
+    dsimp only at *
+    first | exact h1 | exact h2 | exact h3 | exact h4
+
+/-- The `n` words at `base`, in order. -/
+def valuesAt (mem : ℕ → ℕ) (base n : ℕ) : List ℕ := (List.range n).map fun i => mem (base + i)
+
+theorem valuesAt_succ (mem : ℕ → ℕ) (base n : ℕ) :
+    valuesAt mem base (n + 1) = valuesAt mem base n ++ [mem (base + n)] := by
+  simp only [valuesAt, List.range_succ, List.map_append, List.map_cons, List.map_nil]
+
+theorem length_valuesAt (mem : ℕ → ℕ) (base n : ℕ) : (valuesAt mem base n).length = n := by
+  simp [valuesAt]
+
+/-- The counting scan reads each total once and returns both counts. -/
+theorem countLoop_spec {w totals n c : ℕ} {s : Memory.State} (h : totals + n ≤ s.frontier)
+    (hfront : Fits w s.frontier) :
+    iterationSafe countStep (fun w d _ => Fits w (d.1.1 + d.2.1) ∧ Fits w (d.2.1 + 1) ∧
+        Fits w (d.2.2.1 + 1) ∧ Fits w (d.2.2.2 + 1)) w (totals, c) n (0, 0, 0) s ∧
+    Memory.FramedTriple w s (iterate countStep (totals, c) n (0, 0, 0)) (1 * n) ∅ fun r t =>
+      r = (n, (valuesAt s.mem totals n).countP (fun v => decide (v < c)),
+        (valuesAt s.mem totals n).countP (fun v => decide (v ≤ c))) ∧ t = s := by
+  refine Memory.FramedTriple.iterate (a₀ := (0, 0, 0)) (fun k (a : ℕ × ℕ × ℕ) t => k ≤ n ∧
+      a = (k, (valuesAt s.mem totals k).countP (fun v => decide (v < c)),
+        (valuesAt s.mem totals k).countP (fun v => decide (v ≤ c))) ∧ t = s)
+    ⟨Nat.zero_le _, rfl, rfl⟩ (fun k hk a t ⟨_, ha, ht⟩ _ => ?_) fun a t ⟨_, ha, ht⟩ _ => ⟨ha, ht⟩
+  subst ha ht
+  have hlt := List.countP_le_length (p := fun v => decide (v < c)) (l := valuesAt t.mem totals k)
+  have hle := List.countP_le_length (p := fun v => decide (v ≤ c)) (l := valuesAt t.mem totals k)
+  rw [length_valuesAt] at hlt hle
+  refine ⟨by
+    dsimp only
+    exact ⟨hfront.of_le (by omega), hfront.of_le (by omega), hfront.of_le (by omega),
+      hfront.of_le (by omega)⟩, ?_⟩
+  dsimp only [countStep]
+  framed_triple
+  all_goals
+    refine ⟨hk, ?_, rfl⟩
+    simp only [valuesAt_succ, List.countP_append, List.countP_singleton]
+    split_ifs <;> simp_all <;> omega
+
+/-- The domain of `selectStep`. -/
+def SelectStepFits (w : ℕ) : (ℕ × ℕ × ℕ) × (ℕ × ℕ) → Memory.State → Prop
+  | ((totals, n, _), (i, _)), s => totals + n ≤ s.frontier ∧ i < n ∧ Fits w s.frontier
+
+theorem realizes_selectStep :
+    Realizes .exact selectStep WordEncoding.encode WordEncoding.encode SelectStepFits
+      (fun _ _ => 0) := by
+  realize [realizes_countStep]
+  all_goals
+    obtain ⟨⟨totals, n, rank⟩, ⟨i, found⟩⟩ := d
+    obtain ⟨h1, h2, h3⟩ := h
+    dsimp only at *
+    first
+    | exact h3.of_le (by omega)
+    | exact iterationSafe_imp (countLoop_spec h1 h3).1 (fun _ => rfl) fun _ _ h => h
+
+/-- The value kept by the selection scan over the first `k` totals. -/
+def selectFold (l : List ℕ) (v : ℕ → ℕ) (rank k : ℕ) : ℕ :=
+  (List.range k).foldl (fun f i =>
+    if l.countP (fun u => decide (u < v i)) ≤ rank ∧ rank < l.countP (fun u => decide (u ≤ v i))
+    then v i else f) 0
+
+theorem selectFold_succ (l : List ℕ) (v : ℕ → ℕ) (rank k : ℕ) :
+    selectFold l v rank (k + 1) =
+      if l.countP (fun u => decide (u < v k)) ≤ rank ∧
+          rank < l.countP (fun u => decide (u ≤ v k)) then v k
+      else selectFold l v rank k := by
+  simp only [selectFold, List.range_succ, List.foldl_append, List.foldl_cons, List.foldl_nil]
+
+/-- The selection scan reads `n + 1` words per total and keeps the total of rank `rank`. -/
+theorem selectLoop_spec {w totals n rank : ℕ} {s : Memory.State} (h : totals + n ≤ s.frontier)
+    (hfront : Fits w s.frontier) :
+    iterationSafe selectStep SelectStepFits w (totals, n, rank) n (0, 0) s ∧
+    Memory.FramedTriple w s (iterate selectStep (totals, n, rank) n (0, 0)) ((n + 1) * n) ∅
+      fun r t => r = (n, selectFold (valuesAt s.mem totals n) (fun i => s.mem (totals + i))
+        rank n) ∧ t = s := by
+  refine Memory.FramedTriple.iterate (a₀ := (0, 0)) (fun k (a : ℕ × ℕ) t => k ≤ n ∧
+      a = (k, selectFold (valuesAt s.mem totals n) (fun i => s.mem (totals + i)) rank k) ∧
+        t = s)
+    ⟨Nat.zero_le _, rfl, rfl⟩ (fun k hk a t ⟨_, ha, ht⟩ _ => ?_) fun a t ⟨_, ha, ht⟩ _ => ⟨ha, ht⟩
+  subst ha ht
+  refine ⟨⟨h, hk, hfront⟩, ?_⟩
+  have hc := (countLoop_spec (c := t.mem (totals + k)) h hfront).2
+  dsimp only [selectStep]
+  framed_triple
+  all_goals
+    refine ⟨hk, ?_, rfl⟩
+    rw [selectFold_succ]
+    simp_all
+
+/-- The kept value is the entry of rank `rank` of the sorted totals. -/
+theorem selectFold_eq (l : List ℕ) (v : ℕ → ℕ) (hv : ∀ i (hi : i < l.length), v i = l[i])
+    {rank : ℕ} (hrank : rank < l.length) :
+    selectFold l v rank l.length =
+      (l.mergeSort (fun a b => decide (a ≤ b)))[rank]'(by simpa using hrank) := by
+  set c := (l.mergeSort (fun a b => decide (a ≤ b)))[rank]'(by simpa using hrank)
+  have hmatch : ∀ i, l.countP (fun u => decide (u < v i)) ≤ rank ∧
+      rank < l.countP (fun u => decide (u ≤ v i)) → v i = c :=
+    fun i hi => ((mergeSort_getElem_eq_iff hrank _).mpr hi).symm
+  have hfold : ∀ k, selectFold l v rank k =
+      if ∃ i < k, l.countP (fun u => decide (u < v i)) ≤ rank ∧
+        rank < l.countP (fun u => decide (u ≤ v i)) then c else 0 := by
+    intro k
+    induction k with
+    | zero => simp [selectFold]
+    | succ k ih =>
+      rw [selectFold_succ, ih]
+      by_cases hk : l.countP (fun u => decide (u < v k)) ≤ rank ∧
+          rank < l.countP (fun u => decide (u ≤ v k))
+      · rw [ite_eq_left hk, hmatch k hk, ite_eq_left ⟨k, by omega, hk⟩]
+      · rw [ite_eq_right hk]
+        refine if_congr ⟨fun ⟨i, hi, h⟩ => ⟨i, by omega, h⟩, fun ⟨i, hi, h⟩ => ⟨i, ?_, h⟩⟩
+          rfl rfl
+        rcases Nat.lt_succ_iff_lt_or_eq.mp hi with hi | rfl
+        · exact hi
+        · exact absurd h hk
+  rw [hfold, ite_eq_left]
+  have hmem : c ∈ l := (List.mergeSort_perm l _).subset (List.getElem_mem _)
+  obtain ⟨i, hi, hci⟩ := List.getElem_of_mem hmem
+  refine ⟨i, hi, ?_⟩
+  rw [hv i hi, hci]
+  exact (mergeSort_getElem_eq_iff hrank c).mp rfl
+
+theorem realizes_rankMedian :
+    Realizes .exact rankMedian WordEncoding.encode WordEncoding.encode
+      (fun w d s => d.1 + d.2 ≤ s.frontier ∧ Fits w 2) (fun _ _ => 0) := by
+  realize [realizes_selectStep]
+  obtain ⟨totals, n⟩ := d
+  obtain ⟨h1, h2⟩ := h
+  exact iterationSafe_imp (selectLoop_spec (rank := n / 2) h1 hmem.frontier_fits).1
+    (fun _ => rfl) fun _ _ h => ⟨⟨by decide, h2⟩, h⟩
+
+/-- **The upper median.** `rankMedian (totals, n)` returns the upper median of the `n` totals
+at `totals`, in the form used by `sampleCachedState_eq`, and changes nothing. -/
+theorem rankMedian_spec {w totals n : ℕ} {s : Memory.State} (h : totals + n ≤ s.frontier)
+    (hfront : Fits w s.frontier) :
+    Memory.FramedTriple w s (rankMedian (totals, n)) ((n + 1) * n) ∅ fun r t =>
+      r = (((valuesAt s.mem totals n).mergeSort (fun a b => decide (a ≤ b)))[
+        (valuesAt s.mem totals n).length / 2]?.getD 0) ∧ t = s := by
+  dsimp only [rankMedian]
+  refine Memory.FramedTriple.call_eq (selectLoop_spec (rank := n / 2) h hfront).2 subset_rfl
+    (c₂ := 0) (Memory.FramedTriple.pure ⟨?_, rfl⟩)
+  dsimp only
+  rw [length_valuesAt]
+  rcases Nat.eq_zero_or_pos n with rfl | hn
+  · simp [valuesAt, selectFold]
+  have hlen := length_valuesAt s.mem totals n
+  have hv : ∀ i (hi : i < (valuesAt s.mem totals n).length),
+      s.mem (totals + i) = (valuesAt s.mem totals n)[i] := fun i hi => by simp [valuesAt]
+  have := selectFold_eq (valuesAt s.mem totals n) (fun i => s.mem (totals + i)) hv
+    (rank := n / 2) (by omega)
+  calc selectFold (valuesAt s.mem totals n) (fun i => s.mem (totals + i)) (n / 2) n
+      = selectFold (valuesAt s.mem totals n) (fun i => s.mem (totals + i)) (n / 2)
+          (valuesAt s.mem totals n).length := by rw [hlen]
+    _ = _ := this
+    _ = _ := by rw [List.getElem?_eq_getElem, Option.getD_some]
+
 end Cslib.Complexity.SharpNFA.Client
