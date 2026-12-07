@@ -352,7 +352,7 @@ partial def encodingAtoms (enc x : Expr) (l : Nat) : MetaM (Array Expr) := do
   for _ in [0:8] do
     if e.isAppOfArity ``Function.Embedding.trans 5 then break
     if let some e' ← unfoldProjInst? e then e := e'.headBeta; continue
-    if e.getAppFn.isConstOf ``appendWords then
+    if e.getAppFn.isConst then
       if let some e' ← unfoldDefinition? e then e := e'.headBeta; continue
     let e' ← whnfR e
     if e' == e then break
@@ -372,6 +372,14 @@ partial def encodingAtoms (enc x : Expr) (l : Nat) : MetaM (Array Expr) := do
           let a₁ ← encodingAtoms e₁ (← whnf (← mkAppM ``Prod.fst #[x])) l₁
           let a₂ ← encodingAtoms e₂ (← whnf (← mkAppM ``Prod.snd #[x])) l₂
           return some (a₁ ++ a₂)) then
+        return r
+    -- an encoding through a tuple of fields (`word_enc_structure`): the atoms of the tuple's
+    -- encoding at the tuple of the fields of `x`
+    if !f.isAppOfArity ``Function.Embedding.prodMap 6 then
+      if let some r ← tryBacktrack? (do
+          let y ← whnf (← mkAppM ``DFunLike.coe #[f, x])
+          unless y.isAppOfArity ``Prod.mk 4 do return none
+          return some (← encodingAtoms g y l)) then
         return r
   (Array.range l).mapM fun j => do
     whnf (mkApp (← mkAppM ``DFunLike.coe #[enc, x]) (← finLit l j))
