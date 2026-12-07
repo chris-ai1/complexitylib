@@ -614,14 +614,18 @@ private partial def analyze (B : Expr) (atoms : Array Expr) (d e : Expr) : MetaM
   if e' != e then return ← analyze B atoms d e'
   -- a definition (`keys m`, `(ArenaParams.mk …).keys`): its body (R16); recursive definitions
   -- unfold to a recursor or `match`, which is reported below
+  let fail : MetaM GNode := throwError "realize: cannot compute{indentExpr e}\nfrom the live \
+    words{indentD (MessageData.joinSep (atoms.toList.map fun a => m!"{a}") ", ")}"
   if let some c := e.getAppFn.constName? then
-    unless isInstanceCore (← getEnv) c do
+    let env ← getEnv
+    unless isInstanceCore env c || env.isProjectionFn c do
       if let some e' ← withTransparency .default (unfoldDefinition? e) then
         let e' := e'.headBeta
         if !(e'.find? fun s => s.isConstOf c).isSome then
-          return ← analyze B atoms d e'
-  throwError "realize: cannot compute{indentExpr e}\nfrom the live words{indentD
-    (MessageData.joinSep (atoms.toList.map fun a => m!"{a}") ", ")}"
+          -- an unsupported body is reported as the definition's application
+          if let some g ← tryBacktrack? (do return some (← analyze B atoms d e')) then
+            return g
+  fail
 
 /-- A glue node numbered in depth-first order, with its value over the word vector. -/
 private inductive ANode
