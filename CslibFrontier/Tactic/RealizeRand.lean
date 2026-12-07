@@ -62,7 +62,8 @@ leaves, combined by sums, `pathMax`, `Finset.sup` over coin ranges, `if`, and
 
 After composition, `realize` introduces `w d s hwords hmem hv h`: the width, the environment,
 the memory, the input fits, memory well-formedness, the client's admissibility
-(`DemonicValid`) and the goal's domain. It splits the generated domain into goals, then leaves
+(`DemonicValid`) and the goal's domain. It splits the generated domain into goals, stated with
+named projections of the environment (`etaContractStructures`), then leaves
 the comparison of the generated time and `rand` budget with the requested ones (closed when
 they agree definitionally).
 
@@ -495,6 +496,10 @@ def elabRealizeRand : TacticM Unit := withMainContext do
   setGoals [gs]
   evalTactic (← `(tactic| try simp only [true_and, and_true, and_self, Nat.add_zero]))
   let domain ← (← getGoals).flatMapM fun g => liftMetaM (splitDomain g)
+  -- state the goals with named projections and without re-assembled structures, as the user's
+  -- hypotheses are
+  let domain ← domain.mapM fun g => g.withContext do
+    g.replaceTargetDefEq (← etaContractStructures (← instantiateMVars (← g.getType)))
   let mut kept : Array MVarId := #[]
   for g in domain do
     let t ← instantiateMVars (← g.getType)
