@@ -253,6 +253,13 @@ theorem ArenaParams.keys_le_recs (a : ArenaParams) : a.keys + a.reps ≤ a.recs 
     ArenaParams.live]
   omega
 
+theorem cubicParameters_eq (x : Instance) (p : ℕ) :
+    (cubicParameters x p).batchSize = 128 * (x.length + 1) * ((p + 1) * (p + 1)) ∧
+    (cubicParameters x p).batches = 8 * Nat.clog 2 (16 * (1 + x.length * x.states)) + 1 ∧
+    (cubicParameters x p).sampleCap = 32 * (cubicParameters x p).batchSize *
+      (cubicParameters x p).batches * (1 + x.length * x.states) := by
+  simp [cubicParameters, sq]
+
 /-- The binary logarithm of the key digits: `2 ^ keyLog x p > β + 2 * cap`. -/
 def keyLog (x : Instance) (p : ℕ) : ℕ :=
   Nat.clog 2 ((cubicParameters x p).batchSize + 2 * (cubicParameters x p).sampleCap + 1)
@@ -302,11 +309,15 @@ theorem rate_lt_keyBase (x : Instance) (p : ℕ) (hn : 0 < x.length) :
 theorem one_le_keyBase (x : Instance) (p : ℕ) : 1 ≤ keyBase x p :=
   Nat.one_le_pow _ _ (Nat.one_le_two_pow)
 
-/-- **The domain of the arena** on the input of an instance. -/
-theorem arenaFits_init (x : Instance) (p t w : ℕ) (hn : 0 < x.length)
+/-- The layout and word facts of the arena of an instance. -/
+theorem outerHyp_init (x : Instance) (p t w : ℕ) (hn : 0 < x.length)
     (hw : countNFAWidth x p t ≤ w) :
-    ArenaFits w (clientWords x p t) (Memory.State.init (countNFAInput x p t)) := by
-  rw [arenaFits_iff]
+    CoreLayout x (cubicParameters x p) w (arenaOfWords (clientWords x p t)).env
+      (inputCols x.states) (arenaOfWords (clientWords x p t)).scratch
+      (arenaOfWords (clientWords x p t)).size ∧
+    Fits w (arenaOfWords (clientWords x p t)).size ∧
+    Fits w ((arenaOfWords (clientWords x p t)).size + 3 +
+      5 * (x.length * keyLog x p) * (3 + 3 * (8 * t + 1))) := by
   have hm : 0 < x.states := x.start.pos
   have hβ : 0 < (cubicParameters x p).batchSize := by simp only [cubicParameters]; positivity
   have hS := ArenaParams.size_eq (arenaOfWords (clientWords x p t))
@@ -314,24 +325,34 @@ theorem arenaFits_init (x : Instance) (p t w : ℕ) (hn : 0 < x.length)
       5 * (x.length * keyLog x p) * (3 + 3 * (8 * t + 1)) := rfl
   have F : ∀ v, v ≤ (arenaOfWords (clientWords x p t)).size → Fits w v := fun v hv =>
     fits_of_le_outerBound hw (by omega)
+  have hfit := fits_of_le_outerBound hw hB.ge
   rw [hS] at F
   simp only [arenaOfWords, clientWords] at hS F
   have h1 : x.length + 1 ≤ x.states * (x.length + 1) := Nat.le_mul_of_pos_left _ hm
   have h2 : 3 * (cubicParameters x p).sampleCap ≤
       x.states * (3 * (cubicParameters x p).sampleCap) := Nat.le_mul_of_pos_left _ hm
-  have h3 : x.states ≤ x.states * x.states := Nat.le_mul_of_pos_left _ hm
   have hK := rate_lt_keyBase x p hn
   have hK1 := one_le_keyBase x p
   have hkb := fits_keyBase (t := t) hw
+  refine ⟨?_, F _ hS.le, hfit⟩
+  refine arena_coreLayout x (cubicParameters x p) w (8 * t + 1) _ hβ le_rfl (F _ hS.le)
+    (F _ (by omega)) (hkb.of_le ?_) (F _ (by omega)) (F _ (by omega))
+  have := Nat.pow_le_pow_left hK.le 2
+  rw [← pow_mul, Nat.mul_comm x.length 2] at this
+  exact this.trans (Nat.pow_le_pow_right hK1 (show 2 ≤ 5 by norm_num))
+
+/-- **The domain of the arena** on the input of an instance. -/
+theorem arenaFits_init (x : Instance) (p t w : ℕ) (hn : 0 < x.length)
+    (hw : countNFAWidth x p t ≤ w) :
+    ArenaFits w (clientWords x p t) (Memory.State.init (countNFAInput x p t)) := by
+  rw [arenaFits_iff]
+  obtain ⟨hlay, hS, hfit⟩ := outerHyp_init x p t w hn hw
+  have hm : 0 < x.states := x.start.pos
   have hkr := ArenaParams.keys_le_recs (arenaOfWords (clientWords x p t))
-  refine ⟨hm, (init_header x p t).2.2.2.2.2.2, F _ hS.le, x, cubicParameters x p,
-    inputCols x.states, rfl, rfl, rfl, ?_, input_columns x p t, ?_, ?_, le_refl _, hK, hkb, hkr,
-    le_refl _, (keyBase_pow_five x p).le, Nat.succ_pos _, fits_of_le_outerBound hw le_rfl⟩
-  · refine arena_coreLayout x (cubicParameters x p) w (8 * t + 1) _ hβ le_rfl (F _ hS.le)
-      (F _ (by omega)) (hkb.of_le ?_) (F _ (by omega)) (F _ (by omega))
-    have := Nat.pow_le_pow_left hK.le 2
-    rw [← pow_mul, Nat.mul_comm x.length 2] at this
-    exact this.trans (Nat.pow_le_pow_right hK1 (show 2 ≤ 5 by norm_num))
+  refine ⟨hm, (init_header x p t).2.2.2.2.2.2, hS, x, cubicParameters x p,
+    inputCols x.states, rfl, rfl, rfl, hlay, input_columns x p t, ?_, ?_, le_refl _,
+    rate_lt_keyBase x p hn, fits_keyBase hw, hkr, le_refl _, (keyBase_pow_five x p).le,
+    Nat.succ_pos _, hfit⟩
   · change 7 + x.states * x.states ≤ 7 + 2 * (x.states * x.states)
     omega
   · change 7 + x.states * x.states + x.states * x.states ≤ 7 + 2 * (x.states * x.states)
@@ -381,6 +402,39 @@ theorem replicas_le_outerBound (x : Instance) (p t : ℕ) :
   unfold outerBound
   simp only [arenaOfWords, clientWords] at hS ⊢
   omega
+
+theorem columnWords_le_one (x : Instance) (b : Bool) : ∀ v ∈ columnWords x b, v ≤ 1 := by
+  intro v hv
+  simp only [columnWords, List.mem_flatMap, List.mem_ofFn] at hv
+  obtain ⟨_, -, i, rfl⟩ := hv
+  split_ifs <;> omega
+
+/-- The input of an instance fits at the required width. -/
+theorem inputFits_init {x : Instance} {p t w : ℕ} (hw : countNFAWidth x p t ≤ w) :
+    InputFits w (countNFAInput x p t) ∧ Fits w ((countNFAInput x p t).length + 1) := by
+  have hS := ArenaParams.size_eq (arenaOfWords (clientWords x p t))
+  have hm : 0 < x.states := x.start.pos
+  have hb := two_rate_le_outerBound x p t
+  obtain ⟨hB, -, -⟩ := cubicParameters_eq x p
+  have h1 : x.length + 1 ≤ x.states * (x.length + 1) := Nat.le_mul_of_pos_left _ hm
+  have h3 : x.states ≤ x.states * x.states := Nat.le_mul_of_pos_left _ hm
+  have hp1 : p + 1 ≤ (p + 1) * (p + 1) := Nat.le_mul_of_pos_left _ (by omega)
+  have hp2 : (p + 1) * (p + 1) ≤ 128 * (x.length + 1) * ((p + 1) * (p + 1)) :=
+    Nat.le_mul_of_pos_left _ (by positivity)
+  have hO : (arenaOfWords (clientWords x p t)).size ≤ outerBound x p t := by
+    unfold outerBound; omega
+  simp only [arenaOfWords, clientWords] at hS hO
+  have hs := x.start.isLt
+  have ha := x.accept.isLt
+  have F := fun v (hv : v ≤ outerBound x p t) => fits_of_le_outerBound hw hv
+  refine ⟨⟨F _ ?_, fun v hv => F _ ?_⟩, F _ ?_⟩
+  · rw [length_countNFAInput]; omega
+  · simp only [countNFAInput, List.mem_append, List.mem_cons, List.not_mem_nil, or_false] at hv
+    rcases hv with ((rfl | rfl | rfl | rfl | rfl | rfl) | hv) | hv
+    all_goals first
+      | omega
+      | have := columnWords_le_one x _ v hv; omega
+  · rw [length_countNFAInput]; omega
 
 /-- The logarithm loop stays below twice its argument. -/
 theorem iterationSafe_clog {w X : ℕ} {δ : Type} {d : δ} {body : δ × (ℕ × ℕ) → Memory.Prog (ℕ × ℕ)}
@@ -494,13 +548,6 @@ def topWords (s : Memory.State) : ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ 
 def topTime (s : Memory.State) : ℕ :=
   16 * (1 + s.mem 2 * s.mem 1) + 6 + keyTime (topWords s)
 
-theorem cubicParameters_eq (x : Instance) (p : ℕ) :
-    (cubicParameters x p).batchSize = 128 * (x.length + 1) * ((p + 1) * (p + 1)) ∧
-    (cubicParameters x p).batches = 8 * Nat.clog 2 (16 * (1 + x.length * x.states)) + 1 ∧
-    (cubicParameters x p).sampleCap = 32 * (cubicParameters x p).batchSize *
-      (cubicParameters x p).batches * (1 + x.length * x.states) := by
-  simp [cubicParameters, sq]
-
 theorem realizes_countNFAClient :
     RealizesRand .exact countNFAClient WordEncoding.encode WordEncoding.encode TopFits
       (fun _ s => topTime s) (fun _ s => topTime s) := by
@@ -562,5 +609,74 @@ theorem realizes_countNFAClient :
     generalize 128 * (x.length + 1) * ((p + 1) * (p + 1)) = B at *
   all_goals with_reducible refine F _ ?_; omega
 
+
+/-- **The sampler as a coupling.** On the input of an instance of positive length, at a width
+of at least `countNFAWidth`, `countNFAClient` is coupled with `8 * t + 1` cached core runs; its
+output decodes (in base `keyBase x p`) to their upper median. -/
+theorem countNFAClient_refines (x : Instance) (p t w : ℕ) (hn : 0 < x.length)
+    (hw : countNFAWidth x p t ≤ w) :
+    Refines w (countNFAClient ()) (Memory.State.init (countNFAInput x p t))
+      (((List.range (8 * t + 1)).mapM fun _ => runCachedCoreRate x (cubicParameters x p)) >>=
+        Pure.pure) fun v o => decodeEstimate (keyBase x p) o.1 = medianValue v := by
+  obtain ⟨e1, e2, e3, e4, e5, e6, hfr⟩ := init_header x p t
+  have hm : 0 < x.states := x.start.pos
+  have hR : ∀ a ≤ 6, a < (Memory.State.init (countNFAInput x p t)).frontier := fun a ha => by
+    rw [hfr]; omega
+  dsimp only [countNFAClient]
+  refine Refines.lift_bind ⟨hR _ (by norm_num), trivial⟩ ?_
+  rw [clientResult_read, clientState_read, e1]
+  refine Refines.lift_bind ⟨hR _ (by norm_num), trivial⟩ ?_
+  rw [clientResult_read, clientState_read, e2]
+  refine Refines.lift_bind ⟨hR _ (by norm_num), trivial⟩ ?_
+  rw [clientResult_read, clientState_read, e3]
+  refine Refines.lift_bind ⟨hR _ (by norm_num), trivial⟩ ?_
+  rw [clientResult_read, clientState_read, e4]
+  refine Refines.lift_bind ⟨hR _ (by norm_num), trivial⟩ ?_
+  rw [clientResult_read, clientState_read, e5]
+  refine Refines.lift_bind ⟨hR _ (by norm_num), trivial⟩ ?_
+  rw [clientResult_read, clientState_read, e6, iterate_clogStep]
+  refine Refines.lift_bind trivial ?_
+  simp only [client_simps, pure_bind]
+  dsimp only [keyRun]
+  rw [iterate_clogStep]
+  refine Refines.lift_bind trivial ?_
+  simp only [client_simps]
+  rw [iterate_powStep]
+  refine Refines.lift_bind trivial ?_
+  simp only [client_simps, pure_bind]
+  obtain ⟨hB, hG, hC⟩ := cubicParameters_eq x p
+  rw [← hB, ← hG, ← hC]
+  change Refines w (arenaRun (clientWords x p t)) _ _ _
+  obtain ⟨hlay, hS, hfit⟩ := outerHyp_init x p t w hn hw
+  have hwf : Memory.WellFormed w
+      ⟨(Memory.State.init (countNFAInput x p t)).mem, (arenaOfWords (clientWords x p t)).size⟩ :=
+    ⟨hS, (Memory.wellFormed_init (inputFits_init hw).1 (inputFits_init hw).2).mem_fits⟩
+  have hfront : (Memory.State.init (countNFAInput x p t)).frontier +
+      ((arenaOfWords (clientWords x p t)).recs + 3 * (arenaOfWords (clientWords x p t)).reps -
+        (arenaOfWords (clientWords x p t)).keys) = (arenaOfWords (clientWords x p t)).size := by
+    have h1 := (arenaOfWords (clientWords x p t)).keys_le_recs
+    have h2 := (arenaOfWords (clientWords x p t)).recs_eq
+    rw [hfr]
+    change 7 + 2 * (x.states * x.states) + (_ - (7 + 2 * (x.states * x.states))) = _
+    change 7 + 2 * (x.states * x.states) + _ ≤ _ at h1
+    omega
+  dsimp only [arenaRun]
+  simp only [pure_bind]
+  refine Refines.lift_bind ⟨(show Fits w _ from hS.of_le (le_of_eq hfront)), trivial⟩ ?_
+  rw [clientState_allocDirty]
+  have hO := outerRun_refines x (cubicParameters x p) w
+    ⟨(Memory.State.init (countNFAInput x p t)).mem, (arenaOfWords (clientWords x p t)).size⟩
+    _ _ _ _ (keyBase x p) _ (8 * t + 1) (5 * (x.length * keyLog x p)) hlay (input_columns x p t)
+    hwf (by change 7 + x.states * x.states ≤ 7 + 2 * (x.states * x.states); omega)
+    (by change 7 + x.states * x.states + x.states * x.states ≤ 7 + 2 * (x.states * x.states)
+        omega) le_rfl (rate_lt_keyBase x p hn) (fits_keyBase hw)
+    (arenaOfWords (clientWords x p t)).keys_le_recs (arenaOfWords (clientWords x p t)).recs_eq.le
+    (keyBase_pow_five x p).le (Nat.succ_pos _) (hfit.of_le (by
+      have : 5 * (x.length * keyLog x p) * (2 + 3 * (8 * t + 1)) ≤
+          5 * (x.length * keyLog x p) * (3 + 3 * (8 * t + 1)) := Nat.mul_le_mul_left _ (by omega)
+      dsimp only
+      omega))
+  convert hO using 2
+  all_goals first | exact hfront | rfl
 
 end Cslib.Complexity.SharpNFA.Client
