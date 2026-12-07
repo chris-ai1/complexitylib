@@ -152,4 +152,45 @@ example {w base n : ℕ} {s : Memory.State} (hb : base + n ≤ s.frontier) :
   refine FramedTriple.read_bind_le (c₁ := 0) (by omega) (FramedTriple.pure ⟨?_, rfl⟩) le_rfl
   simp [valuesAt, List.range_succ]
 
+/-! ## Omega-facing goals (F1, R7, R9, L3): the projection normal form -/
+
+/-- Two words of an argument record. -/
+structure Pair where
+  /-- The first word. -/
+  lo : ℕ
+  /-- The second word. -/
+  hi : ℕ
+
+/-- R7/L3: `proj_nf` unfolds a let-bound structure, reduces the projections of literals and
+names numeric projections, so that `omega` sees one atom per field. -/
+example (e : Pair) (j : ℕ) (h : e.hi + j < 10) : True := by
+  let se : Pair := ⟨e.hi + 1, j⟩
+  have h₁ : se.lo + se.hi < 11 := by
+    proj_nf
+    omega
+  have h₂ : (e.lo, (se.hi, e.hi)).2.1 = j := by
+    proj_nf
+    rfl
+  trivial
+
+/-- R9: a `match` on a structure (as a domain by pattern matching unfolds) is reduced to named
+projections; `omega` then combines it with a hypothesis about `e.hi`. -/
+example (e : Pair) (h : match e with | ⟨_, b⟩ => b < 3) (h' : 1 ≤ e.hi) : e.hi + e.hi < 6 := by
+  proj_nf at h ⊢
+  omega
+
+/-- The domain of a sum over a tuple environment, by pattern matching. -/
+def SumFits (w : ℕ) : (ℕ × ℕ) × ℕ → Memory.State → Prop
+  | ((a, _), j), _ => a + j < 2 ^ w
+
+/-- F1/F7: the goal and the unfolded domain state the same named projections, so `omega` closes
+the fit goal without destructuring the environment. -/
+example : Realizes .exact (fun d : (ℕ × ℕ) × ℕ => (pure (d.1.1 + d.2) : Memory.Prog ℕ))
+    WordEncoding.encode WordEncoding.encode
+    (fun w d s => match d with | ((a, _), j) => a + j < 2 ^ w ∧ SumFits w d s)
+    (fun _ _ => 0) := by
+  realize
+  unfold Fits
+  omega
+
 end CslibFrontierTests.WordRAMRealizeFriction
