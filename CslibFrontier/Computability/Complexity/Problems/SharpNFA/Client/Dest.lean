@@ -87,6 +87,42 @@ word_enc_structure destEnvWords : DestEnv where
 
 instance : WordEncoding DestEnv := ⟨17, destEnvWords⟩
 
+/-- The words of the finishing loop. -/
+structure FinEnv where
+  /-- The number of states. -/
+  states : ℕ
+  /-- The number of replicas. -/
+  replicas : ℕ
+  /-- The witness rows. -/
+  wit : ℕ
+  /-- The staged tags. -/
+  stage : ℕ
+  /-- The staged slices. -/
+  stageMeta : ℕ
+  /-- The retained tags of one slice. -/
+  finish : ℕ
+  /-- The cache rows of the next layer. -/
+  newCache : ℕ
+  /-- The bank metadata of the next layer. -/
+  newMeta : ℕ
+
+/-- Word encoding of `FinEnv`. -/
+word_enc_structure finEnvWords : FinEnv where
+  states : wordWords,
+  replicas : wordWords,
+  wit : wordWords,
+  stage : wordWords,
+  stageMeta : wordWords,
+  finish : wordWords,
+  newCache : wordWords,
+  newMeta : wordWords
+
+instance : WordEncoding FinEnv := ⟨8, finEnvWords⟩
+
+/-- The words of the finishing loop of a destination step. -/
+def DestEnv.fin (e : DestEnv) : FinEnv :=
+  ⟨e.states, e.replicas, e.wit, e.stage, e.stageMeta, e.finish, e.newCache, e.newMeta⟩
+
 /-- Stage replica `r` after cursor `c` and record its slice. -/
 def destStageStep : (StageEnv × ℕ × ℕ × ℕ × ℕ) × (ℕ × ℕ) → Rand (ℕ × ℕ)
   | ((e, R, rates, bankMeta, stageMeta), (r, c)) => do
@@ -97,7 +133,7 @@ def destStageStep : (StageEnv × ℕ × ℕ × ℕ × ℕ) × (ℕ × ℕ) → R
 
 /-- Thin the staged slice of replica `r` at the updated rate, copy the retained rows after the
 `cnt` rows of the next cache, and record the new bank. -/
-def destFinishStep : (DestEnv × ℕ × ℕ × ℕ × ℕ × ℕ) × (ℕ × ℕ × ℕ) → Rand (ℕ × ℕ × ℕ)
+def destFinishStep : (FinEnv × ℕ × ℕ × ℕ × ℕ × ℕ) × (ℕ × ℕ × ℕ) → Rand (ℕ × ℕ × ℕ)
   | ((e, j, nn, nd, pn, pd), (r, cnt, tot)) => do
     let first ← OracleComp.liftRight (Memory.read (e.stageMeta + 2 * r))
     let len ← OracleComp.liftRight (Memory.read (e.stageMeta + 2 * r + 1))
@@ -120,7 +156,7 @@ def destination : DestEnv × ℕ × ℕ × ℕ → Rand (ℕ × ℕ)
     let next ← OracleComp.liftRight (rateUpdate (prior.1, prior.2, e.beta, middle))
     OracleComp.liftRight (Memory.write (e.newRates + 2 * j) next.1)
     OracleComp.liftRight (Memory.write (e.newRates + 2 * j + 1) next.2)
-    let fin ← randIterate destFinishStep (e, j, next.1, next.2, prior.1, prior.2) e.replicas
+    let fin ← randIterate destFinishStep (e.fin, j, next.1, next.2, prior.1, prior.2) e.replicas
       (0, cnt, tot)
     Pure.pure (fin.2.1, fin.2.2)
 
@@ -342,7 +378,7 @@ theorem finishLoop_refines (w : ℕ) (s : Memory.State) (e : DestEnv) (j : ℕ) 
     (hnc : e.newCache + e.states * (cnt0 + 2 * count) ≤ e.newMeta)
     (hnm : e.newMeta + 2 * (e.replicas * j + e.replicas) ≤ e.wit)
     (hcount : Fits w (cnt0 + 2 * count)) :
-    Refines w (randIterate destFinishStep (e, j, next.num, next.den, prior.num, prior.den)
+    Refines w (randIterate destFinishStep (e.fin, j, next.num, next.den, prior.num, prior.den)
         e.replicas (0, cnt0, tot0)) s
       ((List.range e.replicas).mapM fun r =>
         normalize next.value ((v.getD r []).map fun tag => (tag, prior.value)))
@@ -378,7 +414,7 @@ theorem finishLoop_refines (w : ℕ) (s : Memory.State) (e : DestEnv) (j : ℕ) 
     have hkk : kk < v[k'].length := by simpa using h₁
     simp only [List.getElem_map, List.getElem_range]
     rw [hslice kk hkk]
-  dsimp only [destFinishStep]
+  dsimp only [destFinishStep, DestEnv.fin]
   refine Refines.lift_bind ⟨show e.stageMeta + 2 * k' < t.frontier by omega, trivial⟩ ?_
   refine Refines.lift_bind ⟨show e.stageMeta + 2 * k' + 1 < t.frontier by omega, trivial⟩ ?_
   change Refines w (finishSlice (e.stage + t.mem (e.stageMeta + 2 * k'),
