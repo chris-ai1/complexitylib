@@ -79,9 +79,13 @@ the sample cap `cap`:
    the upper median by binary radix passes of `countingSortProg` (`medianKey_spec`,
    `Client.Radix`, `Client.Median`); and the whole estimator, whose decoded output has the law of
    `estimate` (`outerRun_law`, `Client.Outer`). `Client.Arena` places all regions after the input
-   and checks the layout hypotheses. Still missing: reading the header and computing the
-   parameters, the certificates of the composite clients (the destination step and everything
-   that carries its environment), and the cost assembly with `layers_cost_le`.
+   and checks the layout hypotheses.
+6. Certificates of the composite clients: the whole destination step with amortized staging and
+   finishing loops (`realizes_destination`, `Client.DestFull`), the destination loop step, one
+   layer and one step of the core loop (`realizes_destLoopStep`, `realizes_layerRun`,
+   `realizes_coreStep`, `Client.LayerCert`). Still missing: the core loop charged along the
+   layer potential, the core run, the repetitions and the median, reading the header and
+   computing the parameters, and the headline.
 
 The coins of the thinning phases draw `u` uniform below `q.num * p.den` and keep a candidate
 when `u < p.num * q.den`; this is `ProbComp.bernoulliRat (p.value / q.value)` in law
