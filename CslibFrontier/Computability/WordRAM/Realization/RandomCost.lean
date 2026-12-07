@@ -172,6 +172,16 @@ continuation's worst case at its outcome. -/
     randCalls (p >>= q) s = pathCost 1 (fun _ _ => 0) p (fun a => randCalls (q a)) s :=
   pathCost_bind p q _ s
 
+/-- A zero grade maximized over a finite set is zero. -/
+@[simp, client_simps] theorem finset_sup_zero {ι : Type} (t : Finset ι) :
+    (t.sup fun _ => (0 : ℕ)) = 0 :=
+  Finset.sup_bot t
+
+/-- A constant maximized over a nonempty range is that constant. -/
+@[simp, client_simps] theorem finset_sup_range_succ_const (n K : ℕ) :
+    ((Finset.range (n + 1)).sup fun _ => K) = K :=
+  Finset.sup_const ⟨0, Finset.mem_range.mpr (Nat.succ_pos n)⟩ K
+
 /-- A lifted deterministic client follows its one path: the history's charges, then `g` at the
 interpreter's answer and final memory. -/
 theorem pathCost_liftRight (p : Memory.Prog α) (g : α → Memory.State → ℕ) (s : Memory.State) :

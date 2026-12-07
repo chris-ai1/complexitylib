@@ -42,6 +42,8 @@ counts the cutoff rather than the iterations actually run.
 
 * `RealizesRand.iterate`: one uniform body certificate realizes a runtime-bounded loop.
 * `RealizesRand.iterateMax`: the same with canonical per-iteration budgets.
+* `iterationMax_le`: a bound on the grade bounds its iteration maximum.
+* `randIterate_inv`: an iteration-indexed invariant of the reached states.
 * `randIterate_congr`, `randWhile_eq_randIterate`: transport of loops.
 
 The rule is original infrastructure over the existing native loop and `ExecRandLaw`.
@@ -207,6 +209,27 @@ theorem randIterate_congr {ε : Type} (body : δ × σ → ProbOracleComp Memory
     rw [h]
     exact congrArg _ (funext ih)
 
+/-- **Reached states.** An invariant indexed by the number of iterations, established at the
+start and preserved by every supported body outcome, holds at every supported loop outcome. -/
+theorem randIterate_inv {w : ℕ} {body : δ × σ → ProbOracleComp Memory.Op.Result σ} {d : δ}
+    (I : ℕ → σ → Memory.State → Prop)
+    (hstep : ∀ j a s, I j a s → ∀ b s',
+      (b, s') ∈ ((Memory.spec w).toRandomized.withCoins.run (body (d, a)) s).support →
+        I (j + 1) b s') :
+    ∀ (n : ℕ) (j : ℕ) (a : σ) (s : Memory.State), I j a s → ∀ b s',
+      (b, s') ∈ ((Memory.spec w).toRandomized.withCoins.run (randIterate body d n a) s).support →
+        I (j + n) b s'
+  | 0, j, a, s, h, b, s', hm => by
+    obtain ⟨rfl, rfl⟩ := Prod.mk.inj ((PMF.mem_support_pure_iff _ _).mp hm)
+    exact h
+  | n + 1, j, a, s, h, b, s', hm => by
+    change (b, s') ∈ ((Memory.spec w).toRandomized.withCoins.run
+      (body (d, a) >>= randIterate body d n) s).support at hm
+    rw [RandomizedSpec.run_bind, PMF.mem_support_bind_iff] at hm
+    obtain ⟨⟨c, t⟩, hc, hm⟩ := hm
+    have := randIterate_inv I hstep n (j + 1) c t (hstep j a s h c t hc) b s' hm
+    rwa [Nat.add_right_comm, Nat.add_assoc] at this
+
 /-- The largest value of `g` at the states reached after fewer than `fuel` iterations. -/
 def iterationMax (body : δ × σ → ProbOracleComp Memory.Op.Result σ)
     (g : δ × σ → Memory.State → ℕ) (d : δ) (fuel : ℕ) (a : σ) (s : Memory.State) : ℕ :=
@@ -220,6 +243,12 @@ iteration. -/
   refine Finset.sup_le fun j _ => ?_
   rw [pathMax_const]
 
+/-- A grade bounded everywhere bounds its iteration maximum. -/
+theorem iterationMax_le {body : δ × σ → ProbOracleComp Memory.Op.Result σ}
+    {g : δ × σ → Memory.State → ℕ} {K : ℕ} (h : ∀ x s, g x s ≤ K) (d : δ) (fuel : ℕ) (a : σ)
+    (s : Memory.State) : iterationMax body g d fuel a s ≤ K :=
+  Finset.sup_le fun j _ => (pathCost_mono (fun b t => h (d, b) t) s).trans_eq (pathMax_const _ _ _)
+
 namespace RealizesRand
 
 /-- **Loops with canonical budgets.** The per-iteration time and `rand` budgets are the
@@ -228,17 +257,17 @@ theorem iterateMax (input : δ ↪ (Fin k → ℕ)) (output : σ ↪ (Fin l → 
     {body : δ × σ → ProbOracleComp Memory.Op.Result σ}
     {safe : ℕ → δ × σ → Memory.State → Prop} {time calls : δ × σ → Memory.State → ℕ}
     (h : RealizesRand .exact body (appendWords input output) output safe time calls) :
-    RealizesRand .exact (fun ((d, a), fuel) => randIterate body d fuel a)
+    RealizesRand .exact (fun x : (δ × σ) × ℕ => randIterate body x.1.1 x.2 x.1.2)
       (((appendWords input output).prodMap (Equiv.funUnique (Fin 1) ℕ).symm.toEmbedding).trans
         (Fin.appendEquiv (k + l) 1).toEmbedding) output
-      (fun w ((d, a), fuel) s => ∀ j < fuel, ∀ b s',
-        (b, s') ∈ ((Memory.spec w).toRandomized.withCoins.run (randIterate body d j a) s).support →
-          safe w (d, b) s')
-      (fun ((d, a), fuel) s => fuel * (iterationMax body time d fuel a s + 1))
-      (fun ((d, a), fuel) s => fuel * iterationMax body calls d fuel a s) :=
+      (fun w x s => ∀ j < x.2, ∀ b s', (b, s') ∈
+        ((Memory.spec w).toRandomized.withCoins.run (randIterate body x.1.1 j x.1.2) s).support →
+          safe w (x.1.1, b) s')
+      (fun x s => x.2 * (iterationMax body time x.1.1 x.2 x.1.2 s + 1))
+      (fun x s => x.2 * iterationMax body calls x.1.1 x.2 x.1.2 s) :=
   (iterate input output (loop := randIterate body) (fun _ _ => rfl) (fun _ _ _ => rfl)
-    (fun ((d, a), fuel) s => iterationMax body time d fuel a s)
-    (fun ((d, a), fuel) s => iterationMax body calls d fuel a s) h).consequence
+    (fun x s => iterationMax body time x.1.1 x.2 x.1.2 s)
+    (fun x s => iterationMax body calls x.1.1 x.2 x.1.2 s) h).consequence
     fun _ ⟨⟨d, a⟩, _⟩ s _ _ hs => ⟨fun j hj b s' hm => ⟨hs j hj b s' hm,
       (le_pathMax (g := fun b => time (d, b)) hm).trans
         (Finset.le_sup (f := fun j => pathMax (randIterate body d j a) (fun b => time (d, b)) s)

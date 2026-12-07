@@ -2363,7 +2363,12 @@ scoped syntax "realize" (" with " ident)? : tactic
 
 open Lean Elab Tactic Cslib.Tactic.Realize in
 elab_rules : tactic
-  | `(tactic| realize $[with $hv:ident]?) =>
+  | `(tactic| realize $[with $hv:ident]?) => withMainContext do
+    -- Other judgments (`RealizesBounded`, `RealizesRand`) extend this syntax.
+    let target ← instantiateMVars (← Meta.whnfR (← (← getMainGoal).getType))
+    if target.isAppOfArity ``Cslib.WordRAM.Realization.RealizesBounded 10 ||
+        target.isAppOfArity `Cslib.WordRAM.Realization.RealizesRand 11 then
+      throwUnsupportedSyntax
     elabRealize unboundedCombinators (hv.map (·.getId))
 
 /-- Supply method, scalar-glue or `1 ≤ memoryCost` facts before running `realize`. -/

@@ -42,7 +42,8 @@ canonical cost to compare with: every certificate's time dominates it up to the 
 * `RealizesRand.bindMax`, `RealizesRand.bind_of_run`, `RealizesRand.bind_coinWord`,
   `RealizesRand.bind_liftRight`: sequencing with canonical budgets.
 * `RealizesRand.coinWord`: a coin over a live word, as `coinWord`.
-* `run_liftRight_eq`, `mem_support_run_coinWord`: closed forms of the runs that the rules use.
+* `run_liftRight_eq`, `run_pure_eq`, `mem_support_run_coinWord`,
+  `mem_support_run_coinWord_bind`, `mem_support_run_pure`: closed forms of runs and supports.
 
 The rules are original derived infrastructure over `RealizesRand`.
 -/
@@ -80,6 +81,46 @@ theorem mem_support_run_coinWord {w n a : ℕ} {s s' : Memory.State} :
     exact ⟨Nat.lt_succ_iff.mp c.isLt, rfl⟩
   · rintro ⟨ha, rfl⟩
     exact ⟨⟨a, Nat.lt_succ_of_le ha⟩, by simp, rfl⟩
+
+/-- The outcomes after a coin are the continuation's outcomes at some word `i ≤ n`. -/
+theorem mem_support_run_coinWord_bind {w n : ℕ} {k : ℕ → ProbOracleComp Memory.Op.Result α}
+    {s s' : Memory.State} {b : α} :
+    (b, s') ∈ ((Memory.spec w).toRandomized.withCoins.run (coinWord n >>= k) s).support ↔
+      ∃ i ≤ n, (b, s') ∈ ((Memory.spec w).toRandomized.withCoins.run (k i) s).support := by
+  rw [RandomizedSpec.run_bind, PMF.mem_support_bind_iff]
+  constructor
+  · rintro ⟨⟨i, t⟩, hi, hm⟩
+    obtain ⟨hle, rfl⟩ := mem_support_run_coinWord.mp hi
+    exact ⟨i, hle, hm⟩
+  · rintro ⟨i, hi, hm⟩
+    exact ⟨(i, s), mem_support_run_coinWord.mpr ⟨hi, rfl⟩, hm⟩
+
+/-- The outcome of a returned value. -/
+@[simp] theorem mem_support_run_pure {w : ℕ} {a b : α} {s s' : Memory.State} :
+    (b, s') ∈ ((Memory.spec w).toRandomized.withCoins.run
+      (pure a : ProbOracleComp Memory.Op.Result α) s).support ↔ b = a ∧ s' = s := by
+  rw [run_pure_eq, PMF.mem_support_pure_iff, Prod.mk.injEq]
+
+namespace Realizes
+
+variable {p : δ → Memory.Prog α} {input : δ ↪ (Fin k → ℕ)} {output : α ↪ (Fin l → ℕ)}
+  {safe : ℕ → δ → Memory.State → Prop}
+
+/-- A deterministic certificate without local work, as a randomized one whose time is the
+memory charge. -/
+theorem toRand₀ (h : Realizes B p input output safe (fun _ _ => 0)) :
+    RealizesRand B (fun d => OracleComp.liftRight (p d)) input output safe
+      (fun d s => memoryCost (p d) s) (fun _ _ => 0) :=
+  h.toRand
+
+/-- A certified returned value, as a randomized client with no time and no coin. -/
+theorem toRandPure {f : δ → α}
+    (h : Realizes B (fun d => (pure (f d) : Memory.Prog α)) input output safe (fun _ _ => 0)) :
+    RealizesRand B (fun d => (pure (f d) : ProbOracleComp Memory.Op.Result α)) input output safe
+      (fun _ _ => 0) (fun _ _ => 0) :=
+  h.toRand
+
+end Realizes
 
 namespace RealizesRand
 
@@ -146,6 +187,18 @@ theorem coinWord (input : δ ↪ (Fin k → ℕ)) (i : Fin k) :
       (Equiv.funUnique (Fin 1) ℕ).symm.toEmbedding (fun _ _ _ => True)
       (fun _ _ => 1) (fun _ _ => 1) :=
   coin input i
+
+/-- A coin over a live word, with its constant time absorbed. -/
+theorem coinWord₀ (input : δ ↪ (Fin k → ℕ)) (i : Fin k) :
+    RealizesRand B (fun d => Realization.coinWord (input d i)) input
+      (Equiv.funUnique (Fin 1) ℕ).symm.toEmbedding (fun _ _ _ => True)
+      (fun _ _ => 0) (fun _ _ => 1) :=
+  (coinWord input i).mono_mul 1 fun _ _ => le_rfl
+
+/-- Absorb one unit of fixed control into the exchange factor. -/
+theorem drop_one (h : RealizesRand B p input output safe (fun d s => time d s + 1) calls) :
+    RealizesRand B p input output safe time calls :=
+  h.mono_mul 2 fun _ _ => by omega
 
 section Bind
 
