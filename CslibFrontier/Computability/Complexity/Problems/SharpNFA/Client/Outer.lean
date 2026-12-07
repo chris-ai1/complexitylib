@@ -141,7 +141,7 @@ theorem outerRun_law (x : Instance) (params : SamplerParameters) (w : ℕ) (s : 
     (hbfit : Fits w (base ^ 5)) (hrecs : keys + reps ≤ recs)
     (hrin : recs + 3 * reps ≤ s.frontier) (hpass : base ^ 5 ≤ 2 ^ passes) (hreps : 0 < reps)
     (hfit : Fits w (s.frontier + passes * (2 + 3 * reps))) :
-    Valid w (outerRun (c, x.length, x.start.val, x.accept.val, scratch, keys, base, recs, reps,
+    RandValid w (outerRun (c, x.length, x.start.val, x.accept.val, scratch, keys, base, recs, reps,
         passes)) s ∧
       (runAt w (outerRun (c, x.length, x.start.val, x.accept.val, scratch, keys, base, recs, reps,
         passes)) s).map (fun o => decodeEstimate base o.1) =

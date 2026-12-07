@@ -8,6 +8,7 @@ module
 -- upstream: candidate
 
 public import CslibFrontier.Computability.Complexity.Problems.SharpNFA.Client.Thin
+public import CslibFrontier.Computability.WordRAM.Realization.RandomValid
 import CslibFrontier.Probability.PMF.Bind
 import CslibFrontier.Probability.PMF.Map
 
@@ -45,61 +46,13 @@ open Cslib.DataStructure Cslib.WordRAM Cslib.WordRAM.Realization
 
 variable {α β γ σ : Type} {w : ℕ}
 
-/-- Admissibility of a client with coins at word size `w` from memory `s`. -/
-abbrev Valid (w : ℕ) (p : Rand α) (s : Memory.State) : Prop :=
-  (Memory.spec w).toRandomized.withCoins.toSpec.DemonicValid s p
-
 /-- The admissible client `p` from `s` is coupled with `P` through `R`. -/
 def Refines (w : ℕ) (p : Rand α) (s : Memory.State) (P : ProbComp β)
     (R : β → α × Memory.State → Prop) : Prop :=
-  Valid w p s ∧ ∃ μ : PMF (β × (α × Memory.State)), μ.map Prod.fst = ProbComp.eval P ∧
+  RandValid w p s ∧ ∃ μ : PMF (β × (α × Memory.State)), μ.map Prod.fst = ProbComp.eval P ∧
     μ.map Prod.snd = runAt w p s ∧ ∀ x ∈ μ.support, R x.1 x.2
 
-/-! ## Admissibility -/
-
-theorem valid_bind {p : Rand α} {k : α → Rand β} {s : Memory.State} (hp : Valid w p s)
-    (hk : ∀ a s', (a, s') ∈ (runAt w p s).support → Valid w (k a) s') :
-    Valid w (p >>= k) s :=
-  StateTransitionSpec.DemonicValid.bind hp fun a s' _ hrun =>
-    hk a s' (RandomizedSpec.mem_support_run_of_clientRun
-      (D := (Memory.spec w).toRandomized.withCoins) hrun)
-
-theorem valid_pure (a : α) (s : Memory.State) : Valid w (Pure.pure a) s := .pure _ _
-
-theorem valid_coinWord_bind {n : ℕ} {k : ℕ → Rand α} {s : Memory.State}
-    (hk : ∀ i ≤ n, Valid w (k i) s) : Valid w (coinWord n >>= k) s := by
-  rw [coinWord, bind_map_left]
-  exact RandomizedSpec.demonicValid_sample_bind fun i => hk i.val (Nat.lt_succ_iff.mp i.isLt)
-
-theorem valid_liftRight_bind {q : Memory.Prog γ} {k : γ → Rand α} {s : Memory.State}
-    (hq : (Memory.spec w).ValidHistory s ((Memory.spec w).clientHistory s q))
-    (hk : Valid w (k ((Memory.spec 0).clientResult s q)) ((Memory.spec 0).clientState s q)) :
-    Valid w (OracleComp.liftRight q >>= k) s :=
-  valid_bind (RandomizedSpec.demonicValid_liftRight
-    (StateTransitionSpec.toRandomized_demonicValid_of_validHistory hq)) fun a s' h => by
-    rw [runAt_lift, PMF.support_pure, Set.mem_singleton_iff] at h
-    obtain ⟨rfl, rfl⟩ := Prod.mk.inj h
-    exact hk
-
-theorem valid_read_bind {a : ℕ} {k : ℕ → Rand α} {s : Memory.State} (ha : a < s.frontier)
-    (hk : Valid w (k (s.mem a)) s) : Valid w (OracleComp.liftRight (Memory.read a) >>= k) s :=
-  valid_liftRight_bind ⟨ha, trivial⟩ hk
-
-theorem valid_write_bind {a v : ℕ} {k : Unit → Rand α} {s : Memory.State} (ha : a < s.frontier)
-    (hv : Fits w v) (hk : Valid w (k ()) ⟨Function.update s.mem a v, s.frontier⟩) :
-    Valid w (OracleComp.liftRight (Memory.write a v) >>= k) s :=
-  valid_liftRight_bind ⟨⟨ha, hv⟩, trivial⟩ hk
-
-/-- A loop is admissible when an iteration-indexed invariant gives each iteration's
-admissibility and is kept by its reached outcomes. -/
-theorem valid_randIterate {δ : Type} {body : δ × σ → Rand σ} {d : δ}
-    (I : ℕ → σ → Memory.State → Prop) (N : ℕ)
-    (h : ∀ j < N, ∀ a s, I j a s → Valid w (body (d, a)) s ∧
-      ∀ b s', (b, s') ∈ (runAt w (body (d, a)) s).support → I (j + 1) b s') :
-    ∀ n j a s, j + n ≤ N → I j a s → Valid w (randIterate body d n a) s
-  | 0, _, a, s, _, _ => valid_pure a s
-  | n + 1, j, a, s, hn, hI => valid_bind (h j (by omega) a s hI).1 fun b s' hb =>
-      valid_randIterate I N h n (j + 1) b s' (by omega) ((h j (by omega) a s hI).2 b s' hb)
+/-! ## Reached states -/
 
 /-- An invariant kept by every admissible step holds at every reached state. -/
 theorem RandomizedSpec.inv_of_mem_support' {D : RandomizedSpec} (I : D.State → Prop)
@@ -116,7 +69,7 @@ theorem RandomizedSpec.inv_of_mem_support' {D : RandomizedSpec} (I : D.State →
 
 /-- Every reached memory of an admissible client keeps word fit. -/
 theorem wellFormed_of_mem_support {p : Rand α} {s s' : Memory.State} {a : α}
-    (hv : Valid w p s) (hwf : Memory.WellFormed w s) (h : (a, s') ∈ (runAt w p s).support) :
+    (hv : RandValid w p s) (hwf : Memory.WellFormed w s) (h : (a, s') ∈ (runAt w p s).support) :
     Memory.WellFormed w s' := by
   refine RandomizedSpec.inv_of_mem_support' (Memory.WellFormed w) ?_ hv hwf h
   intro t o ht hvo r t' hr
@@ -249,7 +202,7 @@ theorem lift_bind {q : Memory.Prog γ} {k : γ → Rand α}
 
 /-- A thinning law of an admissible client is a coupling with its `normalize`. -/
 theorem of_thinLaw {rho : ℚ} {L : List (ℕ × ℚ)} {out : List ℕ → α × Memory.State}
-    (hv : Valid w p s) (h : ThinLaw w p s rho L out) :
+    (hv : RandValid w p s) (h : ThinLaw w p s rho L out) :
     Refines w p s (normalize rho L) fun t o => o = out t :=
   ⟨hv, (ProbComp.eval (normalize rho L)).map fun t => (t, out t), by
     rw [PMF.map_comp]; exact PMF.map_id _,

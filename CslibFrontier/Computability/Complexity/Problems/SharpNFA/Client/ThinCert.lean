@@ -110,13 +110,6 @@ theorem appended_stageTag {w : ℕ} {e : StageEnv} {i qn qd tag cursor c' : ℕ}
   · obtain ⟨rfl, rfl⟩ := mem_support_run_pure.mp h
     exact Appended.refl _ _ _ _
 
-theorem mem_support_run_read_bind {α : Type} {w a : ℕ} {k : ℕ → Rand α} {s s' : Memory.State}
-    {b : α} :
-    (b, s') ∈ (runAt w (OracleComp.liftRight (Memory.read a) >>= k) s).support ↔
-      (b, s') ∈ (runAt w (k (s.mem a)) s).support := by
-  rw [runAt_bind, runAt_lift, PMF.pure_bind]
-  rfl
-
 theorem mem_support_run_bind {α β : Type} {w : ℕ} {p : Rand α} {k : α → Rand β}
     {s s' : Memory.State} {b : β} :
     (b, s') ∈ (runAt w (p >>= k) s).support ↔
@@ -403,32 +396,32 @@ theorem realizes_finishSlice :
 
 theorem valid_thinTag {w base tag pn pd qn qd cursor : ℕ} {s : Memory.State}
     (ha : base + cursor < s.frontier) (ht : Fits w tag) :
-    Valid w (thinTag (base, tag, pn, pd, qn, qd, cursor)) s := by
+    RandValid w (thinTag (base, tag, pn, pd, qn, qd, cursor)) s := by
   dsimp only [thinTag]
-  refine valid_coinWord_bind fun i _ => ?_
+  refine randValid_coinWord_bind fun i _ => ?_
   split_ifs
-  · exact valid_write_bind ha ht (valid_pure _ _)
-  · exact valid_pure _ _
+  · exact randValid_write_bind ha ht (randValid_pure _ _)
+  · exact randValid_pure _ _
 
 theorem valid_stageTag {w : ℕ} {e : StageEnv} {i qn qd tag cursor : ℕ} {s : Memory.State}
     (hr : e.wit + e.states * tag + e.dest < s.frontier) (ha : e.stage + cursor < s.frontier)
-    (ht : Fits w tag) : Valid w (stageTag (e, i, qn, qd, tag, cursor)) s := by
+    (ht : Fits w tag) : RandValid w (stageTag (e, i, qn, qd, tag, cursor)) s := by
   dsimp only [stageTag]
-  refine valid_read_bind hr ?_
+  refine randValid_read_bind hr ?_
   split_ifs
   · exact valid_thinTag ha ht
-  · exact valid_pure _ _
+  · exact randValid_pure _ _
 
 /-- A staging pass is admissible when its reads lie below the output area and its candidate
 tags fit below the frontier. -/
 theorem valid_stageReplica {w : ℕ} {e : StageEnv} {R r rates bankMeta c : ℕ} {s : Memory.State}
     (h : StageReplicaFits w (e, R, r, rates, bankMeta, c) s)
     (hc : e.stage + c + 2 * bankTotal s.mem e.states R r bankMeta < s.frontier) :
-    Valid w (stageReplica (e, R, r, rates, bankMeta, c)) s := by
+    RandValid w (stageReplica (e, R, r, rates, bankMeta, c)) s := by
   obtain ⟨h0, h1, h2, hi, h3, h4⟩ := h
   dsimp only [stageReplica]
-  refine valid_bind ?_ fun _ _ _ => valid_pure _ _
-  refine valid_randIterate (fun j b t => b.1 = j ∧
+  refine randValid_bind ?_ fun _ _ _ => randValid_pure _ _
+  refine randValid_randIterate (fun j b t => b.1 = j ∧
       Appended e.stage c (2 * bankTotal s.mem j R r bankMeta) s b.2 t) e.states
     (fun j hj b t hI => ?_) e.states 0 (0, c) s (by omega)
     ⟨rfl, by simpa [bankTotal] using Appended.refl _ _ 0 s⟩
@@ -446,11 +439,11 @@ theorem valid_stageReplica {w : ℕ} {e : StageEnv} {R r rates bankMeta c : ℕ}
     exact Finset.sum_le_sum_of_subset (Finset.range_mono hj)
   refine ⟨?_, fun b' t' hm => ?_⟩
   · dsimp only [stageSourceStep]
-    refine valid_read_bind (by omega) (valid_read_bind (by omega) (valid_read_bind (by omega)
-      (valid_read_bind (by omega) ?_)))
-    refine valid_bind ?_ fun _ _ _ => valid_pure _ _
+    refine randValid_read_bind (by omega) (randValid_read_bind (by omega)
+      (randValid_read_bind (by omega) (randValid_read_bind (by omega) ?_)))
+    refine randValid_bind ?_ fun _ _ _ => randValid_pure _ _
     rw [hsame _ hr2, hsame (bankMeta + 2 * (R * b1 + r)) (by omega)]
-    refine valid_randIterate (fun k b u => b.1 = k ∧ Appended e.stage b2 (2 * k) t b.2 u)
+    refine randValid_randIterate (fun k b u => b.1 = k ∧ Appended e.stage b2 (2 * k) t b.2 u)
       (s.mem (bankMeta + 2 * (R * b1 + r) + 1)) (fun k hk b u hJ => ?_)
       (s.mem (bankMeta + 2 * (R * b1 + r) + 1)) 0 (0, b2) t (by omega) ⟨rfl, Appended.refl _ _ _ _⟩
     obtain ⟨hb, happ'⟩ := hJ
@@ -467,11 +460,11 @@ theorem valid_stageReplica {w : ℕ} {e : StageEnv} {R r rates bankMeta c : ℕ}
         e.states * (2 * (s.mem (bankMeta + 2 * (R * b1 + r)) + k1) + 1) := by ring
     refine ⟨?_, fun b' u' hm' => ?_⟩
     · dsimp only [stageSampleStep]
-      refine valid_bind (valid_stageTag (by omega) (by omega) (h2.of_le (by omega)))
+      refine randValid_bind (valid_stageTag (by omega) (by omega) (h2.of_le (by omega)))
         fun a u'' ha => ?_
       obtain ⟨-, ha2, huf', -⟩ := appended_stageTag ha
-      exact valid_bind (valid_stageTag (by omega) (by omega) (h2.of_le (by omega)))
-        fun _ _ _ => valid_pure _ _
+      exact randValid_bind (valid_stageTag (by omega) (by omega) (h2.of_le (by omega)))
+        fun _ _ _ => randValid_pure _ _
     · obtain ⟨hb', happ''⟩ := appended_stageSampleStep hm'
       exact ⟨hb', (happ1.trans happ'').mono (by omega)⟩
   · obtain ⟨hb', happ'⟩ := appended_stageSourceStep hm
@@ -485,10 +478,10 @@ below the frontier, and the staged tags fit a word. -/
 theorem valid_finishSlice {w src len out nn nd pn pd c : ℕ} {s : Memory.State}
     (hsrc : src + len ≤ out) (hout : out + c + len < s.frontier)
     (htags : ∀ k < len, Fits w (s.mem (src + k))) :
-    Valid w (finishSlice (src, len, out, nn, nd, pn, pd, c)) s := by
+    RandValid w (finishSlice (src, len, out, nn, nd, pn, pd, c)) s := by
   dsimp only [finishSlice]
-  refine valid_bind ?_ fun _ _ _ => valid_pure _ _
-  refine valid_randIterate (fun k b u => b.1 = k ∧ Appended out c k s b.2 u) len
+  refine randValid_bind ?_ fun _ _ _ => randValid_pure _ _
+  refine randValid_randIterate (fun k b u => b.1 = k ∧ Appended out c k s b.2 u) len
     (fun k hk b u hJ => ?_) len 0 (0, c) s (by omega) ⟨rfl, Appended.refl _ _ _ _⟩
   obtain ⟨hb, happ⟩ := hJ
   obtain ⟨k1, k2⟩ := b
@@ -498,9 +491,9 @@ theorem valid_finishSlice {w src len out nn nd pn pd c : ℕ} {s : Memory.State}
   obtain ⟨-, hk2, huf, hmem⟩ := happ
   refine ⟨?_, fun b' u' hm => ?_⟩
   · dsimp only [finishStep]
-    refine valid_read_bind (by omega) ?_
+    refine randValid_read_bind (by omega) ?_
     rw [hmem _ (by omega)]
-    exact valid_bind (valid_thinTag (by omega) (htags k1 hk)) fun _ _ _ => valid_pure _ _
+    exact randValid_bind (valid_thinTag (by omega) (htags k1 hk)) fun _ _ _ => randValid_pure _ _
   · obtain ⟨hb', happ'⟩ := appended_finishStep hm
     exact ⟨hb', happ1.trans happ'⟩
 
