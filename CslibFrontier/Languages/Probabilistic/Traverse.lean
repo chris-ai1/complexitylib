@@ -75,9 +75,26 @@ theorem eval_mapM_range {β : Type} :
     rw [eval_mapM_range k (fun n => f (n + 1)), PMF.map_comp]
     exact congrArg (PMF.map · _) (funext fun _ => by simp [List.ofFn_succ])
 
-/-- Traversing an arbitrary list has the product law indexed by its positions. -/
-theorem eval_mapM_entries {α β : Type} (xs : List α) (program : α → ProbComp β)
-    (fallback : ProbComp β) :
+/-- Evaluation commutes with list traversal. -/
+theorem eval_mapM {α β : Type} (xs : List α) (program : α → ProbComp β) :
+    eval (xs.mapM program) = xs.mapM (eval ∘ program) := by
+  induction xs with
+  | nil => rfl
+  | cons a xs ih =>
+    simp only [List.mapM_cons, eval_bind, eval_pure, ih, Function.comp_apply]
+    rfl
+
+/-- Evaluation commutes with a monadic left fold. -/
+theorem eval_foldlM {α β : Type} (xs : List α) (step : β → α → ProbComp β) (init : β) :
+    eval (xs.foldlM step init) = xs.foldlM (fun acc a => eval (step acc a)) init := by
+  induction xs generalizing init with
+  | nil => rfl
+  | cons a xs ih =>
+    simp only [List.foldlM_cons, eval_bind, ih]
+    rfl
+
+private theorem eval_mapM_entries_of_fallback {α β : Type} (xs : List α)
+    (program : α → ProbComp β) (fallback : ProbComp β) :
     eval (xs.mapM program) =
       (Cslib.Probability.PMF.piFin
         fun i : Fin xs.length => eval (program xs[i.val])).map List.ofFn := by
@@ -95,5 +112,14 @@ theorem eval_mapM_entries {α β : Type} (xs : List α) (program : α → ProbCo
       congrArg (List.mapM (m := ProbComp) id) hlist
   rw [← hm, eval_mapM_range]
   simp only [hlookup _ (Fin.isLt _)]
+
+/-- Traversing an arbitrary list has the product law indexed by its positions. -/
+theorem eval_mapM_entries {α β : Type} (xs : List α) (program : α → ProbComp β) :
+    eval (xs.mapM program) =
+      (Cslib.Probability.PMF.piFin
+        fun i : Fin xs.length => eval (program xs[i.val])).map List.ofFn := by
+  cases xs with
+  | nil => simp [Cslib.Probability.PMF.piFin]
+  | cons a xs => exact eval_mapM_entries_of_fallback (a :: xs) program (program a)
 
 end Cslib.ProbComp

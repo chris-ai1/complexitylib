@@ -26,8 +26,6 @@ stated over the ordinary randomized Word-RAM semantics.
 namespace Cslib.Complexity.SharpNFA
 open WordRAM
 
-private def appendBank : Fin 11 → Fin 13 := Fin.castLE (by decide)
-
 /-- Load a sample reference, thin it into the output bank, and advance the input cursor. -/
 def thinBody : Code .standard 13 :=
   .seq (.op (.load 8 11)) <|
@@ -46,51 +44,20 @@ private theorem thinBody_law {w : ℕ} (p q : Rate) (x : Data 13)
       13 1 (fun y => decide (y.regs 7 = 1))
       (ProbComp.eval (ProbComp.bernoulliRat (p.value / q.value))) := by
   let loaded := x.set 8 (x.mem (x.regs 11))
-  have hload : ExecWithin w (.op (.load 8 11)) x loaded 1 :=
-    ExecWithin.load (B := .standard)
-  let sub := loaded.comap appendBank
-  have hc : ExecRandLaw w thinAppend sub _ 11 1
-      (fun y => decide (y.regs 7 = 1))
-      (ProbComp.eval (ProbComp.bernoulliRat (p.value / q.value))) :=
-    thinAppend_law p q sub (by simpa [sub, loaded, appendBank, Data.comap, Data.set_regs])
-      (by simpa [sub, loaded, appendBank, Data.comap, Data.set_regs])
-      (by simpa [sub, loaded, appendBank, Data.comap, Data.set_regs])
-      (by simpa [sub, loaded, appendBank, Data.comap, Data.set_regs])
-      (by simpa [sub, loaded, appendBank, Data.comap, Data.set_regs])
-      (by simpa [sub, loaded, appendBank, Data.comap, Data.set_regs]) hn hd
-  have hinj : Function.Injective appendBank := Fin.castLE_injective _
-  have h10 : thinAppend.Preserves 10 := by decide
-  have hcl := (hc.withPreserves h10).rename hinj
-  unfold thinBody
-  apply ExecRandLaw.seq_det (T₂ := 12) hload
-  apply ExecRandLaw.seq_det_right (T₁ := 11) (T₂ := 1) hcl
-  intro y ⟨small, ⟨⟨h9, hmem⟩, h10'⟩, hy⟩
-  have hy11 : y.regs 11 = x.regs 11 := by
-    rw [hy]
-    exact (Data.extend_castLE_regs_of_le small loaded 11 (by decide)).trans
-      (by simp [loaded, Data.set_regs])
-  have hy10 : y.regs 10 = 1 := by
-    rw [hy, Data.extend_regs_of_eq hinj small loaded 10 10 rfl, h10']
-    simpa [sub, loaded, appendBank, Data.comap, Data.set_regs]
-  have h7 : y.regs 7 = small.regs 7 := by
-    rw [hy]
-    exact Data.extend_regs_of_eq hinj small loaded 7 7 rfl
-  refine ⟨y.set 11 (x.regs 11 + 1), ?_, ?_, rfl⟩
-  · have hh : Fits w (BinOp.add.eval (y.regs 11) (y.regs 10)) := by
-      simpa only [BinOp.eval, hy11, hy10] using hinput
-    simpa only [BinOp.eval, hy11, hy10] using
-      (ExecWithin.bin (d := (11 : Fin 13)) (i := 11) (j := 10) hh)
-  · refine ⟨by simp [Data.set_regs], ?_, ?_⟩
-    · simp only [Data.set_regs, Function.update_of_ne (by decide : (9 : Fin 13) ≠ 11),
-        Function.update_of_ne (by decide : (7 : Fin 13) ≠ 11), h7]
-      rw [hy, Data.extend_regs_of_eq hinj small loaded 9 9 rfl, h9]
-      simp [sub, loaded, appendBank, Data.comap, Data.set_regs]
-    · simp only [Data.set_mem, Data.set_regs, Function.update_of_ne (by decide : (7 : Fin 13) ≠ 11),
-        h7]
-      have h := congrArg Data.mem hy
-      rw [Data.extend_mem] at h
-      rw [h, hmem]
-      simp [sub, loaded, appendBank, Data.comap, Data.set_regs, Data.write]
+  have hload : ExecWithin w (.op (.load 8 11)) x loaded 1 := ExecWithin.load (B := .standard)
+  have hinj : Function.Injective (Fin.castLE (by decide) : Fin 11 → Fin 13) :=
+    Fin.castLE_injective _
+  have happend := ((thinAppend_law p q (loaded.comap (Fin.castLE (by decide))) hpnum hpden hqnum
+    hqden hone hcursor hn hd).withPreserves (i := 10) (by decide)).rename hinj
+  refine ExecRandLaw.seq_det (T₂ := 12) hload
+    (ExecRandLaw.seq_det_right (T₁ := 11) (T₂ := 1) happend ?_)
+  rintro y ⟨small, ⟨⟨h9, hmem⟩, h10⟩, rfl⟩
+  have hy7 := Data.extend_regs_of_eq hinj small loaded 7 7 rfl
+  have hy9 := (Data.extend_regs_of_eq hinj small loaded 9 9 rfl).trans h9
+  have hy10 := (Data.extend_regs_of_eq hinj small loaded 10 10 rfl).trans (h10.trans hone)
+  apply WP.exists_execWithin
+  wram_exec [Data.extend_castLE_regs_of_le, hy10, loaded]
+  simp [hy7, hy9, hmem, loaded, Data.comap]
 
 /-- Scan a contiguous input array, making one retention draw per record. Registers 11 and 12
 hold the input cursor and one-past-end address, respectively. -/
@@ -104,12 +71,16 @@ def openedOutput {r : ℕ} (cursor : Fin r) (base : ℕ) (data : Data r) : List 
 theorem openedOutput_eq {r base : ℕ} {cursor : Fin r} {data : Data r} {retained : List ℕ}
     (hcur : data.regs cursor = base + retained.length)
     (hmem : Block.HoldsList base retained data.mem) :
-    openedOutput cursor base data = retained := by
-  apply List.ext_getElem
-  · simp [openedOutput, hcur]
-  · intro j hj hj'
-    simp only [openedOutput, List.getElem_ofFn]
-    exact hmem.get j hj'
+    openedOutput cursor base data = retained :=
+  List.ext_getElem (by simp [openedOutput, hcur]) fun j _ hj => by
+    simpa [openedOutput] using hmem.get j hj
+
+/-- The compact bank read back from memory is stored at its base address. -/
+theorem holds_openedOutput {r : ℕ} (cursor : Fin r) (output : ℕ) (s : Data r) :
+    Block.HoldsList output (openedOutput cursor output s) s.mem := by
+  intro i
+  change s.mem (output + i.val) = (openedOutput cursor output s)[i.val]
+  simp [openedOutput]
 
 /-- Append the retained subsequence, preserving the original order of the input references. -/
 noncomputable def thinDistribution (p q : Rate) (xs retained : List ℕ) : PMF (List ℕ) :=
@@ -121,23 +92,10 @@ theorem thinDistribution_cons (p q : Rate) (a : ℕ) (xs retained : List ℕ) :
     thinDistribution p q (a :: xs) retained =
       (ProbComp.eval (ProbComp.bernoulliRat (p.value / q.value))).bind
         (fun keep => thinDistribution p q xs (if keep then retained ++ [a] else retained)) := by
-  let coin := ProbComp.bernoulliRat (p.value / q.value)
-  let draws := xs.filterMapM (fun (v : ℕ) => (fun keep => if keep then some v else none) <$> coin)
-  have he : (a :: xs).filterMapM (fun v => (fun keep => if keep then some v else none) <$> coin) =
-      (do
-        let keep ← coin
-        let tail ← draws
-        pure (if keep then a :: tail else tail)) := by
-    simp only [List.filterMapM_cons, ← bind_pure_comp, bind_assoc, pure_bind]
-    refine congrArg _ (funext fun keep => ?_)
-    cases keep <;> simp [draws]
-  unfold thinDistribution
-  rw [show ProbComp.bernoulliRat (p.value / q.value) = coin from rfl, he]
-  simp only [ProbComp.eval_map, ProbComp.eval_bind, ProbComp.eval_pure, PMF.map_bind,
-    PMF.pure_map, draws]
+  simp only [thinDistribution, List.filterMapM_cons, ProbComp.eval_map, ProbComp.eval_bind,
+    PMF.map_bind, PMF.bind_map, Function.comp_def]
   refine congrArg _ (funext fun keep => ?_)
-  cases keep <;> simp only [Bool.false_eq_true, ite_false, ite_true, List.append_assoc,
-    List.singleton_append, ← PMF.bind_pure_comp, Function.comp_def]
+  cases keep <;> simp [PMF.map_comp, Function.comp_def]
 
 /-- A scan of a disjoint input slice realizes independent thinning with the same prior rate
 throughout. It charges one draw per reference, and its only writes are inside the output
@@ -153,7 +111,6 @@ theorem thinSlice_law_from (p q : Rate) (xs retained : List ℕ) {w input output
       output + retained.length + xs.length ≤ input)
     (hn : Fits w (p.num * q.den)) (hd : Fits w (q.num * p.den)) :
     ExecRandLaw w thinSlice x (fun y =>
-      y.regs 11 = input + xs.length ∧
       output + retained.length ≤ y.regs 9 ∧ y.regs 9 ≤ output + retained.length + xs.length ∧
       Modifies (Block.mk (output + retained.length) xs.length).footprint x.mem y.mem)
       (15 * xs.length + 2) xs.length (openedOutput 9 output)
@@ -161,103 +118,45 @@ theorem thinSlice_law_from (p q : Rate) (xs retained : List ℕ) {w input output
   induction xs generalizing x input retained with
   | nil =>
     have hloop : ¬(Cond.lt (11 : Fin 13) 12).Holds x := by simp [Cond.holds_lt, hin, hstop]
-    simp only [thinDistribution, List.filterMapM_nil, map_pure, ProbComp.eval_pure,
-      List.append_nil, List.length_nil, Nat.add_zero]
-    exact (ExecRandLaw.loop_exit hloop (P := fun y => y.regs 11 = input ∧
-        output + retained.length ≤ y.regs 9 ∧ y.regs 9 ≤ output + retained.length ∧
-        Modifies (Block.mk (output + retained.length) 0).footprint x.mem y.mem)
-      ⟨hin, hout.ge, hout.le, Modifies.refl _ _⟩).congr_law
-        (congrArg PMF.pure (openedOutput_eq hout hpre))
+    exact (ExecRandLaw.loop_exit hloop ⟨hout.ge, hout.le, Modifies.refl _ _⟩).congr_law
+      (by simp [thinDistribution, openedOutput_eq hout hpre])
   | cons a xs ih =>
-    let k := output + retained.length
+    simp only [List.length_cons] at hstop hinput houtput hdisj ⊢
+    obtain ⟨hhead, htail⟩ := Block.holdsList_cons_iff.mp hxs
     have hexit : (Cond.lt (11 : Fin 13) 12).Holds x := by simp [Cond.holds_lt, hin, hstop]
-    have hinput' : Fits w (x.regs 11 + 1) := hinput.of_le (by rw [hin]; simp)
-    have hcursor : Fits w (x.regs 9 + 1) := houtput.of_le (by rw [hout]; simp)
-    have hhead := (Block.holdsList_cons_iff.mp hxs).1
-    have htail := (Block.holdsList_cons_iff.mp hxs).2
-    let P (y : Data 13) := y.regs 11 = input + 1 ∧
-      y.regs 9 = k + (if y.regs 7 = 1 then 1 else 0) ∧
-      y.mem = if y.regs 7 = 1 then Function.update x.mem k a else x.mem
-    let Q (y : Data 13) := P y ∧
-      y.regs 0 = p.num ∧ y.regs 1 = p.den ∧ y.regs 2 = q.num ∧ y.regs 3 = q.den ∧
-      y.regs 10 = 1 ∧ y.regs 12 = input + (a :: xs).length
-    have hbody : ExecRandLaw w thinBody x Q 13 1 (fun y => decide (y.regs 7 = 1))
-        (ProbComp.eval (ProbComp.bernoulliRat (p.value / q.value))) := by
-      have hh := thinBody_law p q x hpnum hpden hqnum hqden hone hinput' hcursor hn hd
-      refine hh.withRegisterFrame.mono ?_ le_rfl le_rfl
-      intro y ⟨hh, hframe⟩
-      exact ⟨by simpa only [P, hin, hout, k, Data.write, hhead] using hh,
-        (hframe 0 (by decide)).trans hpnum, (hframe 1 (by decide)).trans hpden,
-        (hframe 2 (by decide)).trans hqnum, (hframe 3 (by decide)).trans hqden,
-        (hframe 10 (by decide)).trans hone, (hframe 12 (by decide)).trans hstop⟩
-    have hloop := ExecRandLaw.loop_iter (Q := fun y =>
-      y.regs 11 = input + (a :: xs).length ∧
-      output + retained.length ≤ y.regs 9 ∧
-      y.regs 9 ≤ output + retained.length + (a :: xs).length ∧
-      Modifies (Block.mk k (a :: xs).length).footprint x.mem y.mem)
-      (κ := fun keep => thinDistribution p q xs (if keep then retained ++ [a] else retained))
-      hexit hbody (by
-        intro y ⟨⟨hy11, hy9, hmem⟩, h0, h1, h2, h3, h10, h12⟩
-        let retained' := if y.regs 7 = 1 then retained ++ [a] else retained
-        let k' := output + retained'.length
-        have hby : ∀ addr, addr ≠ k → y.mem addr = x.mem addr := by
-          intro d hd
-          rw [hmem]
-          split
-          · exact Function.update_of_ne hd a x.mem
-          · rfl
-        have hprefixLen : retained'.length = retained.length + (if y.regs 7 = 1 then 1 else 0) := by
-          simp only [retained']; split <;> simp
-        have hk' : k ≤ k' ∧ k' ≤ k + 1 := by
-          dsimp only [k', k]
-          rw [hprefixLen]
-          split <;> omega
-        have htail' : Block.HoldsList (input + 1) xs y.mem := by
-          apply htail.frame
-          intro addr hlo hhi
-          apply hby
-          simp only [List.length_cons] at hdisj
-          cases hdisj <;> omega
-        have hpre' : Block.HoldsList output retained' y.mem := by
-          dsimp only [retained']
-          rw [hmem]
-          split
-          · exact hpre.append_one a
-          · exact hpre
-        have hi' : Fits w (input + 1 + xs.length) := by
-          simpa only [List.length_cons, ← Nat.add_assoc, Nat.add_right_comm input] using hinput
-        have ho' : Fits w (output + retained'.length + xs.length) :=
-          houtput.of_le (by simp only [List.length_cons]; omega)
-        have hd' : input + 1 + xs.length ≤ output + retained'.length ∨
-            output + retained'.length + xs.length ≤ input + 1 := by
-          simp only [List.length_cons] at hdisj
-          cases hdisj
-          · left; omega
-          · right; omega
-        have hh := ih retained' y h0 h1 h2 h3 h10 hy11
-          (by simp only [List.length_cons] at h12; omega)
-          (by rw [hy9, hprefixLen]; omega)
-          htail' hpre' hi' ho' hd'
-        refine (hh.mono ?_ le_rfl le_rfl).congr_law ?_
-        · intro z ⟨hz11, hzlo, hzhi, frame⟩
-          refine ⟨by simp only [List.length_cons]; omega,
-            by omega, by simp only [List.length_cons]; omega, ?_⟩
-          intro addr houtside
-          simp only [Block.mem_footprint, Block.Owns, List.length_cons] at houtside
-          have hd : addr ∉ (Block.mk (output + retained'.length) xs.length).footprint := by
-            simp only [Block.mem_footprint, Block.Owns]
-            omega
-          rw [frame addr hd]
-          by_cases h : y.regs 7 = 1
-          · exact hby addr (by
-              intro hd
-              subst addr
-              apply houtside
-              exact ⟨le_rfl, by simp⟩)
-          · simpa only [ite_eq_right h] using congrFun hmem addr
-        · simp only [retained', decide_eq_true_eq])
+    have hbody := thinBody_law p q x hpnum hpden hqnum hqden hone
+      (hinput.of_le (by omega)) (houtput.of_le (by omega)) hn hd
+    simp only [Data.write, hin, hout, hhead] at hbody
     rw [thinDistribution_cons]
-    refine hloop.mono (fun _ h => h) (by simp only [List.length_cons]; omega)
-      (by simp only [List.length_cons]; omega)
+    refine (ExecRandLaw.loop_iter (T₂ := 15 * xs.length + 2) (R₂ := xs.length) hexit
+      hbody.withRegisterFrame fun y ⟨⟨hy11, hy9, hmem⟩, hframe⟩ => ?_).mono (fun _ h => h)
+      (by omega) (by omega)
+    let retained' := if y.regs 7 = 1 then retained ++ [a] else retained
+    have hlen : retained'.length = retained.length + (if y.regs 7 = 1 then 1 else 0) ∧
+        retained'.length ≤ retained.length + 1 := by
+      dsimp only [retained']
+      split <;> simp
+    have hby (addr : ℕ) (hne : addr ≠ output + retained.length) : y.mem addr = x.mem addr := by
+      rw [hmem]
+      split
+      · exact Function.update_of_ne hne a x.mem
+      · rfl
+    have hpre' : Block.HoldsList output retained' y.mem := by
+      dsimp only [retained']
+      rw [hmem]
+      split
+      · exact hpre.append_one a
+      · exact hpre
+    have hnext := ih retained' y ((hframe 0 (by decide)).trans hpnum)
+      ((hframe 1 (by decide)).trans hpden) ((hframe 2 (by decide)).trans hqnum)
+      ((hframe 3 (by decide)).trans hqden) ((hframe 10 (by decide)).trans hone) hy11
+      (((hframe 12 (by decide)).trans hstop).trans (by omega)) (by omega)
+      (htail.frame fun addr _ _ => hby addr (by omega)) hpre' (hinput.of_le (by omega))
+      (houtput.of_le (by omega)) (by omega)
+    refine (hnext.mono ?_ le_rfl le_rfl).congr_law (by simp [retained'])
+    rintro z ⟨hzlo, hzhi, frame⟩
+    simp only [Modifies.block_iff] at frame ⊢
+    exact ⟨by omega, by omega,
+      fun addr h => (frame addr (by omega)).trans (hby addr (by omega))⟩
 
 end Cslib.Complexity.SharpNFA

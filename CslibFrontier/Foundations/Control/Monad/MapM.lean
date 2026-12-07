@@ -35,6 +35,14 @@ theorem map_mapM {m : Type u → Type v} [Monad m] [LawfulMonad m] {α : Type w}
   | nil => simp
   | cons a l ih => simp [← ih, map_bind, bind_map_left, Functor.map_map]
 
+/-- Traversals with actions that agree on the members of the list are equal. -/
+theorem mapM_congr_left {m : Type u → Type v} [Monad m] [LawfulMonad m] {α : Type w} {β : Type u}
+    {l : List α} {f g : α → m β} (h : ∀ a ∈ l, f a = g a) : l.mapM f = l.mapM g := by
+  induction l with
+  | nil => rfl
+  | cons a l ih =>
+    rw [mapM_cons, mapM_cons, h a mem_cons_self, ih fun b hb => h b (mem_cons_of_mem _ hb)]
+
 /-- A monadic fold with state-independent actions and pure updates traverses first and folds
 the results. -/
 theorem foldlM_map_eq_mapM {m : Type u → Type v} [Monad m] [LawfulMonad m]

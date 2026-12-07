@@ -43,11 +43,13 @@ def PrefixSite.parent {x : Instance} (site : PrefixSite x) : Option (PrefixSite 
 theorem PrefixSite.parent_append {x : Instance} (w : List Bool) (b : Bool) (q : Fin x.states) :
     (⟨w ++ [b], q⟩ : PrefixSite x).parent =
       (x.predecessor (x.reachable w) b q).map (fun p => ⟨w, p⟩) := by
-  simp only [parent, List.getLast?_append, List.getLast?_singleton, Option.some_or,
-    List.dropLast_append_of_ne_nil (List.cons_ne_nil b []), List.dropLast_singleton,
-    List.append_nil]
-  change (x.predecessor (x.reachable w) b q).bind (fun p => some (⟨w, p⟩ : PrefixSite x)) = _
-  cases x.predecessor (x.reachable w) b q <;> rfl
+  simp [parent, Option.map_eq_bind]
+
+/-- The selected predecessor is in the row and has the required transition. -/
+private theorem predecessor_sound {x : Instance} {row : Fin x.states → Bool} {b : Bool}
+    {q p : Fin x.states} (h : x.predecessor row b q = some p) :
+    row p = true ∧ x.transition p b q = true := by
+  simpa using List.find?_some h
 
 /-- Every selected parent is connected to its child by one transition of that word. -/
 theorem PrefixSite.parent_sound {x : Instance} {child previous : PrefixSite x}
@@ -55,17 +57,12 @@ theorem PrefixSite.parent_sound {x : Instance} {child previous : PrefixSite x}
     ∃ b, previous.word ++ [b] = child.word ∧
       x.reachable previous.word previous.state = true ∧
       x.automaton.MTr previous.state [b] child.state := by
-  rcases child with ⟨word, q⟩
-  induction word using List.reverseRecOn with
-  | nil => simp [parent] at h
-  | append_singleton w b _ =>
-      rw [parent_append, Option.map_eq_some_iff] at h
-      obtain ⟨p, hp, rfl⟩ := h
-      have hw := List.find?_some hp
-      rw [Bool.and_eq_true] at hw
-      refine ⟨b, rfl, hw.1, ?_⟩
-      rw [LTS.MTr.singleton_iff]
-      exact hw.2
+  obtain ⟨word, q⟩ := child
+  obtain rfl | ⟨w, b, rfl⟩ := word.eq_nil_or_concat'
+  · simp [parent] at h
+  · rw [parent_append, Option.map_eq_some_iff] at h
+    obtain ⟨p, hp, rfl⟩ := h
+    exact ⟨b, rfl, (predecessor_sound hp).1, .single _ (predecessor_sound hp).2⟩
 
 /-- Walk backward by exactly the given number of steps. -/
 def PrefixSite.ancestor {x : Instance} (site : PrefixSite x) : ℕ → Option (PrefixSite x)
@@ -95,18 +92,15 @@ theorem PrefixSite.ancestor_sound {x : Instance} {site previous : PrefixSite x} 
       x.automaton.MTr previous.state suffix site.state := by
   induction k generalizing site with
   | zero =>
-      simp only [ancestor, Option.some.injEq] at h
-      subst site
-      exact ⟨[], rfl, List.append_nil _, by simp [LTS.MTr.nil_iff]⟩
+    obtain rfl := Option.some.inj h
+    exact ⟨[], rfl, List.append_nil _, .refl⟩
   | succ k ih =>
-      rw [ancestor, Option.bind_eq_some_iff] at h
-      obtain ⟨middle, hparent, hancestor⟩ := h
-      obtain ⟨b, hb, _, hstep⟩ := parent_sound hparent
-      obtain ⟨suffix, hlen, hsuffix, hpath⟩ := ih hancestor
-      refine ⟨suffix ++ [b], by simp [hlen], ?_, ?_⟩
-      · rw [← List.append_assoc, hsuffix, hb]
-      · rw [LTS.MTr.append_iff]
-        exact ⟨middle.state, hpath, hstep⟩
+    rw [ancestor, Option.bind_eq_some_iff] at h
+    obtain ⟨middle, hparent, hancestor⟩ := h
+    obtain ⟨b, hb, _, hstep⟩ := parent_sound hparent
+    obtain ⟨suffix, hlen, hsuffix, hpath⟩ := ih hancestor
+    exact ⟨suffix ++ [b], by simp [hlen], by rw [← List.append_assoc, hsuffix, hb],
+      hpath.comp _ hstep⟩
 
 /-- The distinct suffixes whose paths pass through the specified prefix and state. -/
 def Instance.canonicalSuffixes (x : Instance) {depth : ℕ} (word : Fin depth → Bool)
@@ -137,66 +131,54 @@ private theorem card_wordsAt_mul_card_ancestorPartners_le (x : Instance) (site :
           (⟨List.ofFn word, target⟩ : PrefixSite x).ancestor k = some site)).card ≤
       (x.wordsAt n target).card := by
   subst n
-  let letters := site.word.get
   let suffix (w : Fin (site.word.length + k) → Bool) : Fin k → Bool :=
     fun i => w (Fin.natAdd site.word.length i)
-  have hprefix : List.ofFn letters = site.word := List.ofFn_get _
-  have split_word {w : Fin (site.word.length + k) → Bool}
+  have split {w : Fin (site.word.length + k) → Bool}
       (h : (⟨List.ofFn w, target⟩ : PrefixSite x).ancestor k = some site) :
-      Fin.append letters (suffix w) = w := by
-    obtain ⟨tail, _, he, _⟩ := PrefixSite.ancestor_sound h
-    apply List.ofFn_injective
-    rw [List.ofFn_fin_append, hprefix]
-    have he' : List.ofFn w =
-        List.ofFn (fun i : Fin site.word.length => w (Fin.castAdd k i)) ++
-          List.ofFn (suffix w) := by
-      rw [← List.ofFn_fin_append, Fin.append_castAdd_natAdd]
-    have htake := congrArg (List.take site.word.length) (he.trans he')
-    let front := List.ofFn (fun i : Fin site.word.length => w (Fin.castAdd k i))
-    have ht : (front ++ List.ofFn (suffix w)).take site.word.length = front := by
-      simpa only [front, List.length_ofFn] using
-        List.take_left (l₁ := front) (l₂ := List.ofFn (suffix w))
-    have hprefix' : site.word = front := by
-      rw [List.take_left, ht] at htake
-      exact htake
-    change site.word ++ List.ofFn (suffix w) = _
-    rw [he', ← show site.word = List.ofFn _ from hprefix']
-  have hle : ((x.wordsAt (site.word.length + k) target).filter (fun word =>
-      (⟨List.ofFn word, target⟩ : PrefixSite x).ancestor k = some site)).card ≤
-      (x.canonicalSuffixes letters site.state target k).card := by
-    apply Finset.card_le_card_of_injOn suffix
-    · intro w hw
-      have hh := (Finset.mem_filter.mp hw).2
-      change suffix w ∈ x.canonicalSuffixes letters site.state target k
-      refine Finset.mem_filter.mpr ⟨Finset.mem_univ _, ?_⟩
-      rw [split_word hh, hprefix]
-      exact hh
-    · intro u hu v hv he
-      rw [← split_word (Finset.mem_filter.mp hu).2, ← split_word (Finset.mem_filter.mp hv).2, he]
-  exact (Nat.mul_le_mul_left _ hle).trans (x.card_wordsAt_mul_card_canonicalSuffixes_le
-    letters site.state target)
+      site.word ++ List.ofFn (suffix w) = List.ofFn w ∧
+        x.automaton.MTr site.state (List.ofFn (suffix w)) target := by
+    obtain ⟨tail, _, he, hpath⟩ := PrefixSite.ancestor_sound h
+    rw [← Fin.append_castAdd_natAdd (f := w), List.ofFn_fin_append] at he
+    obtain ⟨-, rfl⟩ := List.append_inj he (by simp)
+    exact ⟨he.trans (by rw [← List.ofFn_fin_append, Fin.append_castAdd_natAdd]), hpath⟩
+  rw [← Finset.card_image_of_injOn (f := suffix) fun u hu v hv he => List.ofFn_injective <| by
+    rw [← (split (Finset.mem_filter.mp hu).2).1, ← (split (Finset.mem_filter.mp hv).2).1, he]]
+  refine x.card_wordsAt_mul_card_le _ _ _ fun z hz => ?_
+  obtain ⟨w, hw, rfl⟩ := Finset.mem_image.mp hz
+  exact (split (Finset.mem_filter.mp hw).2).2
+
+/-- An ancestor has word length smaller by the number of steps walked. -/
+theorem PrefixSite.ancestor_length {x : Instance} {site ancestor : PrefixSite x} {steps : ℕ}
+    (h : site.ancestor steps = some ancestor) :
+    ancestor.word.length + steps = site.word.length := by
+  obtain ⟨suffix, hlen, he, _⟩ := PrefixSite.ancestor_sound h
+  simpa only [List.length_append, hlen] using congrArg List.length he
+
+/-- A reachable site has a reachable ancestor at every depth along its canonical path. -/
+theorem PrefixSite.exists_ancestor_of_le {x : Instance} {site : PrefixSite x}
+    (hreach : x.reachable site.word site.state = true) {steps : ℕ}
+    (hle : steps ≤ site.word.length) :
+    ∃ ancestor, site.ancestor steps = some ancestor ∧
+      x.reachable ancestor.word ancestor.state = true := by
+  induction steps generalizing site with
+  | zero => exact ⟨site, rfl, hreach⟩
+  | succ k ih =>
+    obtain ⟨w, q⟩ := site
+    obtain rfl | ⟨w, b, rfl⟩ := w.eq_nil_or_concat'
+    · simp at hle
+    · rw [Instance.reachable_append, Option.isSome_iff_exists] at hreach
+      obtain ⟨p, hp⟩ := hreach
+      simpa only [ancestor, parent_append, hp, Option.map_some, Option.bind_some] using
+        ih (site := ⟨w, p⟩) (predecessor_sound hp).1 (by simpa using hle)
 
 /-- A reachable word's canonical path ends at the initial state when traversed backward. -/
 theorem PrefixSite.ancestor_root {x : Instance} {site : PrefixSite x}
     (h : x.reachable site.word site.state = true) :
     site.ancestor site.word.length = some ⟨[], x.start⟩ := by
-  obtain ⟨word, q⟩ := site
-  change x.reachable word q = true at h
-  induction word using List.reverseRecOn generalizing q with
-  | nil =>
-    have hq : x.start = q := of_decide_eq_true h
-    subst q
-    rfl
-  | append_singleton w b ih =>
-    rw [Instance.reachable_append] at h
-    cases he : x.predecessor (x.reachable w) b q with
-    | none => simp [he] at h
-    | some i =>
-      have hi := List.find?_some he
-      rw [Bool.and_eq_true] at hi
-      simp only [List.length_append, List.length_singleton, PrefixSite.ancestor,
-        PrefixSite.parent_append, he, Option.map_some]
-      exact ih i hi.1
+  obtain ⟨⟨w, q⟩, ha, hr⟩ := exists_ancestor_of_le h le_rfl
+  obtain rfl : w = [] := List.eq_nil_of_length_eq_zero (by simpa using ancestor_length ha)
+  obtain rfl : x.start = q := of_decide_eq_true hr
+  exact ha
 
 /-- The shared canonical prefix site at the greatest depth, if the paths meet. -/
 def PrefixSite.lastShared {x : Instance} (left right : PrefixSite x) : Option (PrefixSite x) :=
@@ -210,17 +192,10 @@ theorem PrefixSite.lastShared_spec {x : Instance} {left right site : PrefixSite 
       ∀ j < k, ¬∃ common, left.ancestor j = some common ∧ right.ancestor j = some common := by
   rw [PrefixSite.lastShared, Option.bind_eq_some_iff] at h
   obtain ⟨k, hk, ha⟩ := h
-  have hklen : k < left.word.length + 1 := List.mem_range.mp (List.mem_of_find?_eq_some hk)
-  rw [List.find?_eq_some_iff_getElem] at hk
-  obtain ⟨hgood, i, _, he, hfirst⟩ := hk
-  rw [List.getElem_range] at he
-  subst i
+  obtain ⟨hgood, hklen, hfirst⟩ := List.find?_range_eq_some.mp hk
   rw [Bool.and_eq_true, decide_eq_true_eq] at hgood
-  refine ⟨k, hklen, ha, hgood.2.symm.trans ha, ?_⟩
-  intro j hj ⟨common, hleft, hright⟩
-  have hh := hfirst j hj
-  simp only [List.getElem_range, hleft, hright, Option.isSome_some, decide_true,
-    Bool.and_self, Bool.not_true, Bool.false_eq_true] at hh
+  refine ⟨k, List.mem_range.mp hklen, ha, hgood.2.symm.trans ha, fun j hj ⟨_, hl, hr⟩ => ?_⟩
+  simpa [hl, hr] using hfirst j hj
 
 /-- Reachable equal-length words share at least the initial site. -/
 theorem PrefixSite.lastShared_isSome {x : Instance} (left right : PrefixSite x)
@@ -228,24 +203,12 @@ theorem PrefixSite.lastShared_isSome {x : Instance} (left right : PrefixSite x)
     (hl : x.reachable left.word left.state = true)
     (hr : x.reachable right.word right.state = true) :
     (left.lastShared right).isSome = true := by
-  let pred (k : ℕ) := (left.ancestor k).isSome && decide (left.ancestor k = right.ancestor k)
-  let steps := (List.range (left.word.length + 1)).find? pred
-  have he : steps.isSome = true := by
-    rw [show steps = (List.range (left.word.length + 1)).find? pred from rfl,
-      List.isSome_find?, List.any_eq_true]
-    refine ⟨left.word.length, List.mem_range.mpr (Nat.lt_succ_self _), ?_⟩
-    change (left.ancestor left.word.length).isSome &&
-      decide (left.ancestor left.word.length = right.ancestor left.word.length) = true
-    rw [ancestor_root hl]
-    have hright : right.ancestor left.word.length = some ⟨[], x.start⟩ :=
-      hlen.symm ▸ ancestor_root hr
-    simp [hright]
-  change (steps.bind left.ancestor).isSome = true
-  cases hs : steps with
-  | none => simp [hs] at he
-  | some k =>
-    have hpred := List.find?_some hs
-    exact (Bool.and_eq_true_iff.mp hpred).1
+  have hroot : right.ancestor left.word.length = some ⟨[], x.start⟩ := hlen ▸ ancestor_root hr
+  rw [lastShared]
+  cases hs : (List.range (left.word.length + 1)).find? fun k =>
+      (left.ancestor k).isSome && decide (left.ancestor k = right.ancestor k) with
+  | none => simpa [ancestor_root hl, hroot] using List.find?_range_eq_none.mp hs left.word.length
+  | some k => exact (Bool.and_eq_true_iff.mp (List.find?_range_eq_some.mp hs).1).1
 
 /-- Sum the state-language cardinalities at the last shared sites against a fixed word.
 The bound counts at most one copy of the destination language per possible ancestor depth,
@@ -269,24 +232,19 @@ theorem Instance.sum_lastShared_wordCounts_le (x : Instance) {n : ℕ} (word : F
     | none => exact Nat.zero_le _
     | some site =>
       obtain ⟨k, hk, ha, hother, _⟩ := PrefixSite.lastShared_spec h
-      have hk' : k ∈ Finset.range (n + 1) := by
-        simpa [root] using hk
-      change weight site ≤ _
-      have hcost : cost k v = weight site := by
-        simp [cost, ha, hother]
-      rw [← hcost]
-      exact Finset.single_le_sum (f := fun j => cost j v) (fun _ _ => Nat.zero_le _) hk'
+      calc
+        weight site = cost k v := by simp [cost, ha, hother]
+        _ ≤ _ := Finset.single_le_sum (f := (cost · v)) (fun _ _ => Nat.zero_le _)
+          (by simpa [root] using hk)
   have hsum (k : ℕ) : (∑ other ∈ x.wordsAt n target, cost k other) ≤
       (x.wordsAt n target).card := by
     cases h : root.ancestor k with
     | none => simp [cost, h]
     | some site =>
-      obtain ⟨suffix, hlen, he, _⟩ := PrefixSite.ancestor_sound h
-      have hc : site.word.length + k = n := by
-        simpa [root, hlen] using congrArg List.length he
       simp only [cost, h]
       rw [← Finset.sum_filter, Finset.sum_const, nsmul_eq_mul, Nat.mul_comm]
-      exact card_wordsAt_mul_card_ancestorPartners_le x site target hc
+      exact card_wordsAt_mul_card_ancestorPartners_le x site target
+        (by simpa [root] using PrefixSite.ancestor_length h)
   change (∑ other ∈ x.wordsAt n target, ((root.lastShared (leaf other)).map weight).getD 0) ≤ _
   calc
     _ ≤ ∑ other ∈ x.wordsAt n target, ∑ k ∈ Finset.range (n + 1), cost k other :=
@@ -297,40 +255,6 @@ theorem Instance.sum_lastShared_wordCounts_le (x : Instance) {n : ℕ} (word : F
       Finset.sum_le_sum fun k _ => hsum k
     _ = _ := by simp
 
-/-- A reachable site has a reachable ancestor at every depth along its canonical path. -/
-theorem PrefixSite.exists_ancestor_of_le {x : Instance} {site : PrefixSite x}
-    (hreach : x.reachable site.word site.state = true) {steps : ℕ}
-    (hle : steps ≤ site.word.length) :
-    ∃ ancestor, site.ancestor steps = some ancestor ∧
-      x.reachable ancestor.word ancestor.state = true := by
-  induction steps generalizing site with
-  | zero => exact ⟨site, rfl, hreach⟩
-  | succ k ih =>
-    obtain ⟨w, q⟩ := site
-    cases w using List.reverseRecOn with
-    | nil => simp at hle
-    | append_singleton w b =>
-      change x.reachable (w ++ [b]) q = true at hreach
-      rw [Instance.reachable_append] at hreach
-      cases hp : x.predecessor (x.reachable w) b q with
-      | none => simp [hp] at hreach
-      | some p =>
-        have hmatch := List.find?_some hp
-        change (x.reachable w p && x.transition p b q) = true at hmatch
-        have hw := (Bool.and_eq_true_iff.mp hmatch).1
-        have hk : k ≤ w.length := by simpa using hle
-        obtain ⟨ancestor, ha, hr⟩ := ih (site := ⟨w, p⟩) hw hk
-        refine ⟨ancestor, ?_, hr⟩
-        simp only [PrefixSite.ancestor, PrefixSite.parent_append, hp, Option.map_some]
-        exact ha
-
-/-- An ancestor has word length smaller by the number of steps walked. -/
-theorem PrefixSite.ancestor_length {x : Instance} {site ancestor : PrefixSite x} {steps : ℕ}
-    (h : site.ancestor steps = some ancestor) :
-    ancestor.word.length + steps = site.word.length := by
-  obtain ⟨suffix, hlen, he, _⟩ := PrefixSite.ancestor_sound h
-  simpa only [List.length_append, hlen] using congrArg List.length he
-
 /-- Relative to equal-length endpoints, their ancestors meet exactly from the first shared
 step onward. -/
 theorem PrefixSite.ancestors_eq_iff_le {x : Instance} {u v common site site' : PrefixSite x}
@@ -340,15 +264,9 @@ theorem PrefixSite.ancestors_eq_iff_le {x : Instance} {u v common site site' : P
     site = site' ↔ k ≤ j := by
   obtain ⟨steps, _, hs, hs', hmin⟩ := PrefixSite.lastShared_spec h
   have he := PrefixSite.ancestor_length hs
-  have hsteps : steps = k := by omega
-  subst steps
-  constructor
-  · intro hm
-    by_contra ht
-    exact hmin j (Nat.lt_of_not_ge ht) ⟨site, hu, hm.symm ▸ hv⟩
-  · intro hle
-    have hh := PrefixSite.ancestor_add_eq_of_eq (hs.trans hs'.symm) (j - k)
-    rw [Nat.add_sub_of_le hle, hu, hv, Option.some.injEq] at hh
-    exact hh
+  obtain rfl : steps = k := by omega
+  refine ⟨fun hm => not_lt.mp fun ht => hmin j ht ⟨site, hu, hm ▸ hv⟩, fun hle => ?_⟩
+  have hh := PrefixSite.ancestor_add_eq_of_eq (hs.trans hs'.symm) (j - steps)
+  rwa [Nat.add_sub_of_le hle, hu, hv, Option.some.injEq] at hh
 
 end Cslib.Complexity.SharpNFA

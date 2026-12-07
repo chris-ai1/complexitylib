@@ -47,23 +47,21 @@ theorem decode_packedEstimate {base num den : ℕ} (hn : num < base) (hd : den <
     simp [Nat.mod_eq_of_lt hd]
   rw [decodeEstimate, hu, hv]
 
+/-- Appending a digit below a base keeps a strict order of the leading parts. -/
+private theorem mul_add_lt_mul_add {a c d e base : ℕ} (h : a < c) (hd : d < base) :
+    a * base + d < c * base + e :=
+  calc
+    _ < (a + 1) * base := by rw [Nat.add_one_mul]; omega
+    _ ≤ c * base := Nat.mul_le_mul_right _ h
+    _ ≤ _ := Nat.le_add_right _ _
+
 /-- The order key and both fraction digits use at most five base digits. -/
 theorem packedEstimate_lt {base num den : ℕ} (hn : num < base) (hd : den < base) :
     packedEstimate base num den < base ^ 5 := by
   have hb : 0 < base := Nat.zero_le _ |>.trans_lt hn
   have htop : base ^ 2 * den / num < base ^ 3 :=
-    (Nat.div_le_self _ _).trans_lt (by
-      rw [pow_succ]
-      exact Nat.mul_lt_mul_of_pos_left hd (by positivity))
-  have hmid : base ^ 2 * den / num * base + den < base ^ 4 := by
-    calc
-      _ < (base ^ 2 * den / num + 1) * base := by simp only [Nat.add_mul, Nat.one_mul]; omega
-      _ ≤ _ := by rw [pow_succ]; exact Nat.mul_le_mul_right _ (Nat.succ_le_of_lt htop)
-  calc
-    _ < (base ^ 2 * den / num * base + den + 1) * base := by
-      simp only [packedEstimate, Nat.add_mul, Nat.one_mul]
-      omega
-    _ ≤ _ := by rw [pow_succ]; exact Nat.mul_le_mul_right _ (Nat.succ_le_of_lt hmid)
+    (Nat.div_le_self _ _).trans_lt (Nat.mul_lt_mul_of_pos_left hd (by positivity))
+  exact (mul_add_lt_mul_add (e := 0) (mul_add_lt_mul_add (e := 0) htop hd) hn).trans_eq (by ring)
 
 /-- Scaling by a number larger than the product of two denominators separates the integer keys. -/
 private theorem floor_scaled_lt_of_fraction_lt {num₁ den₁ num₂ den₂ scale : ℕ}
@@ -88,21 +86,9 @@ theorem packedEstimate_order {base a b c d : ℕ}
     (hcb : c < base) (hlt : (b : ℚ) / a < (d : ℚ) / c) :
     packedEstimate base a b < packedEstimate base c d := by
   have hmul : b * c < d * a := by
-    have hh := (div_lt_div_iff₀ (by exact_mod_cast ha : (0 : ℚ) < a)
-      (by exact_mod_cast hc : (0 : ℚ) < c)).mp hlt
-    exact_mod_cast hh
-  have htop := floor_scaled_lt_of_fraction_lt ha hc
-    (show a * c ≤ base ^ 2 from by rw [pow_two]; exact Nat.mul_le_mul hab.le hcb.le) hmul
-  have hmid : base ^ 2 * b / a * base + b < base ^ 2 * d / c * base + d := by
-    calc
-      _ < (base ^ 2 * b / a + 1) * base := by simp only [Nat.add_mul, Nat.one_mul]; omega
-      _ ≤ base ^ 2 * d / c * base := Nat.mul_le_mul_right _ (Nat.succ_le_of_lt htop)
-      _ ≤ _ := Nat.le_add_right _ _
-  unfold packedEstimate
-  calc
-    _ < (base ^ 2 * b / a * base + b + 1) * base := by simp only [Nat.add_mul, Nat.one_mul]; omega
-    _ ≤ (base ^ 2 * d / c * base + d) * base := Nat.mul_le_mul_right _ (Nat.succ_le_of_lt hmid)
-    _ ≤ _ := Nat.le_add_right _ _
+    exact_mod_cast (div_lt_div_iff₀ (by positivity) (by positivity)).mp hlt
+  exact mul_add_lt_mul_add (mul_add_lt_mul_add (floor_scaled_lt_of_fraction_lt ha hc
+    (show a * c ≤ base ^ 2 from pow_two base ▸ Nat.mul_le_mul hab.le hcb.le) hmul) hbb) hab
 
 open WordRAM
 open Cslib.Algorithms.WordRAM.RadixSort (src len bits dst addr value)
@@ -131,28 +117,17 @@ theorem packEstimateCode_spec {w base num den : ℕ} (x : Data 5)
     (hn : num < base) (hd : den < base) (hfit : Fits w (base ^ 5)) :
     ∃ y, ExecWithin w packEstimateCode x y 10 ∧ y.mem = x.mem ∧
       y.regs 4 = if num = 0 then 0 else packedEstimate base num den := by
-  let top := base ^ 2 * den / num
-  have hb : 1 ≤ base := Nat.succ_le_of_lt (Nat.zero_le _ |>.trans_lt hn)
-  have hpow (i : ℕ) (hi : i ≤ 5) : Fits w (base ^ i) := hfit.of_le (Nat.pow_le_pow_right hb hi)
+  have hb : 1 ≤ base := Nat.zero_le _ |>.trans_lt hn
   have hpack := packedEstimate_lt hn hd
-  have hsmall : top * base + den ≤ packedEstimate base num den := by
-    unfold packedEstimate
-    change top * base + den ≤ (top * base + den) * base + num
-    exact (Nat.le_mul_of_pos_right _ hb).trans (Nat.le_add_right _ _)
-  have hprod : Fits w (base ^ 2 * den) := (hpow 3 (by decide)).of_le
-    (by rw [pow_succ]; exact Nat.mul_le_mul_left _ hd.le)
-  have htop : Fits w top := hprod.of_le (Nat.div_le_self _ _)
-  have htopBase : Fits w (top * base) :=
-    hfit.of_le ((Nat.le_add_right _ _).trans (hsmall.trans hpack.le))
-  have htopPlus : Fits w (top * base + den) := hfit.of_le (hsmall.trans hpack.le)
-  have hmidBase : Fits w ((top * base + den) * base) :=
-    hfit.of_le ((Nat.le_add_right _ _).trans hpack.le)
-  have hout : Fits w ((top * base + den) * base + num) := hfit.of_le hpack.le
-  have hsquare := hpow 2 (by decide)
-  simp only [top, pow_two] at hsquare hprod htop htopBase htopPlus hmidBase hout
+  have hsquare : base * base ≤ base ^ 5 := pow_two base ▸ Nat.pow_le_pow_right hb (by decide)
+  have hprod : base * base * den ≤ base ^ 5 := (Nat.mul_le_mul_left _ hd.le).trans
+    (by rw [← pow_two, ← pow_succ]; exact Nat.pow_le_pow_right hb (by decide))
+  have hmid : base * base * den / num * base + den ≤
+      (base * base * den / num * base + den) * base := Nat.le_mul_of_pos_right _ hb
+  simp only [packedEstimate, pow_two] at hpack
   apply WP.exists_execWithin
   unfold packEstimateCode
-  wram_exec [hbase, hnum, hden]
+  wram_exec [hbase, hnum, hden, hsquare, hprod, hmid, hpack]
   all_goals simp [packedEstimate, pow_two, *]
 
 /-- Encode a completed core's rate, treating an abort as the zero estimate. -/
@@ -168,7 +143,7 @@ theorem decode_estimateKey {base : ℕ} (p : Option Rate)
   cases p with
   | none => simp [decodeEstimate, estimateKey, estimateValue]
   | some p =>
-    obtain ⟨hn, hd⟩ := h p (by simp)
+    obtain ⟨hn, hd⟩ := h p rfl
     simpa only [estimateKey, Option.map_some, Option.getD_some, estimateValue, Rate.value,
       inv_div] using decode_packedEstimate hn hd
 
@@ -177,7 +152,7 @@ private theorem estimateKey_lt {base : ℕ} (p : Option Rate) (hb : 0 < base)
   cases p with
   | none => simpa [estimateKey] using pow_pos hb 5
   | some p =>
-    obtain ⟨hn, hd⟩ := h p (by simp)
+    obtain ⟨hn, hd⟩ := h p rfl
     exact packedEstimate_lt hn hd
 
 private theorem estimateValue_le_of_key_le {base : ℕ} (a b : Option Rate)
@@ -191,36 +166,20 @@ private theorem estimateValue_le_of_key_le {base : ℕ} (a b : Option Rate)
       packedEstimate] at h
     have hp := a.num_pos
     omega
-  · by_contra hn
-    have hh : (b.den : ℚ) / b.num < (a.den : ℚ) / a.num := by
-      simpa only [estimateValue, Option.map_some, Option.getD_some, Rate.value, inv_div] using
-        lt_of_not_ge hn
-    have ha' := ha a (by simp)
-    have hb' := hb b (by simp)
-    exact (not_lt_of_ge h) (packedEstimate_order b.num_pos a.num_pos hb'.1 hb'.2 ha'.1 hh)
+  · refine le_of_not_gt fun hlt => (not_lt_of_ge h) (packedEstimate_order b.num_pos a.num_pos
+      (hb b rfl).1 (hb b rfl).2 (ha a rfl).1 ?_)
+    simpa only [estimateValue, Option.map_some, Option.getD_some, Rate.value, inv_div] using hlt
 
-private theorem sorted_decode_eq_mergeSort
-    {base : ℕ} (rates : List (Option Rate)) (sorted : List ℕ)
-    (hperm : sorted.Perm (rates.map (estimateKey base))) (hord : sorted.Pairwise (· ≤ ·))
-    (hrates : ∀ p ∈ rates, ∀ rate ∈ p, rate.num < base ∧ rate.den < base) :
-    sorted.map (decodeEstimate base) =
-      (rates.map estimateValue).mergeSort (fun a b => decide (a ≤ b)) := by
-  have he : (rates.map (estimateKey base)).map (decodeEstimate base) = rates.map estimateValue := by
-    rw [List.map_map]
-    exact List.map_congr_left fun p hp => decode_estimateKey p (hrates _ hp)
-  have hp : (sorted.map (decodeEstimate base)).Perm (rates.map estimateValue) := by
-    rw [← he]
-    exact hperm.map _
-  have hs : (sorted.map (decodeEstimate base)).Pairwise (· ≤ ·) := by
-    rw [List.pairwise_map]
-    apply List.Pairwise.imp_of_mem _ hord
-    intro x y hx hy hxy
-    obtain ⟨a, ha, rfl⟩ := List.mem_map.mp (hperm.mem_iff.mp hx)
-    obtain ⟨b, hb, rfl⟩ := List.mem_map.mp (hperm.mem_iff.mp hy)
-    rw [decode_estimateKey a (hrates a ha), decode_estimateKey b (hrates b hb)]
-    exact estimateValue_le_of_key_le a b (hrates a ha) (hrates b hb) hxy
-  exact (hp.trans (List.mergeSort_perm _ _).symm).eq_of_pairwise' hs
-    (List.pairwise_mergeSort' (· ≤ ·) _)
+/-- A map that is monotone on the entries of a list commutes with sorting. -/
+private theorem map_mergeSort_of_monotoneOn {α β : Type} [LinearOrder α] [LinearOrder β]
+    (f : α → β) (l : List α) (hf : ∀ a ∈ l, ∀ b ∈ l, a ≤ b → f a ≤ f b) :
+    (l.mergeSort fun a b => decide (a ≤ b)).map f =
+      (l.map f).mergeSort fun a b => decide (a ≤ b) := by
+  refine (((List.mergeSort_perm l _).map f).trans (List.mergeSort_perm _ _).symm).eq_of_pairwise'
+    ?_ (List.pairwise_mergeSort' (· ≤ ·) _)
+  rw [List.pairwise_map]
+  exact (List.pairwise_mergeSort' (· ≤ ·) l).imp_of_mem fun ha hb =>
+    hf _ (List.mem_mergeSort.mp ha) _ (List.mem_mergeSort.mp hb)
 
 /-- Decode the radix median to the exact rational median of the completed or aborted cores. -/
 theorem radixMedian_decode_spec {w inputBase keyWidth : ℕ} (rates : List (Option Rate))
@@ -237,29 +196,28 @@ theorem radixMedian_decode_spec {w inputBase keyWidth : ℕ} (rates : List (Opti
         ((rates.map estimateValue).mergeSort
           (fun a b => decide (a ≤ b)))[rates.length / 2]?.getD 0 ∧
       Modifies (Block.mk inputBase (2 * rates.length)).footprint x.mem y.mem := by
-  let base := 2 ^ keyWidth
-  let keys := rates.map (estimateKey base)
+  let keys := rates.map (estimateKey (2 ^ keyWidth))
   have hlen : keys.length = rates.length := List.length_map _
   have hk (v : ℕ) (hv : v ∈ keys) : v < 2 ^ (5 * keyWidth) := by
     obtain ⟨p, hp, rfl⟩ := List.mem_map.mp hv
-    have h := estimateKey_lt p (show 0 < base by positivity) (hrates _ hp)
-    simpa only [base, ← pow_mul, Nat.mul_comm keyWidth 5] using h
+    simpa only [← pow_mul, Nat.mul_comm keyWidth 5] using
+      estimateKey_lt p (by positivity) (hrates _ hp)
   obtain ⟨y, he, hmed, frame⟩ := Cslib.Algorithms.WordRAM.RadixSort.medianCode_spec
     (base := inputBase) (keyBits := 5 * keyWidth) keys x (hlen ▸ hne) (hn.trans hlen.symm) hsrc
-    (by simpa only [hlen] using hdst) hbits hmem hk (fun v hv => hkeysFit.of_le (hk v hv).le)
-    (by simpa only [hlen] using haddr) hbitFit h2
-  let sorted := keys.mergeSort (fun a b => decide (a ≤ b))
-  have hslen : sorted.length = rates.length := (List.length_mergeSort _).trans hlen
-  have hm : rates.length / 2 < sorted.length := by
-    rw [hslen]
-    exact Nat.div_lt_self hne (by decide)
-  have hsorted : sorted.map (decodeEstimate base) =
-      (rates.map estimateValue).mergeSort (fun a b => decide (a ≤ b)) :=
-    sorted_decode_eq_mergeSort rates sorted (List.mergeSort_perm _ _)
-      (List.pairwise_mergeSort' (· ≤ ·) _) hrates
-  refine ⟨y, by simpa only [hlen] using he, ?_, by simpa only [hlen] using frame⟩
-  rw [hmed, hlen, ← hsorted, List.getElem?_map, List.getElem?_eq_getElem hm]
-  rfl
-
+    (hlen ▸ hdst) hbits hmem hk (fun v hv => hkeysFit.of_le (hk v hv).le) (hlen ▸ haddr) hbitFit h2
+  have hsorted : (keys.mergeSort fun a b => decide (a ≤ b)).map (decodeEstimate (2 ^ keyWidth)) =
+      (rates.map estimateValue).mergeSort fun a b => decide (a ≤ b) := by
+    rw [map_mergeSort_of_monotoneOn, List.map_map]
+    · exact congrArg (List.mergeSort · _) <| List.map_congr_left fun p hp =>
+        decode_estimateKey p (hrates p hp)
+    · intro u hu v hv huv
+      obtain ⟨a, ha, rfl⟩ := List.mem_map.mp hu
+      obtain ⟨b, hb, rfl⟩ := List.mem_map.mp hv
+      rw [decode_estimateKey a (hrates a ha), decode_estimateKey b (hrates b hb)]
+      exact estimateValue_le_of_key_le a b (hrates a ha) (hrates b hb) huv
+  rw [hlen] at he hmed frame
+  refine ⟨y, he, ?_, frame⟩
+  rw [hmed, ← hsorted, List.getElem?_map]
+  cases (keys.mergeSort fun a b => decide (a ≤ b))[rates.length / 2]? <;> simp [decodeEstimate]
 
 end Cslib.Complexity.SharpNFA

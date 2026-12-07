@@ -33,20 +33,12 @@ example : acceptedWordCount ambiguous = 1 := by decide +kernel
 
 -- This uses the same normalization as the layer sampler. In the paper's shared-draw version
 -- both extensions would be retained with probability 1/2.
-example :
-    ProbComp.evalRat (normalize (1 / 2) [([false, false], 1), ([false, true], 1)])
-      [[false, false], [false, true]] = 1 / 4 := by
-  rw [normalize_two]
-  decide +kernel
+#guard ProbComp.evalRat (normalize (1 / 2) [([false, false], 1), ([false, true], 1)])
+  [[false, false], [false, true]] == 1 / 4
 
 #guard ProbComp.evalRat (runCore ambiguous ⟨1, 1, 8⟩) 1 == 1
 
 example : ProbComp.evalRat (runCore ambiguous ⟨1, 1, 1⟩) 0 = 1 := by decide +kernel
-
-#guard ProbComp.evalRat (runClippedCore ambiguous ⟨1, 1, 8⟩) 1 == 1
-
--- Each replica exceeds its budget before reaching the final layer.
-#guard ProbComp.evalRat (runClippedCore ambiguous ⟨1, 1, 2⟩) 1 == 1
 
 private def twoWords : Instance where
   states := 3
@@ -100,16 +92,6 @@ example :
   rw [he, show p.value / q.value = 1 / 2 by decide +kernel]
 
 -- The RAM must return state 1 rather than state 2 when both are eligible predecessors.
-private def ambiguousCache : Data 9 :=
-  ⟨![0, 4, 4, 0, 0, 0, 0, 0, 0], fun address => if address ∈ [1, 2, 5, 6] then 1 else 0⟩
-
-example : ∃ y, ExecWithin 4 witnessScan ambiguousCache y 53 ∧ y.regs 4 = 2 := by
-  let row := ambiguous.reachable [false]
-  obtain ⟨y, hy, _, _, _, hout⟩ := witnessScan_predecessor (w := 4) ambiguous row false
-    ⟨3, by decide +kernel⟩ ambiguousCache rfl (by decide +kernel) (by decide +kernel)
-    (by decide +kernel) (by decide +kernel) (by decide +kernel)
-  exact ⟨y, hy, hout.trans (by decide +kernel)⟩
-
 private def ambiguousRowCache : Data 14 :=
   ⟨![0, 4, 0, 0, 0, 0, 0, 0, 0, 4, 20, 4, 0, 0],
     fun address => if address ∈ [1, 2, 8, 12, 17, 18] then 1 else 0⟩
@@ -132,12 +114,6 @@ private def emptySlice : Instance where
   start := 0
   accept := 0
   transition _ _ _ := false
-
-example : RandHaltsWithin (countNFAWordWidth emptySlice 1 1) countNFAProgram
-    ⟨0, Data.init (countNFAInput emptySlice 1 1)⟩
-    (320 * (cubicParameters emptySlice 1).sampleCap * emptySlice.states ^ 2) :=
-  (countNFAProgram_halts_empty emptySlice 1 1 _ (by decide)
-    le_rfl (by decide +kernel)).1
 
 open scoped ENNReal in
 -- Exercise the full statement on the ambiguous word with a proper relative-error interval.

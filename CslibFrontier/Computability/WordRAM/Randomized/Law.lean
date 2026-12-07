@@ -143,6 +143,16 @@ theorem rename {r' : ℕ} {ρ : Fin r → Fin r'} (hρ : ρ.Injective) {x' : Dat
     exact ⟨⟨z₀.1, (hsup z₀ hz₀).1, rfl⟩, (hsup z₀ hz₀).2⟩
   · simpa only [Functor.map_map, Data.comap_extend hρ] using hlaw
 
+/-- Renaming along an injective register map, with the callee's postcondition read through
+`Data.comap` and the caller's registers outside the embedded bank framed. -/
+theorem rename_post {r' : ℕ} {ρ : Fin r → Fin r'} (hρ : ρ.Injective) {x' : Data r'}
+    (h : ExecRandLaw w c (x'.comap ρ) P T R f μ) :
+    ExecRandLaw w (c.rename ρ) x'
+      (fun y' => P (y'.comap ρ) ∧ ∀ i, (∀ j, ρ j ≠ i) → y'.regs i = x'.regs i) T R
+      (fun y' => f (y'.comap ρ)) μ :=
+  (h.rename hρ).mono (fun _ ⟨y, hy, he⟩ => he ▸ ⟨by rwa [Data.comap_extend hρ], fun _ hi =>
+    Function.extend_apply' _ _ _ fun ⟨j, hj⟩ => hi j hj⟩) le_rfl le_rfl
+
 /-- Deterministic code reaching `y` has the point law at the observation of `y`. -/
 theorem of_execWithin {y : Data r} (h : ExecWithin w c x y T) (hy : P y) :
     ExecRandLaw w c x P T 0 f (PMF.pure (f y)) := by

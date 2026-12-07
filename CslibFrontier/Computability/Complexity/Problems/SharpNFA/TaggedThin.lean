@@ -38,11 +38,8 @@ private def readTag : Code .standard 17 := ram[
 private def chooseReference : Code .standard 17 :=
   .branch (.eq 15 14) (thinAppend.rename appendRegisters) (.op (.const 7 0))
 
-private def advanceReference : Code .standard 17 :=
-  .op (.bin .add 8 8 10)
-
 private def thinTaggedBody : Code .standard 17 :=
-  .seq readTag (.seq chooseReference advanceReference)
+  .seq readTag (.seq chooseReference (.op (.bin .add 8 8 10)))
 
 /-- Scan a range of reference IDs using witness fields at `base + id * stride`. Thin and
 append exactly the references with the selected tag. Registers 8 and 11 delimit the
@@ -73,35 +70,21 @@ private theorem chooseReference_law {w : ℕ} (p q : Rate) (x : Data 17)
       y.mem = if y.regs 7 = 1 then (x.write (x.regs 9) (x.regs 8)).mem else x.mem)
       12 1 (fun y => decide (y.regs 7 = 1))
       (taggedCoin p q (decide (x.regs 15 = x.regs 14))) := by
+  have hinj : Function.Injective appendRegisters := Fin.castLE_injective _
   by_cases h : x.regs 15 = x.regs 14
-  · have hs : (Cond.eq (15 : Fin 17) 14).Holds x := h
-    let small := x.comap appendRegisters
-    have hc := thinAppend_law p q small hpnum hpden hqnum hqden hone hcur hn hd
-    have hcall := hc.rename (Fin.castLE_injective (by decide : 11 ≤ 17))
-    unfold chooseReference
-    refine (ExecRandLaw.branch_pos hs hcall).mono ?_ (by decide) le_rfl |>.congr_law ?_
-    · rintro y ⟨out, ⟨hout, hm⟩, rfl⟩
-      change out.regs 9 = x.regs 9 + (if out.regs 7 = 1 then 1 else 0) at hout
-      change out.mem = (if out.regs 7 = 1 then (x.write (x.regs 9) (x.regs 8)).mem
-        else x.mem) at hm
-      have h₉ := Data.extend_regs_of_eq (Fin.castLE_injective (by decide : 11 ≤ 17))
-        out x 9 9 rfl
-      have h₇ := Data.extend_regs_of_eq (Fin.castLE_injective (by decide : 11 ≤ 17))
-        out x 7 7 rfl
-      simpa only [appendRegisters, h₉, h₇, Data.extend_mem, small, Data.comap, Data.write] using
-        And.intro hout hm
-    · simp [taggedCoin, h]
-  · have hs : ¬(Cond.eq (15 : Fin 17) 14).Holds x := h
-    have hexec : ExecWithin (B := .standard) w (.op (.const (7 : Fin 17) 0))
-        x (x.set 7 0) 1 := ExecWithin.const (fits_zero _)
-    have hneg := ExecRandLaw.branch_neg (pos := thinAppend.rename appendRegisters) hs
-      (ExecRandLaw.of_execWithin
-      (f := fun y => decide (y.regs 7 = 1)) (P := (· = x.set 7 0)) hexec rfl)
-    unfold chooseReference
-    refine (hneg.mono ?_ (by decide) (by decide)).congr_law ?_
-    · rintro y rfl
-      simp [Data.set_regs]
-    · simp [taggedCoin, h, Data.set_regs]
+  · have hcall := (thinAppend_law p q (x.comap appendRegisters) hpnum hpden hqnum hqden hone
+      hcur hn hd).rename hinj
+    refine ((ExecRandLaw.branch_pos (cond := .eq 15 14) h hcall).mono ?_ (by decide)
+      le_rfl).congr_law (by simp [taggedCoin, h])
+    rintro y ⟨out, hout, rfl⟩
+    rw [Data.extend_regs_of_eq hinj out x 9 9 rfl, Data.extend_regs_of_eq hinj out x 7 7 rfl,
+      Data.extend_mem]
+    exact hout
+  · have hexec : ExecWithin (B := .standard) w (.op (.const (7 : Fin 17) 0)) x (x.set 7 0) 1 :=
+      ExecWithin.const (fits_zero _)
+    exact ((ExecRandLaw.branch_neg (cond := .eq 15 14) h (.of_execWithin hexec
+      (by simp [Data.set_regs]))).mono (fun _ h => h) (by decide) (by decide)).congr_law
+      (by simp [taggedCoin, h, Data.set_regs])
 
 private theorem thinTaggedBody_law {w : ℕ} (p q : Rate) (x : Data 17)
     (hpnum : x.regs 0 = p.num) (hpden : x.regs 1 = p.den)
@@ -116,34 +99,19 @@ private theorem thinTaggedBody_law {w : ℕ} (p q : Rate) (x : Data 17)
       16 1 (fun y => decide (y.regs 7 = 1))
       (taggedCoin p q (decide (x.mem (x.regs 12 + x.regs 8 * x.regs 13) = x.regs 14))) := by
   obtain ⟨mid, hr, hm, ht⟩ := readTag_spec x haddr
-  have frame (i : Fin 17) (hi : readTag.Preserves i) : mid.regs i = x.regs i := hr.regs_eq hi
-  have hr8 := frame 8 (by decide)
-  have hr9 := frame 9 (by decide)
-  have hr10 := frame 10 (by decide)
-  have hr14 := frame 14 (by decide)
-  obtain hmid : Fits w (mid.regs 9 + 1) := hr9 ▸ hcur
-  have hchosen := chooseReference_law p q mid
-    ((frame 0 (by decide)).trans hpnum) ((frame 1 (by decide)).trans hpden)
-    ((frame 2 (by decide)).trans hqnum) ((frame 3 (by decide)).trans hqden)
-    (hr10.trans hone) hmid hn hd
-  rw [ht, hr14] at hchosen
-  unfold thinTaggedBody
-  apply ExecRandLaw.seq_det (T₁ := 3) (T₂ := 13) hr
-  apply ExecRandLaw.seq_det_right (T₁ := 12) (T₂ := 1) hchosen.withRegisterFrame
-  intro y ⟨⟨hout, hm'⟩, hframe⟩
-  have hy₈ := (hframe 8 (by decide)).trans hr8
-  have hy₁₀ := (hframe 10 (by decide)).trans (hr10.trans hone)
-  have hinc : Fits w (BinOp.add.eval (y.regs 8) (y.regs 10)) := by
-    simpa only [BinOp.eval, hy₈, hy₁₀] using hnext
-  refine ⟨y.set 8 (x.regs 8 + 1), ?_, ?_, ?_⟩
-  · simpa only [advanceReference, BinOp.eval, hy₈, hy₁₀] using
-      (ExecWithin.bin (d := (8 : Fin 17)) (i := 8) (j := 10) hinc)
-  · refine ⟨by simp [Data.set_regs], ?_, ?_⟩
-    · simpa only [Data.set_regs, Function.update_of_ne (by decide : (9 : Fin 17) ≠ 8),
-        Function.update_of_ne (by decide : (7 : Fin 17) ≠ 8), hr9] using hout
-    · simpa only [Data.set_mem, Data.set_regs, Function.update_of_ne (by decide : (7 : Fin 17) ≠ 8),
-        Data.write_mem, hr9, hr8, hm] using hm'
-  · simp [Data.set_regs]
+  have hr8 : mid.regs 8 = x.regs 8 := by regs_frame
+  have hr9 : mid.regs 9 = x.regs 9 := by regs_frame
+  have hr10 : mid.regs 10 = 1 := by regs_frame
+  have hr14 : mid.regs 14 = x.regs 14 := by regs_frame
+  have hchosen := chooseReference_law p q mid (by regs_frame) (by regs_frame) (by regs_frame)
+    (by regs_frame) hr10 (hr9 ▸ hcur) hn hd
+  rw [ht, hr14, hr9, hr8] at hchosen
+  refine ExecRandLaw.seq_det (T₁ := 3) (T₂ := 13) hr
+    (ExecRandLaw.seq_det_right (T₁ := 12) (T₂ := 1) hchosen.withRegisterFrame ?_)
+  intro y ⟨hout, hframe⟩
+  apply WP.exists_execWithin
+  wram_exec [hframe 8 (by decide), hframe 10 (by decide), hr8, hr10]
+  simpa [Data.write, hm] using hout
 
 /-- The selected reference IDs in scan order, given the witness comparisons. -/
 @[expose] def witnessReferences : ℕ → List Bool → List ℕ
@@ -182,7 +150,7 @@ theorem thinTagged_law_from (p q : Rate) (flags : List Bool) (retained : List �
     (houtput : Fits w (output + retained.length + flags.length))
     (hn : Fits w (p.num * q.den)) (hd : Fits w (q.num * p.den)) :
     ExecRandLaw w thinTagged x (fun y =>
-      y.regs 8 = first + flags.length ∧ output + retained.length ≤ y.regs 9 ∧
+      output + retained.length ≤ y.regs 9 ∧
       y.regs 9 ≤ output + retained.length + flags.length ∧
       Modifies (Block.mk (output + retained.length) flags.length).footprint x.mem y.mem)
       (18 * flags.length + 2) flags.length (openedOutput 9 output)
@@ -190,97 +158,58 @@ theorem thinTagged_law_from (p q : Rate) (flags : List Bool) (retained : List �
   induction flags generalizing x first retained with
   | nil =>
     have hloop : ¬(Cond.lt (8 : Fin 17) 11).Holds x := by simp [Cond.holds_lt, hstart, hstop]
-    simp only [witnessReferences, thinDistribution, List.filterMapM_nil, map_pure,
-      ProbComp.eval_pure, List.append_nil, List.length_nil, Nat.add_zero]
-    exact (ExecRandLaw.loop_exit hloop (P := fun y => y.regs 8 = first ∧
-        output + retained.length ≤ y.regs 9 ∧ y.regs 9 ≤ output + retained.length ∧
-        Modifies (Block.mk (output + retained.length) 0).footprint x.mem y.mem)
-      ⟨hstart, hcursor.ge, hcursor.le, Modifies.refl _ _⟩).congr_law
-        (congrArg PMF.pure (openedOutput_eq hcursor hpre))
+    exact (ExecRandLaw.loop_exit hloop
+      ⟨hcursor.ge, hcursor.le, Modifies.refl _ _⟩).congr_law
+      (by simp [witnessReferences, thinDistribution, openedOutput_eq hcursor hpre])
   | cons flag flags ih =>
-    let k := output + retained.length
+    have hhead := htags 0 (Nat.zero_lt_succ _)
+    simp only [List.length_cons, Nat.add_zero, List.getElem_cons_zero]
+      at hstop hfirst hbefore houtput hhead ⊢
     have hc : (Cond.lt (8 : Fin 17) 11).Holds x := by simp [Cond.holds_lt, hstart, hstop]
-    have hhead := htags 0 (by simp)
-    simp only [Nat.add_zero, List.getElem_cons_zero] at hhead
-    have haddr (i : ℕ) (hi : i ≤ first + (flag :: flags).length) :
-        tagBase + i * step < output :=
+    have haddr (i : ℕ) (hi : i ≤ first + (flags.length + 1)) : tagBase + i * step < output :=
       (Nat.add_le_add_left (Nat.mul_le_mul_right step hi) _).trans_lt hbefore
     have hread : Fits w (x.regs 12 + x.regs 8 * x.regs 13) := by
       rw [hbase, hstart, hstep]
-      exact houtput.of_le ((haddr _ (Nat.le_add_right _ _)).le.trans (by omega))
-    have hnext : Fits w (x.regs 8 + 1) :=
-      hfirst.of_le (by rw [hstart]; simp)
-    have hwrite : Fits w (x.regs 9 + 1) :=
-      houtput.of_le (by rw [hcursor]; simp)
-    have hbody := thinTaggedBody_law p q x hpnum hpden hqnum hqden hone hwrite hnext hread hn hd
-    rw [hbase, hstart, hstep, hwanted, hhead] at hbody
-    have hh := ExecRandLaw.loop_iter
-      (Q := fun y => y.regs 8 = first + (flag :: flags).length ∧
-        output + retained.length ≤ y.regs 9 ∧
-        y.regs 9 ≤ output + retained.length + (flag :: flags).length ∧
-        Modifies (Block.mk k (flag :: flags).length).footprint x.mem y.mem)
-      (κ := fun keep => thinDistribution p q (witnessReferences (first + 1) flags)
-        (if keep then retained ++ [first] else retained))
-      hc hbody.withRegisterFrame (by
-        intro y ⟨⟨hy8, hy9, hmem⟩, hframe⟩
-        let retain := y.regs 7 = 1
-        let next := if retain then retained ++ [first] else retained
-        have hmem' : y.mem = if retain then Function.update x.mem k first else x.mem := by
-          simpa only [Data.write_mem, hcursor, hstart] using hmem
-        have haway (a : ℕ) (ha : a ≠ k) : y.mem a = x.mem a := by
-          rw [hmem']
-          split
-          · exact Function.update_of_ne ha _ _
-          · rfl
-        have hlen : next.length = retained.length + (if retain then 1 else 0) := by
-          dsimp only [next]
-          split <;> simp
-        have hbounds : k ≤ output + next.length ∧ output + next.length ≤ k + 1 := by
-          rw [hlen]
-          dsimp only [k]
-          split <;> omega
-        have htags' (i : ℕ) (hi : i < flags.length) :
-            decide (y.mem (tagBase + (first + 1 + i) * step) = wanted) = flags[i] := by
-          rw [haway _ (by
-            have he := haddr (first + 1 + i) (by simp only [List.length_cons]; omega)
-            dsimp only [k]
-            omega)]
-          have hh := htags (i + 1) (by simp; omega)
-          rw [show first + (i + 1) = first + 1 + i by omega] at hh
-          exact hh
-        have hpre' : Block.HoldsList output next y.mem := by
-          dsimp only [next]
-          rw [hmem']
-          split
-          · exact hpre.append_one _
-          · exact hpre
-        have hlength : first + 1 + flags.length = first + (flag :: flags).length := by simp; omega
-        have ih' := ih next (first := first + 1) y ((hframe 0 (by decide)).trans hpnum)
-          ((hframe 1 (by decide)).trans hpden) ((hframe 2 (by decide)).trans hqnum)
-          ((hframe 3 (by decide)).trans hqden) ((hframe 10 (by decide)).trans hone)
-          hy8
-          ((hframe 11 (by decide)).trans (hstop.trans hlength.symm))
-          ((hframe 12 (by decide)).trans hbase) ((hframe 13 (by decide)).trans hstep)
-          ((hframe 14 (by decide)).trans hwanted)
-          (by rw [hy9, hcursor, hlen]; simp only [retain, Nat.add_assoc])
-          htags' hpre' (by simpa only [hlength] using hfirst)
-          (by simpa only [hlength] using hbefore)
-          (houtput.of_le (by simp only [List.length_cons] at *; omega))
-        refine (ih'.mono ?_ le_rfl le_rfl).congr_law ?_
-        · intro z ⟨hz, hlo, hhi, hmem⟩
-          refine ⟨hz.trans hlength, by omega, by simp only [List.length_cons]; omega, ?_⟩
-          intro a houtside
-          simp only [Block.mem_footprint, Block.Owns, List.length_cons] at houtside
-          have hd : a ∉ (Block.mk (output + next.length) flags.length).footprint := by
-            simp only [Block.mem_footprint, Block.Owns]
-            omega
-          rw [hmem a hd]
-          exact haway a (by
-            intro ha
-            subst a
-            exact houtside ⟨le_rfl, by simp⟩)
-        · simp only [next, retain, decide_eq_true_eq])
+      exact houtput.of_le ((haddr first (by omega)).le.trans (by omega))
+    have hbody := thinTaggedBody_law p q x hpnum hpden hqnum hqden hone
+      (houtput.of_le (by omega)) (hfirst.of_le (by omega)) hread hn hd
+    simp only [Data.write, hbase, hstart, hstep, hwanted, hcursor, hhead] at hbody
     rw [thinTagged, taggedDistribution_cons]
-    exact hh.mono (fun _ h => h) (by simp; omega) (by simp; omega)
+    refine (ExecRandLaw.loop_iter (T₂ := 18 * flags.length + 2) (R₂ := flags.length) hc
+      hbody.withRegisterFrame fun y ⟨⟨hy8, hy9, hmem⟩, hframe⟩ => ?_).mono (fun _ h => h)
+      (by omega) (by omega)
+    let next := if y.regs 7 = 1 then retained ++ [first] else retained
+    have hlen : next.length = retained.length + (if y.regs 7 = 1 then 1 else 0) ∧
+        next.length ≤ retained.length + 1 := by
+      dsimp only [next]
+      split <;> simp
+    have haway (a : ℕ) (ha : a ≠ output + retained.length) : y.mem a = x.mem a := by
+      rw [hmem]
+      split
+      · exact Function.update_of_ne ha _ _
+      · rfl
+    have htags' (i : ℕ) (hi : i < flags.length) :
+        decide (y.mem (tagBase + (first + 1 + i) * step) = wanted) = flags[i] := by
+      rw [haway _ (by have := haddr (first + 1 + i) (by omega); omega), Nat.add_right_comm]
+      exact htags (i + 1) (Nat.succ_lt_succ hi)
+    have hpre' : Block.HoldsList output next y.mem := by
+      dsimp only [next]
+      rw [hmem]
+      split
+      · exact hpre.append_one _
+      · exact hpre
+    have hlength : first + 1 + flags.length = first + (flags.length + 1) := by omega
+    have ih' := ih next (first := first + 1) y ((hframe 0 (by decide)).trans hpnum)
+      ((hframe 1 (by decide)).trans hpden) ((hframe 2 (by decide)).trans hqnum)
+      ((hframe 3 (by decide)).trans hqden) ((hframe 10 (by decide)).trans hone) hy8
+      ((hframe 11 (by decide)).trans (hstop.trans hlength.symm))
+      ((hframe 12 (by decide)).trans hbase) ((hframe 13 (by decide)).trans hstep)
+      ((hframe 14 (by decide)).trans hwanted) (by omega) htags' hpre' (hlength ▸ hfirst)
+      (hlength ▸ hbefore) (houtput.of_le (by omega))
+    refine (ih'.mono ?_ le_rfl le_rfl).congr_law (by simp [next])
+    rintro z ⟨hlo, hhi, hmod⟩
+    simp only [Modifies.block_iff] at hmod ⊢
+    exact ⟨by omega, by omega,
+      fun a h => (hmod a (by omega)).trans (haway a (by omega))⟩
 
 end Cslib.Complexity.SharpNFA
