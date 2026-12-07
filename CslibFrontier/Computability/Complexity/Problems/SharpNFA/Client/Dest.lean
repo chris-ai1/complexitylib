@@ -65,9 +65,9 @@ structure DestEnv where
   /-- The rates of the next layer. -/
   newRates : ℕ
 
--- Workaround (realize-friction R8): the structure encoding of `word_enc_structure` nests
--- seventeen `appendWords`, and `realize` times out when it wires a call whose argument
--- contains a whole `DestEnv`. A vector literal evaluates coordinate by coordinate.
+-- A vector literal rather than `word_enc_structure` (realize-friction R8): the derived
+-- encoding of a 17-field structure takes ~10 s to elaborate, one of 22 fields (`CoreEnv`)
+-- times out.
 /-- Word encoding of `DestEnv`, its fields in order. -/
 def destEnvWords : DestEnv ↪ (Fin 17 → ℕ) where
   toFun e := ![e.states, e.replicas, e.beta, e.gamma, e.liveRow, e.colF, e.colT, e.oldMeta,

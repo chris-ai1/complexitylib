@@ -88,8 +88,8 @@ structure CoreEnv where
   /-- The retained tags of one slice. -/
   finish : ℕ
 
--- Workaround (realize-friction R8): a vector literal instead of a `word_enc_structure`
--- encoding, so that `realize` can wire calls passing a whole `CoreEnv`.
+-- A vector literal rather than `word_enc_structure`, whose derivation times out at 22 fields
+-- (realize-friction R8).
 /-- Word encoding of `CoreEnv`, its fields in order. -/
 def coreEnvWords : CoreEnv ↪ (Fin 22 → ℕ) where
   toFun c := ![c.states, c.replicas, c.beta, c.gamma, c.cap, c.colF, c.colT, c.live, c.initCache,
