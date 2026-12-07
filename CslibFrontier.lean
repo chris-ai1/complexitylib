@@ -7230,6 +7230,7 @@ public import CslibFrontier.Computability.Machines.Turing.MultiTape.PolyTime
 public import CslibFrontier.Computability.Complexity.Polyhedra.VectorPartition
 public import CslibFrontier.Algorithms.WordRAM.MatrixMultiplication.Schonhage.BandCatalogue
 public import CslibFrontier.Computability.Machines.Turing.MultiTape.Probabilistic.Replay.WithOracleInput
+public import CslibFrontier.Computability.WordRAM.Realization.KeepsFrontier
 public import CslibFrontier.DataStructure.Memory.RecordLink
 public import CslibFrontier.Computability.Circuit.Arithmetic.Separation.Interpreter.ListPrograms
 public import CslibFrontier.Crypto.Game.HiddenBit
@@ -11583,6 +11584,7 @@ public import CslibFrontier.Computability.Machines.Turing.MultiTape.Internal.Ker
 public import CslibFrontier.Computability.Complexity.Classes.CountingHierarchy.Generator
 public import CslibFrontier.Computability.Circuit.Quantum.Oracle.RandomOracle
 public import CslibFrontier.Computability.Circuit.Encoding.Layer
+public import CslibFrontier.Computability.WordRAM.Realization.RandomValid
 public import CslibFrontier.Crypto.Computational.FuzzyExtractor.Reusable.Security
 public import CslibFrontier.Foundations.Data.Option.Rel
 public import CslibFrontier.Foundations.Algebra.Order.SemiringSpectrum.Extension
@@ -11733,6 +11735,7 @@ public import CslibFrontier.MachineLearning.PACBayes.Catoni
 public import CslibFrontier.Algorithms.WordRAM.ExactTriangle.ParameterSelecting.Exec
 public import CslibFrontier.Computability.Kolmogorov.Incompleteness
 public import CslibFrontier.Crypto.Computational.LWE.NormalForm
+public import CslibFrontier.Computability.WordRAM.Realization.QueryPaid
 public import CslibFrontier.Computability.Machines.Turing.MultiTape.Probabilistic.PairSampler
 public import CslibFrontier.Computability.Complexity.Problems.SAT.GeometryData
 public import CslibFrontier.Crypto.Computational.TwoStage

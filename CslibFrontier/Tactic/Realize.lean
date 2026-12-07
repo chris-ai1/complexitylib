@@ -10,6 +10,7 @@ module
 public import CslibFrontier.Computability.WordRAM.Realization.WhileAbsorb
 public import CslibFrontier.Computability.WordRAM.Realization.Reindex
 public import CslibFrontier.Computability.WordRAM.Realization.Consequence
+public import CslibFrontier.Computability.WordRAM.Realization.QueryPaid
 public meta import Mathlib.Tactic.FunProp.Theorems
 
 /-!
@@ -58,8 +59,12 @@ unfolding definitions, with one rule per form:
 * `match` on an optional word or word pair: the client equals the branch on its presence tag
   (`Realizes.congr`, proved by cases).
 * `iterate step D n a`: `Realizes.iterateRuntime`, after adapting `D` and any captured live words
-  to the whole environment. The source and reached-state domain and `iterationWork` are transported
-  back to the client's original loop.
+  to the whole environment. A loop environment `D` that is not made of live words (such as
+  `(totals, n / 2)`) can be computed once, before the loop (`realize.stageLoopEnv`), so its glue
+  and domain are stated once. The reached-state domain and `iterationWork` are transported back to
+  the client's loop; with `realize.clientLoopDomains` it is `iterationSafe step safe w D n a s`
+  with `safe` the domain of `step` itself when `step` has a certificate, ready for the step's own
+  spec, also when `D` is not the whole environment.
 * `boundedWhile G step D n a`: `Realizes.whileBounded`. The guard `G D r` may be `a = b`, `a < b`,
   `a > b`, `a ≠ 0` (tested as `0 < a`), or `a + 1 ≤ b` (tested as `a < b`), with any decidability
   instance, over the live words and the state's words. An operand independent of the state is
@@ -82,7 +87,9 @@ Fixed glue and finite control work is absorbed (`Realizes.mono_mul`). Called met
 their work; binds sum it and branches select only the reached alternative's work. Loops retain
 `iterationWork` or `whileWork`, including one control unit per reached iteration. A zero-work
 body that begins with a query, or matches a local `1 ≤ memoryCost` / `0 < memoryCost` hypothesis,
-keeps the query-paid rule (`iterate₀` or `while₀`).
+keeps the query-paid rule (`iterate₀` or `while₀`). With `realize.queryPaidCalls`, a query on
+every path is also found later in the body, through sequencing, maps and both branches of an
+`if`, and certified calls count through local `1 ≤ memoryCost` facts (`QueryPaid`).
 Intermediate domains and grades are stated in the client's own terms, with the replies of
 earlier queries written as `s.mem a`, `s.frontier`, updated memories, or the interpreter's result
 of a called method; a loop contributes its `iterationSafe` or `whileSafe` domain.
@@ -92,6 +99,25 @@ memory, input fits, memory well-formedness and the goal's domain. Nonzero genera
 adds the client's valid history as `hv`; `realize with <name>` retains the client's valid history
 under `<name>` for zero-work goals as well. It splits conjunctions and `if`s of the domain, then
 leaves the generated work's comparison with the requested budget under the same entry assumptions.
+The refinements below are options, off by default because existing proofs handle the goals they
+change; `set_option realize.tidy true` turns all of them on, and so does `realize … cases pat`:
+
+* `realize.stageLoopEnv`, `realize.clientLoopDomains`, `realize.queryPaidCalls`: the loop
+  refinements described above.
+* `realize.namedProjections`: goals and `h` use named projections (`d.1.2`), as user hypotheses
+  do, so that `omega` sees the same atoms.
+* `realize.hoistBranchGoals`: a condition required identically by both alternatives of an `if`
+  is one goal, without the branch hypothesis.
+* `realize.closeNumerals`: conditions about numerals only (`2 ≠ 0`) are closed by `decide`.
+* `realize.closeFromDomain`: a condition that is a conjunct of the requested domain `h` (after
+  unfolding its definitions) is closed.
+
+`realize … cases pat` then destructures the environment `d` by the `rcases`
+pattern `pat` in every remaining goal, reduces the tuple projections and closes the conditions
+that are now conjuncts of `h`, so goals name the environment's components as
+the client's `match` does. Domains written as definitions by pattern matching
+(`| ((row, col), j), s => …`) unfold to such names; definitions with projections (`d.1.2`) keep
+them.
 Zero work and definitionally matching budgets close automatically. Local method certificates
 are tried in context order; the remaining rule selection follows the client syntax, without
 searching for bounds. An unsupported form is reported with its subterm.
@@ -110,6 +136,10 @@ interpreter's run. The kernel checks, locally at each form, that the rule's stat
 
 * `Cslib.Tactic.Realize.Combinators`: proof-combinator bundle for a realization judgment.
 * `Cslib.Tactic.Realize.elabRealize`: judgment-parametric elaboration entry point.
+* the options `realize.tidy`, `realize.stageLoopEnv`, `realize.clientLoopDomains`,
+  `realize.queryPaidCalls`,
+  `realize.namedProjections`, `realize.hoistBranchGoals`, `realize.closeNumerals`,
+  `realize.closeFromDomain`.
 * `realize`: the tactic.
 -/
 
@@ -135,6 +165,65 @@ structure Combinators where
   (branch0 branch : Name)
   /-- Bounded iteration and `boundedWhile` loop rules. -/
   (iterate0 iterateRuntime while0 whileBounded : Name)
+
+/-! ### Options
+
+Each refinement of the presentation of goals can be switched off, for instance with
+`set_option realize.hoistBranchGoals false in`, to recover the earlier statement. -/
+
+/-- Turn on every refinement below. -/
+register_option realize.tidy : Bool := {
+  defValue := false
+  descr := "realize: turn on every refinement of loops and goals (the `realize.*` options)"
+}
+
+/-- Whether the refinement `o` is on, by itself or through `realize.tidy`. -/
+def realizeOption (o : Lean.Option Bool) : CoreM Bool := do
+  let opts ← getOptions
+  return o.get opts || realize.tidy.get opts
+
+/-- Compute a loop environment that is not made of live words once, before the loop. -/
+register_option realize.stageLoopEnv : Bool := {
+  defValue := false
+  descr := "realize: compute a loop's environment once, before the loop"
+}
+
+/-- State loop domains and grades for the client's own loop step and environment. -/
+register_option realize.clientLoopDomains : Bool := {
+  defValue := false
+  descr := "realize: state loop domains and grades for the client's own step and environment"
+}
+
+/-- Derive query-paid loop control from the body's syntax, through certified calls. -/
+register_option realize.queryPaidCalls : Bool := {
+  defValue := false
+  descr := "realize: prove that a loop body queries on every path from its syntax"
+}
+
+/-- State entry goals with named projections, as user hypotheses are. -/
+register_option realize.namedProjections : Bool := {
+  defValue := false
+  descr := "realize: state entry goals with named projections instead of raw ones"
+}
+
+/-- State a condition required identically by both alternatives of an `if` once. -/
+register_option realize.hoistBranchGoals : Bool := {
+  defValue := false
+  descr := "realize: state a condition common to both branches of an `if` once"
+}
+
+/-- Close an entry goal that is a conjunct of the requested domain `h`. -/
+register_option realize.closeFromDomain : Bool := {
+  defValue := false
+  descr := "realize: close entry goals that are conjuncts of the requested domain"
+}
+
+/-- Close entry goals about numerals only (`2 ≠ 0`) by `decide`, and randomized conditions
+`∀ a s', … → True`. -/
+register_option realize.closeNumerals : Bool := {
+  defValue := false
+  descr := "realize: close entry goals about numerals only, or trivially true, by `decide`"
+}
 
 /-- Combinator bundle for ordinary `Realizes` goals. -/
 def unboundedCombinators : Combinators where
@@ -242,8 +331,48 @@ def encodingWidth (enc : Expr) : MetaM Nat := do
     | throwError "realize: the encoding width is not a numeral in{indentExpr ty}"
   return l
 
+/-- State structure projections as raw projections (`Prod.fst x` as `x.1`), so that live words
+and operands compare syntactically whichever way their projections were built. -/
+def projNormal (e : Expr) : MetaM Expr := do
+  let env ← getEnv
+  Meta.transform e (post := fun sub => do
+    if let some fn := sub.getAppFn.constName? then
+      if let some info := env.getProjectionFnInfo? fn then
+        if !info.fromClass && sub.getAppNumArgs == info.numParams + 1 then
+          if let some (.ctorInfo ci) := env.find? info.ctorName then
+            return .done (.proj ci.induct info.i sub.appArg!)
+    return .continue)
+
 /-- The atoms of `enc x`, for `x` an expression in the environment variable. -/
-def encodingAtoms (enc x : Expr) (l : Nat) : MetaM (Array Expr) :=
+partial def encodingAtoms (enc x : Expr) (l : Nat) : MetaM (Array Expr) := do
+  -- A pair encoding `(e₁.prodMap e₂).trans (Fin.appendEquiv l₁ l₂).toEmbedding` (the pair
+  -- instance, `appendWords`) has the atoms of `e₁` at `x.1` followed by those of `e₂` at `x.2`:
+  -- evaluating `Fin.append` coordinate by coordinate is slow on wide environments.
+  let mut e := enc
+  for _ in [0:8] do
+    if e.isAppOfArity ``Function.Embedding.trans 5 then break
+    if let some e' ← unfoldProjInst? e then e := e'.headBeta; continue
+    if e.getAppFn.isConstOf ``appendWords then
+      if let some e' ← unfoldDefinition? e then e := e'.headBeta; continue
+    let e' ← whnfR e
+    if e' == e then break
+    e := e'
+  if e.isAppOfArity ``Function.Embedding.trans 5 then
+    let f := e.getArg! 3
+    let g := e.getArg! 4
+    if f.isAppOfArity ``Function.Embedding.prodMap 6 &&
+        (g.isAppOfArity ``Equiv.toEmbedding 3) &&
+        (g.appArg!.isAppOfArity ``Fin.appendEquiv 3) then
+      if let some r ← tryBacktrack? (do
+          let e₁ := f.getArg! 4
+          let e₂ := f.getArg! 5
+          let l₁ ← encodingWidth e₁
+          let l₂ ← encodingWidth e₂
+          unless l₁ + l₂ == l do return none
+          let a₁ ← encodingAtoms e₁ (← whnf (← mkAppM ``Prod.fst #[x])) l₁
+          let a₂ ← encodingAtoms e₂ (← whnf (← mkAppM ``Prod.snd #[x])) l₂
+          return some (a₁ ++ a₂)) then
+        return r
   (Array.range l).mapM fun j => do
     whnf (mkApp (← mkAppM ``DFunLike.coe #[enc, x]) (← finLit l j))
 
@@ -252,6 +381,14 @@ themselves in weak-head normal form, and otherwise by definitional equality. -/
 def findAtom (atoms : Array Expr) (e : Expr) : MetaM (Option Nat) := do
   let e' ← whnf e
   if let some i := atoms.findIdx? (· == e') then return some i
+  -- A projection is first compared with the projections of the same field only, whose bases are
+  -- unified under reducible transparency: failed unifications against every word of a wide
+  -- environment are what is expensive. Everything else falls back to unification.
+  if let .proj s i b := e' then
+    for h : j in [0:atoms.size] do
+      if let .proj s' i' b' := atoms[j] then
+        if s == s' && i == i' then
+          if ← withNewMCtxDepth (withReducible (isDefEq b b')) then return some j
   for h : i in [0:atoms.size] do
     if ← withNewMCtxDepth (isDefEq e' atoms[i]) then return some i
   return none
@@ -836,6 +973,27 @@ private def bindPure (a cont : Expr) : MetaM Expr := do
   let pa ← mkAppOptM ``Pure.pure #[prog, none, mkConst ``Nat, a]
   mkAppOptM ``Bind.bind #[prog, none, mkConst ``Nat, none, pa, cont]
 
+/-- `Bind.bind (pure a) cont` in `Memory.Prog`, for an answer of any type. -/
+def bindPureAny (a cont : Expr) : MetaM Expr := do
+  let prog := mkConst ``Memory.Prog
+  let pa ← mkAppOptM ``Pure.pure #[prog, none, ← inferType a, a]
+  mkAppOptM ``Bind.bind #[prog, none, none, none, pa, cont]
+
+/-- A loop environment `D` some of whose encoded words are not live, together with
+`pure D >>= fun e => loop e`, which computes it once before the loop. `none` when every word of
+`D` is live or `D` has no word encoding. -/
+def stageLoopEnv? (atoms : Array Expr) (D : Expr)
+    (loop : Expr → MetaM Expr) : MetaM (Option Expr) := do
+  let Δ ← inferType D
+  let some inst ← synthInstance? (← mkAppM ``WordEncoding #[Δ]) | return none
+  let enc ← mkAppOptM ``WordEncoding.encode #[Δ, inst]
+  let enc := (← unfoldProjInst? enc).getD enc
+  let k ← encodingWidth enc
+  let coords ← encodingAtoms enc D k
+  if ← coords.allM fun c => do return (← findAtom atoms c).isSome then return none
+  let cont ← withLocalDeclD `e Δ fun e => do mkLambdaFVars #[e] (← loop e)
+  return some (← bindPureAny D cont)
+
 /-- Prove `∀ d i, output (f d) i = g i (input d)` for `i : Fin l` by `Fin.cases`, with one `rfl` per
 coordinate. Both sides are the same coordinate by construction of `g` (`coordinates`, `analyze`);
 the kernel checks each `rfl`. -/
@@ -1175,9 +1333,63 @@ private def matchLocalMemoryCost (prog s goal : Expr) : MetaM (Option Expr) := d
       return some pf
   return none
 
+/-- Prove `1 ≤ memoryCost prog s` from the client syntax: a query, a local `1 ≤ memoryCost` fact
+for a certified call, a sequence one of whose parts queries (the continuation on every outcome),
+a mapped client, or a conditional both of whose branches query. Definitions are unfolded. -/
+private partial def queryPaidProof? (prog s : Expr) (fuel : Nat := 48) : MetaM (Option Expr) := do
+  if fuel == 0 then return none
+  let goal ← mkAppM ``LE.le #[mkNatLit 1, ← mkAppM ``memoryCost #[prog, s]]
+  let hint (pf : Expr) : MetaM (Option Expr) := do
+    return some (← mkExpectedTypeHint pf goal)
+  if let some pf ← matchLocalMemoryCost prog s goal then return some pf
+  if prog.isAppOfArity ``PFunctor.FreeM.lift 2 then
+    if let some pf ← tryBacktrack? (do
+        hint (← mkAppM ``one_le_memoryCost_lift #[← whnfR prog.appArg!, s])) then
+      return some pf
+  if prog.isAppOfArity ``PFunctor.FreeM.liftBind 4 then
+    if let some pf ← tryBacktrack? (do
+        hint (← mkAppM ``one_le_memoryCost_liftBind #[prog.getArg! 2, prog.getArg! 3, s])) then
+      return some pf
+  if let some (_, m, f) := bindArgs? prog then
+    if let some h ← queryPaidProof? m.headBeta s (fuel - 1) then
+      if let some pf ← tryBacktrack? (do
+          hint (← mkAppOptM ``one_le_memoryCost_bind_left
+            #[none, none, m, f, s, h])) then
+        return some pf
+    let α ← inferType (← mkAppM ``memoryCost #[m, s]) -- forces `m` to be a client
+    let _ := α
+    let mTy ← whnfR (← inferType m)
+    let some h ← withLocalDeclD `a mTy.appArg! fun a =>
+        withLocalDeclD `t (mkConst ``Memory.State) fun t => do
+          let some h ← queryPaidProof? (mkApp f a).headBeta t (fuel - 1) | return none
+          return some (← mkLambdaFVars #[a, t] h)
+      | return none
+    return ← tryBacktrack? (do
+      hint (← mkAppOptM ``one_le_memoryCost_bind_right #[none, none, m, f, s, h]))
+  if isClientMap prog then
+    let some h ← queryPaidProof? prog.appArg!.headBeta s (fuel - 1) | return none
+    return ← tryBacktrack? (do
+      hint (← mkAppOptM ``one_le_memoryCost_map #[none, none, prog.appFn!.appArg!, none, s, h]))
+  if prog.isAppOfArity ``ite 5 then
+    let c := prog.getArg! 1
+    let branch (alt : Expr) (hc : Expr) : MetaM (Option Expr) :=
+      withLocalDeclD `hc hc fun h => do
+        let some pf ← queryPaidProof? alt s (fuel - 1) | return none
+        return some (← mkLambdaFVars #[h] pf)
+    let some hp ← branch (prog.getArg! 3) c | return none
+    let some hq ← branch (prog.getArg! 4) (mkNot c) | return none
+    return ← tryBacktrack? (do
+      hint (← mkAppOptM ``one_le_memoryCost_ite
+        #[none, c, prog.getArg! 2, prog.getArg! 3, prog.getArg! 4, s, hp, hq]))
+  let progR ← whnfR prog
+  if progR != prog then return ← queryPaidProof? progR s (fuel - 1)
+  if let some next ← unfoldDefinition? prog then
+    return ← queryPaidProof? next.headBeta s (fuel - 1)
+  return none
+
 /-- Keep query-paid loop control (`∀ x s, 1 ≤ memoryCost (body x) s`) when the body has zero local
-work and either begins with a memory query or matches a local `1 ≤ memoryCost` / `0 < memoryCost`
-hypothesis. -/
+work and issues a memory query on every path (`queryPaidProof?`), including through certified
+calls that have a local `1 ≤ memoryCost` / `0 < memoryCost` fact. -/
 private def queryPayment? (body ty work : Expr) : MetaM (Option Expr) := do
   unless ← isZeroWork ty work do return none
   withLocalDeclD `x ty fun x => withLocalDeclD `s (mkConst ``Memory.State) fun s => do
@@ -1191,6 +1403,9 @@ private def queryPayment? (body ty work : Expr) : MetaM (Option Expr) := do
         return some pf
     if let some pf ← matchLocalMemoryCost prog.headBeta s goal then
       return some (← mkLambdaFVars #[x, s] pf)
+    unless ← realizeOption realize.queryPaidCalls do return none
+    if let some pf ← tryBacktrack? (queryPaidProof? prog.headBeta s) then
+      return some (← mkLambdaFVars #[x, s] (← mkExpectedTypeHint pf goal))
     return none
 
 /-- Apply `funext` across `xs` in outer-to-inner order around a pointwise equality proof `eq`. -/
@@ -1261,13 +1476,44 @@ private def bindPureOut (comb : Combinators) (d val : Expr) (hVal hCont : Out) :
         (← reduceProjections (hCont.safe.beta #[w, pair, s])))
   return { proof, output := hCont.output, safe, work := ← certificateWork comb proof }
 
-/-- State a loop body's domain in the client's loop environment `(Δ × σ)` at fixed `e₀`. -/
-private def adaptLoopSafe (pairTy e₀ bodySafe : Expr) : MetaM Expr :=
+/-- Contract `(p.1, p.2)` to `p`, innermost first, so that a tuple of projections of one value is
+stated as that value. -/
+def etaContractProd (e : Expr) : MetaM Expr :=
+  Meta.transform e (post := fun sub => do
+    if sub.isAppOfArity ``Prod.mk 4 then
+      let a := (sub.getArg! 2).consumeMData
+      let b := (sub.getArg! 3).consumeMData
+      let base? (x : Expr) (fn : Name) (idx : Nat) : Option Expr :=
+        if x.isAppOfArity fn 3 then some x.appArg!.consumeMData
+        else if let .proj ``Prod i p := x then (if i == idx then some p.consumeMData else none)
+        else none
+      if let (some p, some q) := (base? a ``Prod.fst 0, base? b ``Prod.snd 1) then
+        if p == q then return .done p
+    return .continue)
+
+/-- State a loop body's grade or domain `F (e₀, x.2)` for the client's loop environment `(Δ × σ)`:
+the client's environment `D` (the value of the loop environment at `e₀`) becomes `x.1`, so that
+the result agrees with `F (e₀, ·)` at `(D, ·)` definitionally and is stated as the client's own
+predicate on its loop's pairs whenever the body's is. -/
+private def abstractLoopEnv (x D e : Expr) : MetaM Expr := do
+  unless ← realizeOption realize.clientLoopDomains do return ← reduceProjections e
+  let e ← etaContractProd (← reduceProjections e)
+  let x1 ← mkAppM ``Prod.fst #[x]
+  let D ← etaContractProd (← reduceProjections D)
+  let e ← if D.hasLooseBVars then pure e else
+    pure ((← kabstract e D).instantiate1 x1)
+  etaContractProd (← reduceProjections e)
+
+/-- State a loop body's domain in the client's loop environment `(Δ × σ)` at fixed `e₀`, where the
+client's loop environment is `D`. -/
+private def adaptLoopSafe (pairTy e₀ D bodySafe : Expr) : MetaM Expr :=
   withLocalDeclD `w (mkConst ``Nat) fun w =>
     withLocalDeclD `x pairTy fun x =>
       withLocalDeclD `s (mkConst ``Memory.State) fun s => do
         let y ← mkAppM ``Prod.mk #[e₀, ← mkAppM ``Prod.snd #[x]]
-        mkLambdaFVars #[w, x, s] (← reduceProjections (bodySafe.beta #[w, y, s]))
+        let b ← abstractLoopEnv x D (bodySafe.beta #[w, y, s])
+        let f ← mkLambdaFVars #[w, x, s] b
+        return if ← realizeOption realize.clientLoopDomains then f.eta else f
 
 /-- State a loop body's local work in the client's loop environment `(Δ × σ)` at fixed `e₀`,
 with the pointwise `rfl` agreement proof `∀ x s, bodyWork (e₀, x) s = clientWork (D, x) s`. -/
@@ -1276,7 +1522,9 @@ private def adaptLoopWork (pairTy σ e₀ D bodyWork : Expr) : MetaM (Expr × Ex
   let clientWork ← withLocalDeclD `x pairTy fun x =>
     withLocalDeclD `s state fun s => do
       let y ← mkAppM ``Prod.mk #[e₀, ← mkAppM ``Prod.snd #[x]]
-      mkLambdaFVars #[x, s] (← reduceProjections (bodyWork.beta #[y, s]))
+      let b ← abstractLoopEnv x D (bodyWork.beta #[y, s])
+      let f ← mkLambdaFVars #[x, s] b
+      return if ← realizeOption realize.clientLoopDomains then f.eta else f
   let hw ← withLocalDeclD `x σ fun x => withLocalDeclD `s state fun s => do
     let lhs := bodyWork.beta #[← mkAppM ``Prod.mk #[e₀, x], s]
     let rhs := clientWork.beta #[← mkAppM ``Prod.mk #[D, x], s]
@@ -2016,6 +2264,11 @@ environment (`iterate_congr`). Retain iteration work unless a query pays for eac
 private partial def realizeIterate (ctx : Ctx) (env : Env) (d : Expr) (atoms : Array Expr)
     (σ step D n a : Expr) (output? : Option Expr) : TermElabM Out := do
   unless ctx.exact do throwError "realize: loops are certified in the exact basis"
+  -- A loop environment that is not made of live words is computed once, before the loop, so its
+  -- glue and domain are stated once: `iterate step D n a = pure D >>= fun e => iterate step e n a`.
+  if (← realizeOption realize.stageLoopEnv) && D != d && !D.hasLooseBVars then
+    if let some stage ← stageLoopEnv? atoms D fun e => mkAppM ``iterate #[step, e, n, a] then
+      return ← realizeBody ctx env d atoms stage output?
   let out ← output?.getDM (encodingOf σ)
   let l ← encodingWidth out
   let envB ← extend env σ out l
@@ -2070,9 +2323,10 @@ private partial def realizeIterate (ctx : Ctx) (env : Env) (d : Expr) (atoms : A
         #[env.ty, σ, ← inferType D, body, step, hB.work, clientWork, d, D, hbody, hw, n, a, s]
       mkFunextN #[d, s] (← mkExpectedTypeHint h (← mkEq (work.beta #[d, s]) (work'.beta #[d, s])))
     pure (← transportField proof workEq 9, work')
-  if !captured then return { proof, output := out, safe, work }
+  if !captured && !(← realizeOption realize.clientLoopDomains) then
+    return { proof, output := out, safe, work }
   -- State the reached-state domain in the original loop's terms, as in `realizeWhile`.
-  let clientSafe ← adaptLoopSafe pairTy d hB.safe
+  let clientSafe ← adaptLoopSafe pairTy d D hB.safe
   let safe' ← withLocalDeclD `w nat fun w => withLocalDeclD `s state fun s => do
     let pair ← mkAppM ``Prod.mk #[d, a]
     let sn ← reduceProjections (hN.safe.beta #[w, pair, s])
@@ -2189,7 +2443,7 @@ private partial def realizeWhile (ctx : Ctx) (env : Env) (d : Expr) (atoms : Arr
   let h ← mkAppM ctx.comb.congr #[h, eq]
   -- the domain in the client's terms: the body's domain at the client's loop environment
   let pairTy ← mkAppM ``Prod #[Δ, σ]
-  let safeB ← adaptLoopSafe pairTy e₀ hB.safe
+  let safeB ← adaptLoopSafe pairTy e₀ D hB.safe
   let safe ← withLocalDeclD `w nat fun w => withLocalDeclD `s state fun s => do
     let spec ← mkAppM ``Memory.spec #[w]
     let valid ← mkAppM ``StateTransitionSpec.ValidHistory
@@ -2267,17 +2521,21 @@ private partial def realizeBind (ctx : Ctx) (env : Env) (d m f : Expr) (output? 
 
 end
 
-/-- Split the conjunctions and `if`s of a synthesized domain into separate goals. -/
-partial def splitDomain (g : MVarId) : MetaM (List MVarId) := g.withContext do
+/-- Split the conjunctions and `if`s of a synthesized domain into separate goals. With `hoist`, a
+condition required identically in both alternatives of an `if` is one goal, stated without the
+branch hypothesis. -/
+partial def splitDomain (g : MVarId) (hoist : Bool := false) : MetaM (List MVarId) :=
+  g.withContext do
   let t ← instantiateMVars (← g.getType)
   if t.isConstOf ``True then
     g.assign (mkConst ``True.intro)
     return []
   if t.isAppOfArity ``And 2 then
     let [g₁, g₂] ← g.apply (mkConst ``And.intro) | throwError "realize: internal split error"
-    return (← splitDomain g₁) ++ (← splitDomain g₂)
+    return (← splitDomain g₁ hoist) ++ (← splitDomain g₂ hoist)
   if t.isAppOfArity ``ite 5 then
     let c := t.getArg! 1
+    let lctx ← getLCtx
     let (gpos, gneg) ← g.byCases c `hc
     let pos ← gpos.mvarId.withContext do
       let eq ← mkAppOptM ``ite_eq_left
@@ -2287,7 +2545,28 @@ partial def splitDomain (g : MVarId) : MetaM (List MVarId) := g.withContext do
       let eq ← mkAppOptM ``ite_eq_right
         #[c, t.getArg! 2, mkFVar gneg.fvarId, t.getArg! 0, t.getArg! 3, t.getArg! 4]
       gneg.mvarId.replaceTargetEq (t.getArg! 4) eq
-    return (← splitDomain pos) ++ (← splitDomain neg)
+    let pos ← splitDomain pos hoist
+    let neg ← splitDomain neg hoist
+    unless hoist do return pos ++ neg
+    -- A condition of both alternatives that does not mention a branch hypothesis is stated once.
+    let mut common : List MVarId := []
+    let mut negLeft := neg
+    let mut posLeft : List MVarId := []
+    for g₁ in pos do
+      let t₁ ← instantiateMVars (← g₁.getType)
+      let closed := !t₁.hasMVar && (Lean.collectFVars {} t₁).fvarIds.all lctx.contains
+      let match? ← if closed then negLeft.findM? fun g₂ => do
+          return (← instantiateMVars (← g₂.getType)) == t₁
+        else pure none
+      match match? with
+      | some g₂ =>
+        let shared ← mkFreshExprSyntheticOpaqueMVar t₁ (← g₁.getTag)
+        g₁.assign shared
+        g₂.assign shared
+        negLeft := negLeft.filter (· != g₂)
+        common := common ++ [shared.mvarId!]
+      | none => posLeft := posLeft ++ [g₁]
+    return common ++ posLeft ++ negLeft
   return [g]
 
 /-- Present an entry obligation in the same source context as its domain and work budget. -/
@@ -2295,9 +2574,53 @@ def entryGoal (g : MVarId) (historyName? : Option Name) : MetaM MVarId := do
   let (xs, g) ← g.introN 7 [`w, `d, `s, `hwords, `hmem, historyName?.getD `hv, `h]
   let g ← if historyName?.isSome then pure g else g.clear xs[5]!
   g.withContext do
-    let g ← g.replaceTargetDefEq (← Core.betaReduce (← g.getType))
+    let named ← realizeOption realize.namedProjections
+    let norm (e : Expr) : MetaM Expr := do
+      let e ← Core.betaReduce e
+      if named then etaContractStructures (← reduceProjections e) else pure e
+    let g ← g.replaceTargetDefEq (← norm (← g.getType))
     let hdecl := (← getLCtx).lastDecl.get!
-    g.replaceLocalDeclDefEq hdecl.fvarId (← Core.betaReduce hdecl.type)
+    g.replaceLocalDeclDefEq hdecl.fvarId (← norm hdecl.type)
+
+/-- Close a goal that mentions no local hypothesis or variable by `decide`, when it reduces. -/
+def closeNumeral (g : MVarId) : MetaM Bool := do
+  unless ← realizeOption realize.closeNumerals do return false
+  let t ← instantiateMVars (← g.getType)
+  if t.hasFVar || t.hasMVar then return false
+  let some inst ← synthInstance? (← mkAppM ``Decidable #[t]) | return false
+  let some pf ← tryBacktrack? (do
+      let d := mkApp2 (mkConst ``Decidable.decide) t inst
+      let r ← withAtLeastTransparency .default <| whnf d
+      unless r.isConstOf ``Bool.true do return none
+      return some (← mkAppOptM ``of_decide_eq_true #[t, inst, ← mkEqRefl (mkConst ``Bool.true)]))
+    | return false
+  g.assign pf
+  return true
+
+/-- Close a goal that is, up to reducible unfolding, a conjunct of a local hypothesis named
+`h` (the requested domain), unfolding definitions of `h` to expose its conjunctions. -/
+def closeFromDomain (g : MVarId) : MetaM Bool := g.withContext do
+  unless ← realizeOption realize.closeFromDomain do return false
+  let some decl := (← getLCtx).findFromUserName? `h | return false
+  let t ← instantiateMVars (← g.getType)
+  let rec go (pf ty : Expr) : Nat → MetaM Bool
+  | 0 => return false
+  | fuel + 1 => do
+    if ← withReducible (withNewMCtxDepth (isDefEq ty t)) then
+      g.assign pf
+      return true
+    let ty ← whnfD ty
+    if ty.isAppOfArity ``And 2 then
+      if ← go (← mkAppM ``And.left #[pf]) ty.appFn!.appArg! fuel then return true
+      return ← go (← mkAppM ``And.right #[pf]) ty.appArg! fuel
+    return false
+  go decl.toExpr (← instantiateMVars decl.type) 16
+
+open Lean Elab Tactic in
+/-- Close the main goal when it is a conjunct of the domain hypothesis `h` (`closeFromDomain`). -/
+elab "realize_close_domain" : tactic => do
+  unless ← closeFromDomain (← getMainGoal) do throwError "realize_close_domain: no conjunct"
+  replaceMainGoal []
 
 /-- Prove a goal matching `comb.cert B p input output safe work`, leaving genuine fit, domain and
 budget conditions in the entry context, with valid history available for nonzero generated work or
@@ -2338,7 +2661,10 @@ def elabRealize (comb : Combinators) (historyName? : Option Name := none) :
   evalTactic (← `(tactic|
     try simp only [true_and, and_true, and_self, Nat.add_zero, iterationSafe_true]))
   let gs ← getGoals
-  let gs ← gs.flatMapM fun g => liftMetaM (splitDomain g)
+  let hoist ← realizeOption realize.hoistBranchGoals
+  let gs ← gs.flatMapM fun g => liftMetaM (splitDomain g hoist)
+  let gs ← gs.filterM fun g => do
+    return !(← liftMetaM (closeNumeral g)) && !(← liftMetaM (closeFromDomain g))
   -- A condition repeated in the same local context is proved once.
   let mut kept : Array MVarId := #[]
   for g in gs do
@@ -2394,5 +2720,25 @@ macro_rules
     let certificates := certificates.map (·.getElems) |>.getD #[]
     `(tactic| (conv => arg 2; ext d; simp only [$rules,*]);
       realize [$certificates,*] $[with $hv:ident]?)
+
+/-- `realize [c₁, …] rewriting [r₁, …] cases pat` runs `realize` with `realize.tidy` (both lists
+are optional), then destructures the environment `d` by the `rcases` pattern `pat` in every
+remaining goal and reduces the projections of the resulting tuples, so that goals and the domain
+hypothesis `h` name the environment's components as the client's own `match` does. -/
+scoped syntax (name := realizeCases) "realize" (" [" term,* "]")?
+    (" rewriting " "[" Lean.Parser.Tactic.simpLemma,* "]")? " cases "
+    Lean.Parser.Tactic.rcasesPatMed : tactic
+
+macro_rules
+  | `(tactic| realize $[[$certificates,*]]? $[rewriting [$rules,*]]? cases $pat) => do
+    let certificates := certificates.map (·.getElems) |>.getD #[]
+    let base ← match rules with
+      | some rules => `(tactic| realize [$certificates,*] rewriting [$rules,*])
+      | none => `(tactic| realize [$certificates,*])
+    let dId := Lean.mkIdent `d
+    let destruct ← `(tactic| obtain $pat:rcasesPatMed := $dId:ident)
+    let reduce ← `(tactic| try dsimp only at *)
+    `(tactic| set_option realize.tidy true in
+      ($base; all_goals ($destruct; $reduce); all_goals try realize_close_domain))
 
 end Cslib.WordRAM

@@ -9,6 +9,7 @@ module
 
 public import CslibFrontier.Computability.WordRAM.Realization.RandomLoop
 public import CslibFrontier.Computability.WordRAM.Realization.RandomRules
+public import CslibFrontier.Computability.WordRAM.Realization.RandomValid
 public import CslibFrontier.Tactic.Realize
 public import CslibFrontier.Computability.WordRAM.Realization.ProgFrame
 
@@ -63,7 +64,8 @@ leaves, combined by sums, `pathMax`, `Finset.sup` over coin ranges, `if`, and
 After composition, `realize` introduces `w d s hwords hmem hv h`: the width, the environment,
 the memory, the input fits, memory well-formedness, the client's admissibility
 (`DemonicValid`) and the goal's domain. It splits the generated domain into goals, stated with
-named projections of the environment (`etaContractStructures`), then leaves
+named projections of the environment, and presented with the same `realize.*` options as the
+deterministic entry (`realize.tidy`), then leaves
 the comparison of the generated time and `rand` budget with the requested ones (closed when
 they agree definitionally).
 
@@ -495,11 +497,25 @@ def elabRealizeRand : TacticM Unit := withMainContext do
   let [gs, gt, gc] ← getGoals | throwError "realize: internal error splitting the obligations"
   setGoals [gs]
   evalTactic (← `(tactic| try simp only [true_and, and_true, and_self, Nat.add_zero]))
-  let domain ← (← getGoals).flatMapM fun g => liftMetaM (splitDomain g)
-  -- state the goals with named projections and without re-assembled structures, as the user's
-  -- hypotheses are
+  -- the same presentation as the deterministic entry: conditions common to both branches of an
+  -- `if` once, named projections, and conditions closed by numerals or by the domain `h`
+  let hoist ← realizeOption realize.hoistBranchGoals
+  let domain ← (← getGoals).flatMapM fun g => liftMetaM (splitDomain g hoist)
+  -- named projections are always on here, as in the first version of this entry
   let domain ← domain.mapM fun g => g.withContext do
     g.replaceTargetDefEq (← etaContractStructures (← instantiateMVars (← g.getType)))
+  -- with `realize.closeNumerals`, a support-quantified condition `∀ a s', … → True` (a
+  -- continuation without a domain) is closed
+  let closeTrivial ← realizeOption realize.closeNumerals
+  let domain ← domain.filterM fun g => g.withContext do
+    let t ← instantiateMVars (← g.getType)
+    if closeTrivial && t.isForall && t.getForallBody.isConstOf ``True then
+      let pf ← forallTelescope t fun xs _ => mkLambdaFVars xs (mkConst ``True.intro)
+      g.assign pf
+      return false
+    return true
+  let domain ← domain.filterM fun g => do
+    return !(← liftMetaM (closeNumeral g)) && !(← liftMetaM (closeFromDomain g))
   let mut kept : Array MVarId := #[]
   for g in domain do
     let t ← instantiateMVars (← g.getType)
