@@ -39,7 +39,6 @@ theorem realizes_destLoopStep :
     obtain ⟨⟨e, cap⟩, ⟨j, cnt, tot, ok⟩⟩ := d
     obtain ⟨hj, hd⟩ := h
     dsimp only at *
-  · exact hj
   · exact hd hc
   · intro a s' _
     split_ifs
@@ -197,8 +196,6 @@ theorem realizes_layerRun :
       layer_reached hH hmem.frontier_fits (hH.layout.states ▸ hj) hb
     · exact ⟨hH.states_fit.of_le (by have := hH.layout.states; omega), fun h => absurd h0 h⟩
     · exact ⟨hH.states_fit.of_le (by have := hH.layout.states; omega), fun _ => hdf⟩
-  · exact fun _ _ _ => trivial
-  · exact fun _ _ _ => trivial
   · simp [h0]
   · split_ifs with hok
     · exact le_rfl
@@ -282,7 +279,7 @@ theorem realizes_coreStepBranch :
   realize [realizes_layerRun]
   all_goals
     obtain ⟨hd, hlive, hL⟩ := h
-  all_goals try first | exact hlive | exact fun _ _ _ => hd | omega
+  all_goals try first | exact fun _ _ _ => hd | omega
   all_goals try exact Fits.of_le hd (Nat.succ_le_succ (Nat.pos_of_ne_zero hc))
   all_goals
     rcases coreEnv_dest_cases d.1 d.2.1 with
