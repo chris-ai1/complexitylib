@@ -31,8 +31,10 @@ so that composed certificates need no invented bounds:
 Uniform worst-case budgets compose additively, so the time of a composed certificate is in
 general larger than the path maximum `randCost` of the composed client: the exact law kernel
 `ExecRandLaw` carries one time bound for all paths, so the costs of two sequential parts are
-maximized separately. The two agree when the first part has one path, and `randCost` remains the
-canonical cost to compare with: every certificate's time dominates it up to the uniform charges.
+maximized separately. The two agree when the first part has one path. A judgment with time
+exactly `randCost + work`, as `Realizes` has `memoryCost + work`, would need a kernel that
+couples each native path with its client path; the grades here are instead stated with the
+canonical maxima `pathMax`, which `simp` evaluates on every client form.
 
 ## Main results
 

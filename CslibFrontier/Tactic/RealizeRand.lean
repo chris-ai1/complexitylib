@@ -40,8 +40,12 @@ environment, word-encoding and live-word conventions as the deterministic engine
 * a call of a method with a local `RealizesRand` certificate, on live words:
   `RealizesRand.reindex`. Arguments that are not live words are computed first.
 * `randIterate step D n a`: `RealizesRand.iterateMax`, after computing the initial state and the
-  fuel; the body runs over the whole environment and the loop state. `randWhile G step D n a`
-  is the iteration of its guarded body for the whole cutoff (`randWhile_eq_randIterate`).
+  fuel; the body runs over the whole environment and the loop state, and the domain (the body's
+  domain at every state reached before the cutoff) and grades (`iterationMax`) are stated for the
+  client's own loop `randIterate step D`. `randWhile G step D n a` is the iteration of its guarded
+  body for the whole cutoff (`randWhile_eq_randIterate`), so its time counts the cutoff.
+* A recursive client with the iteration equations is first restated as `randIterate` with
+  `realize [...] rewriting [h]`, `h` its equation with `randIterate` (proved by induction).
 
 ## Design
 
