@@ -101,6 +101,38 @@ theorem valid_randIterate {δ : Type} {body : δ × σ → Rand σ} {d : δ}
   | n + 1, j, a, s, hn, hI => valid_bind (h j (by omega) a s hI).1 fun b s' hb =>
       valid_randIterate I N h n (j + 1) b s' (by omega) ((h j (by omega) a s hI).2 b s' hb)
 
+/-- An invariant kept by every admissible step holds at every reached state. -/
+theorem RandomizedSpec.inv_of_mem_support' {D : RandomizedSpec} (I : D.State → Prop)
+    (hI : ∀ s o, I s → D.valid s o → ∀ r s', (r, s') ∈ (D.law o s).support → I s')
+    {p : D.toSpec.Client α} {s s' : D.toSpec.State} {a : α} (hv : D.toSpec.DemonicValid s p)
+    (hs : I s) (h : (a, s') ∈ (D.run p s).support) : I s' := by
+  induction hv generalizing a s' with
+  | pure s b =>
+    obtain ⟨-, rfl⟩ := Prod.ext_iff.mp ((PMF.mem_support_pure_iff _ _).mp h)
+    exact hs
+  | liftBind o k hv_o _ ih =>
+    obtain ⟨⟨r, s₁⟩, hstep, hrest⟩ := (PMF.mem_support_bind_iff _ _ _).mp h
+    exact ih s₁ r hstep (hI _ o hs hv_o r s₁ hstep) hrest
+
+/-- Every reached memory of an admissible client keeps word fit. -/
+theorem wellFormed_of_mem_support {p : Rand α} {s s' : Memory.State} {a : α}
+    (hv : Valid w p s) (hwf : Memory.WellFormed w s) (h : (a, s') ∈ (runAt w p s).support) :
+    Memory.WellFormed w s' := by
+  refine RandomizedSpec.inv_of_mem_support' (Memory.WellFormed w) ?_ hv hwf h
+  intro t o ht hvo r t' hr
+  cases o with
+  | inl n =>
+    rw [RandomizedSpec.withCoins_law_inl] at hr
+    obtain ⟨_, _, he⟩ := (PMF.mem_support_map_iff _ _ _).mp hr
+    obtain ⟨-, rfl⟩ := Prod.mk.inj he
+    exact ht
+  | inr o =>
+    change (r, t') ∈ (PMF.pure (((Memory.spec w).stepFn t o).2,
+      ((Memory.spec w).stepFn t o).1)).support at hr
+    rw [PMF.mem_support_pure_iff] at hr
+    obtain ⟨-, rfl⟩ := Prod.mk.inj hr
+    exact ht.step hvo
+
 namespace Refines
 
 variable {p : Rand α} {s : Memory.State} {P : ProbComp β} {R : β → α × Memory.State → Prop}
