@@ -230,7 +230,8 @@ the next layer, the rates are bounded by `Bn`, the cache holds `cnt` rows, and m
 layer's writes and the witness rows is unchanged. -/
 def LayerOut (x : Instance) (s : Memory.State) (e : DestEnv) (count cap tot₀ Bn : ℕ) :
     Option (SampleBanks (Vector Bool x.states)) → (ℕ × ℕ × ℕ) × Memory.State → Prop
-  | none, ((_, _, ok), t) => ok = 0 ∧ t.frontier = s.frontier
+  | none, ((_, _, ok), t) => ok = 0 ∧ t.frontier = s.frontier ∧
+    ∀ a < e.newCache, t.mem a = s.mem a
   | some nxt, ((cnt, tot, ok), t) => ok = 1 ∧ tot = nxt.total ∧ tot = tot₀ + cnt ∧ cnt ≤ cap ∧
     t.frontier = s.frontier ∧
     nxt.rows = decodeBanks x e.replicas t.mem e.newCache e.newMeta e.newRates ∧
@@ -313,8 +314,9 @@ theorem layerRun_refines (x : Instance) (params : SamplerParameters) (w : ℕ) (
   obtain ⟨j, cnt, tot, ok⟩ := r
   cases acc with
   | none =>
-    obtain ⟨-, hok, htf⟩ := hrel
-    exact ⟨hok, htf.trans hf1⟩
+    obtain ⟨-, hok, htf, hlow⟩ := hrel
+    exact ⟨hok, htf.trans hf1, fun a ha =>
+      (hlow a ha).trans (hkeep1 a (by omega) (Or.inl (by omega)))⟩
   | some nxt =>
     obtain ⟨-, hok, htot, htot₀, hcnt, htf, hrows, hmeta, hrates, hsum, hframe⟩ := hrel
     refine ⟨hok, htot, htot₀, hcnt, htf.trans hf1, hrows, fun r hr i hi => hmeta i hi r hr,

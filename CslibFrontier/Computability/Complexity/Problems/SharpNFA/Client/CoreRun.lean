@@ -115,9 +115,10 @@ otherwise the banks of layer `k` are in the copy read by layer `k`, with `count 
 and rates bounded by `(beta + 2 * cap) ^ k`. -/
 def CoreRel (x : Instance) (s : Memory.State) (c : CoreEnv) (cols : Bool → ℕ) (n k : ℕ) :
     Option (SampleBanks (Vector Bool x.states)) → (ℕ × ℕ × ℕ × ℕ) × Memory.State → Prop
-  | none, ((d, _, _, ok), t) => d = k ∧ ok = 0 ∧ t.frontier = s.frontier
+  | none, ((d, _, _, ok), t) => d = k ∧ ok = 0 ∧ t.frontier = s.frontier ∧
+    ∀ a < c.live, t.mem a = s.mem a
   | some cur, ((d, count, tot, ok), t) => d = k ∧ ok = 1 ∧ tot = cur.total ∧ count ≤ c.cap ∧
-    t.frontier = s.frontier ∧
+    t.frontier = s.frontier ∧ (∀ a < c.live, t.mem a = s.mem a) ∧
     BankFacts x c.replicas count ((c.beta + 2 * c.cap) ^ k) cols c.live n (c.oldCopy k).1
       (c.oldCopy k).2.1 (c.oldCopy k).2.2 cur.rows t.mem
 
@@ -146,11 +147,11 @@ theorem coreLoop_refines (x : Instance) (params : SamplerParameters) (w : ℕ) (
   obtain ⟨d, count, tot, ok⟩ := a
   cases v with
   | none =>
-    obtain ⟨rfl, rfl, htf⟩ := hrel
+    obtain ⟨rfl, rfl, htf, hlow⟩ := hrel
     simp only [sampleCachedLayer_none, coreStep, layerRun, ite_true, pure_bind]
-    exact Refines.pure ⟨rfl, rfl, htf⟩
+    exact Refines.pure ⟨rfl, rfl, htf, hlow⟩
   | some cur =>
-    obtain ⟨rfl, rfl, rfl, hcnt, htf, hbank⟩ := hrel
+    obtain ⟨rfl, rfl, rfl, hcnt, htf, hlow, hbank⟩ := hrel
     have hK : 1 ≤ c.beta + 2 * c.cap := by omega
     have hBk : 1 ≤ (c.beta + 2 * c.cap) ^ d := Nat.one_le_pow _ _ hK
     have hprodk : Fits w ((c.beta + 2 * c.cap) ^ d * (c.beta + 2 * c.cap) ^ d *
@@ -168,11 +169,12 @@ theorem coreLoop_refines (x : Instance) (params : SamplerParameters) (w : ℕ) (
     obtain ⟨cnt', tot', ok'⟩ := r
     cases acc with
     | none =>
-      obtain ⟨hok, htf'⟩ := hout
-      exact ⟨rfl, hok, htf'.trans htf⟩
+      obtain ⟨hok, htf', hlow'⟩ := hout
+      have g3 := hLd.live_new
+      exact ⟨rfl, hok, htf'.trans htf, fun a ha => (hlow' a (by
+        dsimp only [CoreEnv.dest] at g3 ⊢; omega)).trans (hlow a ha)⟩
     | some nxt =>
       obtain ⟨hok, htot', -, hcnt', htf', hrows, hmeta, hrates, htotal, hframe⟩ := hout
-      refine ⟨rfl, hok, htot', hcnt', htf'.trans htf, ?_⟩
       have g1 := hLd.colF_le; have g2 := hLd.colT_le; have g3 := hLd.live_new
       have g4 := hLd.newCache_le; have g5 := hLd.wit_le; have g6 := hLd.stage_le
       have g7 := hLd.finish_lt; have gF := hLd.colF; have gT := hLd.colT
@@ -183,6 +185,8 @@ theorem coreLoop_refines (x : Instance) (params : SamplerParameters) (w : ℕ) (
           rw [htf]; dsimp only [CoreEnv.dest] at g3 g4 g8 g9 g5 g6 g7 g10 g11; omega)
           (by unfold LayerWrites; dsimp only [CoreEnv.dest] at g3 g4 g8 g9 g5 g6 ⊢; omega)
           (Or.inl (by dsimp only [CoreEnv.dest] at g3 g4 g8 g9 ⊢; omega))
+      refine ⟨rfl, hok, htot', hcnt', htf'.trans htf,
+        fun a ha => (hkeep a (by omega)).trans (hlow a ha), ?_⟩
       rw [CoreEnv.oldCopy_succ]
       refine ⟨fun b i j => ?_, fun dd hdd => ?_, hrows.symm, fun i hi => ?_,
         fun r hr i hi => hmeta r hr i hi, htotal.le⟩
@@ -293,7 +297,8 @@ theorem coreRun_refines (x : Instance) (params : SamplerParameters) (w : ℕ) (s
     (hfront : Fits w s.frontier) (hsf : Fits w (x.states + 1))
     (hprod : Fits w ((c.beta + 2 * c.cap) ^ (2 * x.length))) (hcapf : Fits w (3 * c.cap + 1)) :
     Refines w (coreRun (c, x.length, x.start.val, x.accept.val, scratch)) s
-      (runCachedCoreRate x params) fun o out => decodeCoreRate out.1 = o := by
+      (runCachedCoreRate x params) fun o out => decodeCoreRate out.1 = o ∧
+        out.2.frontier = s.frontier ∧ ∀ a < c.live, out.2.mem a = s.mem a := by
   have hpos : 0 < x.states := x.start.pos
   have hRm : x.states ≤ x.states * (x.length + 1) := Nat.le_mul_of_pos_right _ (by omega)
   have hlt := liveTable_spec x (cols := cols) (n := x.length) (live := c.live)
@@ -311,6 +316,8 @@ theorem coreRun_refines (x : Instance) (params : SamplerParameters) (w : ℕ) (s
   have hcols1 : ColumnsHold x cols t1.mem := fun b i j =>
     (hmod1.mem_eq_of_not_mem (by have := hcolsLt b i j; omega) (by
       have := hcolsLt b i j; simp only [Set.mem_Ico]; omega)).trans (hcols b i j)
+  have h1s : ∀ a < c.live, t1.mem a = s.mem a := fun a ha =>
+    hmod1.mem_eq_of_not_mem (by omega) (by simp only [Set.mem_Ico]; omega)
   dsimp only [coreRun]
   rw [hm, ← hF, ← hT]
   refine Refines.lift_bind hv1 ?_
@@ -349,6 +356,9 @@ theorem coreRun_refines (x : Instance) (params : SamplerParameters) (w : ℕ) (s
       (initBanks ⟨x.states, c.replicas, x.start.val, c.live, c.initRates, c.initMeta, c.initCache⟩)
       with ht2
     have hf2' : t2.frontier = s.frontier := hf2.trans hf1
+    have h21 : ∀ a < c.live, t2.mem a = s.mem a := fun a ha =>
+      (hmod2.mem_eq_of_not_mem (by rw [hf1]; omega) (by simp only [Set.mem_Ico]; omega)).trans
+        (h1s a ha)
     have hcols2 : ColumnsHold x cols t2.mem := fun b i j =>
       (hmod2.mem_eq_of_not_mem (by have := hcolsLt b i j; rw [hf1]; omega) (by
         have := hcolsLt b i j; simp only [Set.mem_Ico]; omega)).trans (hcols1 b i j)
@@ -378,21 +388,21 @@ theorem coreRun_refines (x : Instance) (params : SamplerParameters) (w : ℕ) (s
       by_cases hRc : c.replicas < c.cap
       · rw [ite_eq_left hRc, ite_eq_left (show (initialCachedSamples x c.replicas).total < c.cap
           by rw [htot]; exact hRc)]
-        refine ⟨rfl, rfl, htot.symm, hRc.le, rfl, ?_⟩
+        refine ⟨rfl, rfl, htot.symm, hRc.le, rfl, fun _ _ => rfl, ?_⟩
         simpa only [CoreEnv.oldCopy, ite_true, pow_zero] using hbank
       · rw [ite_eq_right hRc, ite_eq_right (show ¬(initialCachedSamples x c.replicas).total < c.cap
           by rw [htot]; exact hRc)]
-        exact ⟨rfl, rfl, rfl⟩
+        exact ⟨rfl, rfl, rfl, fun _ _ => rfl⟩
     refine Refines.bind (coreLoop_refines x ⟨c.beta, c.gamma, c.cap⟩ w t2 c cols x.length hL2
       rfl rfl rfl hR hβpos (hf2' ▸ hfront) hsf hprod hcapf _ _ h₀) fun acc _ r t3 hrel => ?_
     obtain ⟨d, count, tot, ok⟩ := r
     cases acc with
     | none =>
-      obtain ⟨-, rfl, -⟩ := hrel
+      obtain ⟨-, rfl, htf3, hlow⟩ := hrel
       simp only [ite_true, Function.comp_apply]
-      exact Refines.pure rfl
+      exact Refines.pure ⟨rfl, htf3.trans hf2', fun a ha => (hlow a ha).trans (h21 a ha)⟩
     | some cur =>
-      obtain ⟨-, rfl, -, -, htf3, hbank⟩ := hrel
+      obtain ⟨-, rfl, -, -, htf3, hlow, hbank⟩ := hrel
       simp only [one_ne_zero, ite_false, Function.comp_apply]
       have ha := x.accept.isLt
       refine Refines.lift_bind
@@ -403,13 +413,13 @@ theorem coreRun_refines (x : Instance) (params : SamplerParameters) (w : ℕ) (s
         ⟨(by rw [htf3, hf2']; omega :
           (c.oldCopy x.length).2.2 + 2 * x.accept.val + 1 < t3.frontier), trivial⟩ ?_
       rw [clientResult_read, clientState_read]
-      refine Refines.pure ?_
+      refine Refines.pure ⟨?_, htf3.trans hf2', fun a ha => (hlow a ha).trans (h21 a ha)⟩
       simp only [decodeCoreRate, one_ne_zero, ite_false, Option.map_some]
       rw [← hbank.decode, decodeBanks_rate x _ _ _ _ x.accept.isLt, storedRate]
   · have h0 : t1.mem (c.live + x.states * x.length + x.accept.val) = 0 := by
       by_contra h
       exact hreach (by rw [← hacc]; simpa using h)
     rw [ite_eq_left h0, runCachedCoreRate_of_not_live x params (by simpa using hreach)]
-    exact Refines.pure rfl
+    exact Refines.pure ⟨rfl, hf1, h1s⟩
 
 end Cslib.Complexity.SharpNFA.Client

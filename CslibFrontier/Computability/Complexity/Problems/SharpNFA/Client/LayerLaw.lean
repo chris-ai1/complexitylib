@@ -222,7 +222,8 @@ otherwise the next banks of the first `k` destinations decode to the partial lay
 match, the new rates are bounded by `Bn`, and memory outside `LayerWrites` is unchanged. -/
 def LayerRel (x : Instance) (s : Memory.State) (e : DestEnv) (count cap tot₀ Bn k : ℕ) :
     Option (SampleBanks (Vector Bool x.states)) → (ℕ × ℕ × ℕ × ℕ) × Memory.State → Prop
-  | none, ((j, _, _, ok), t) => j = k ∧ ok = 0 ∧ t.frontier = s.frontier
+  | none, ((j, _, _, ok), t) => j = k ∧ ok = 0 ∧ t.frontier = s.frontier ∧
+    ∀ a < e.newCache, t.mem a = s.mem a
   | some prev, ((j, cnt, tot, ok), t) => j = k ∧ ok = 1 ∧ tot = prev.total ∧ tot = tot₀ + cnt ∧
     cnt ≤ cap ∧ t.frontier = s.frontier ∧
     prev.rows = decodePrefix x e.replicas k t.mem e.newCache e.newMeta e.newRates ∧
@@ -303,9 +304,9 @@ theorem destLoop_refines (x : Instance) (params : SamplerParameters) (w : ℕ) (
   simp only [finStep, dite_eq_left hk]
   cases v with
   | none =>
-    obtain ⟨rfl, rfl, htf⟩ := hrel
+    obtain ⟨rfl, rfl, htf, hlow⟩ := hrel
     simp only [destLoopStep]
-    exact Refines.pure ⟨rfl, rfl, htf⟩
+    exact Refines.pure ⟨rfl, rfl, htf, hlow⟩
   | some prev =>
     obtain ⟨rfl, rfl, htot, htot₀, hcnt, htf, hrows, hmeta, hrates, hsumk, hframe⟩ := hrel
     have hP := hpre j hk cnt hcnt t htf hframe
@@ -400,6 +401,11 @@ theorem destLoop_refines (x : Instance) (params : SamplerParameters) (w : ℕ) (
         rw [hkeep a ha fun hd' => hw (by unfold DestWrites at hd'; unfold LayerWrites; omega)]
         exact hframe a ha hw
     · rw [ite_eq_right hc, ite_eq_right hc]
-      exact Refines.pure ⟨rfl, rfl, htf'.trans htf⟩
+      have l1 := hd.newCache_le; have l2 := hd.newMeta_le; have l3 := hd.newRates_le
+      have l4 := hd.wit_le; have l5 := hd.stage_le; have l6 := hd.stageMeta_le
+      have l7 := hd.totals_le; have l8 := hd.finish_lt
+      refine Refines.pure ⟨rfl, rfl, htf'.trans htf, fun a ha => ?_⟩
+      rw [hfr a (by omega) fun hw => by unfold DestWrites at hw; omega]
+      exact hframe a (by rw [← htf]; omega) fun hw => by unfold LayerWrites at hw; omega
 
 end Cslib.Complexity.SharpNFA.Client
