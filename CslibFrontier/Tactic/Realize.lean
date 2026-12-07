@@ -52,7 +52,9 @@ unfolding definitions, with one rule per form:
   before unfolding its implementation (across tuples, data structures, and finite word vectors).
   Non-live scalar coordinates inside composite arguments are staged individually by certified glue;
   other computed arguments fall back to whole-argument staging in the method's input encoding,
-  retaining the method's work. Definitions in a computed argument or returned value whose
+  retaining the method's work. A staged call `pure a >>= f` is restated as the call `f a` by
+  `pure_bind` (`pureBindEq`), so the kernel compares it with the client's call argument by
+  argument and never unfolds the method. Definitions in a computed argument or returned value whose
   bodies select by an `if` (`c.dest d`) are unfolded, and the selection is lifted to a paid
   branch (`unfoldSelections`, `liftArgumentIte?`).
 * `if` on natural `=`, `≠`, `<`, `≤`, `>` or `≥`, combined with `¬`, `∧` and `∨`:
@@ -80,9 +82,9 @@ live word is first computed by an inserted `pure`, preserving the program by a c
 
 Exact subtraction, division and remainder add their definedness conditions to the visible
 domain. The common glue envelope is the maximum of the primitive intermediates and the reused
-scalar certificates' envelopes; `realize` proves that it fits from the fit of the live words,
-from the domain, and from the fit of the values it
-cannot derive, which become the visible fit conditions. A value is derived when another fitting
+scalar certificates' envelopes; `realize` proves that it fits from
+the fit of the live words, from the domain, and from the fit of the values it cannot derive,
+which become the visible fit conditions. A value is derived when another fitting
 value dominates it, for example `a - b` and `b` by `a`, or the summands by a sum.
 
 Fixed glue and finite control work is absorbed (`Realizes.mono_mul`). Called methods retain
@@ -996,6 +998,43 @@ def bindPureAny (a cont : Expr) : MetaM Expr := do
   let pa ← mkAppOptM ``Pure.pure #[prog, none, ← inferType a, a]
   mkAppOptM ``Bind.bind #[prog, none, none, none, pa, cont]
 
+/-- A proof of `lhs = rhs`, for `lhs` of the form `pure a >>= f` and `rhs` its reduct `f a`, by
+`pure_bind`. Unlike `rfl`, it does not let the kernel compare a staged call `pure a >>= f` with
+the call `f a` by unfolding the callee, whose definitional height is unbounded (R15). Falls back
+to `rfl` when the monad has no `LawfulMonad` instance. -/
+def pureBindEq (lhs rhs : Expr) : MetaM Expr := do
+  let fallback : MetaM Expr := do mkExpectedTypeHint (← mkEqRefl lhs) (← mkEq lhs rhs)
+  let c ← mkConstWithFreshMVarLevels ``pure_bind
+  let (xs, _, ty) ← forallMetaTelescope (← inferType c)
+  let some (_, l, _) := ty.eq? | return ← fallback
+  -- the monad and its instances first, then the left side only: the right side `?f ?x` is then
+  -- `f a`, not a higher-order unification problem
+  let lhsTy ← whnfR (← inferType lhs)
+  unless lhsTy.isApp && (← isDefEq xs[0]! lhsTy.appFn!) do return ← fallback
+  for x in xs do
+    if !(← x.mvarId!.isAssigned) then
+      let xTy ← instantiateMVars (← inferType x)
+      if (← isClass? xTy).isSome then
+        let some inst ← synthInstance? xTy | return ← fallback
+        x.mvarId!.assign inst
+  unless ← isDefEq l lhs do return ← fallback
+  mkExpectedTypeHint (← instantiateMVars (mkAppN c xs)) (← mkEq lhs rhs)
+
+/-- Restate a certificate for the staged client `fun d => pure v >>= f d` for the client
+`fun d => f d v`, by `pure_bind` (`congr` is the judgment's congruence rule). A certificate whose
+client is not of this form is returned unchanged. -/
+def contractStaged (congr : Name) (proof : Expr) : MetaM Expr := do
+  let ty ← instantiateMVars (← inferType proof)
+  let p := ty.getArg! 5
+  let .forallE _ δ _ _ ← whnf (← inferType p) | return proof
+  withLocalDeclD `d δ fun d => do
+    let lhs ← Core.betaReduce (p.beta #[d])
+    let some (_, m, f) := bindArgs? lhs | return proof
+    let some a := pureArg? m | return proof
+    let rhs ← Core.betaReduce (f.beta #[a])
+    let eq ← mkLambdaFVars #[d] (← pureBindEq lhs rhs)
+    mkAppM congr #[proof, eq]
+
 /-- A loop environment `D` some of whose encoded words are not live, together with
 `pure D >>= fun e => loop e`, which computes it once before the loop. `none` when every word of
 `D` is live or `D` has no word encoding. -/
@@ -1491,6 +1530,7 @@ private def bindPureOut (comb : Combinators) (d val : Expr) (hVal hCont : Out) :
       let pair ← mkAppM ``Prod.mk #[d, val]
       mkLambdaFVars #[w, d, s] (mkAnd (hVal.safe.beta #[w, d, s])
         (← reduceProjections (hCont.safe.beta #[w, pair, s])))
+  let proof ← contractStaged comb.congr proof
   return { proof, output := hCont.output, safe, work := ← certificateWork comb proof }
 
 /-- Contract `(p.1, p.2)` to `p`, innermost first, so that a tuple of projections of one value is
@@ -2181,7 +2221,8 @@ private partial def realizeBody (ctx : Ctx) (env : Env) (d : Expr) (atoms : Arra
       let hc ← mkExpectedTypeHint (← mkEqRefl c) (← mkEq (canonical.getArg! 1) c)
       let eq ← mkLambdaFVars #[d] (← mkAppOptM ``ite_cond_congr
         #[body.getArg! 0, canonical.getArg! 1, c, canonical.getArg! 2, inst, t, e, hc])
-      return { out with proof := ← mkAppM ctx.comb.congr #[out.proof, eq] }
+      let proof ← contractStaged ctx.comb.congr out.proof
+      return { out with proof := ← mkAppM ctx.comb.congr #[proof, eq] }
     let out ← output?.getDM (encodingOf (← resultType body))
     let hp ← realizeProg ctx env (← mkLambdaFVars #[d] t) (some out)
     let hn ← realizeProg ctx env (← mkLambdaFVars #[d] e) (some out)
