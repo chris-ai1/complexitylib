@@ -450,4 +450,189 @@ theorem rankMedian_spec {w totals n : ℕ} {s : Memory.State} (h : totals + n �
     _ = _ := this
     _ = _ := by rw [List.getElem?_eq_getElem, Option.getD_some]
 
+/-! ## Group totals -/
+
+/-- Add the length of replica `first + q`, stored at `lens + 2 * (first + q)`. -/
+def sumStep : (ℕ × ℕ) × (ℕ × ℕ) → Memory.Prog (ℕ × ℕ)
+  | ((lens, first), (q, acc)) => do
+    let v ← Memory.read (lens + 2 * (first + q))
+    pure (q + 1, acc + v)
+
+/-- Write the total of group `g` of `beta` replicas to `totals + g`. -/
+def groupStep : (ℕ × ℕ × ℕ) × ℕ → Memory.Prog ℕ
+  | ((lens, beta, totals), g) => do
+    let r ← iterate sumStep (lens, g * beta) beta (0, 0)
+    Memory.write (totals + g) r.2
+    pure (g + 1)
+
+/-- The `gamma` group totals of the replica lengths at `lens`, `lens + 2`, …, written to
+`totals`. -/
+def groupTotals : ℕ × ℕ × ℕ × ℕ → Memory.Prog ℕ
+  | (lens, beta, gamma, totals) => iterate groupStep (lens, beta, totals) gamma 0
+
+/-- The domain of `sumStep`. -/
+def SumStepFits (w : ℕ) : (ℕ × ℕ) × (ℕ × ℕ) → Memory.State → Prop
+  | ((lens, first), (q, acc)), s =>
+    Fits w (lens + 2 * (first + q)) ∧ Fits w (acc + s.mem (lens + 2 * (first + q))) ∧
+      Fits w (q + 1)
+
+theorem realizes_sumStep :
+    Realizes .exact sumStep WordEncoding.encode WordEncoding.encode SumStepFits
+      (fun _ _ => 0) := by
+  realize
+  all_goals
+    obtain ⟨⟨lens, first⟩, ⟨q, acc⟩⟩ := d
+    obtain ⟨h1, h2, h3⟩ := h
+    dsimp only at *
+    first | exact h1 | exact h2 | exact h3 | exact h1.of_le (by omega)
+
+/-- The lengths of the replicas, read at `lens + 2 * r`. -/
+def lengthAt (mem : ℕ → ℕ) (lens r : ℕ) : ℕ := mem (lens + 2 * r)
+
+/-- The partial sums of one group stay below the bound `T` of its total. -/
+theorem sumLoop_spec {w lens first beta T : ℕ} {s : Memory.State}
+    (h : lens + 2 * (first + beta) ≤ s.frontier + 1) (hfront : Fits w s.frontier)
+    (hT : replicaLengthSum (lengthAt s.mem lens) first beta ≤ T) (hTw : Fits w T)
+    (hb : Fits w beta) :
+    iterationSafe sumStep SumStepFits w (lens, first) beta (0, 0) s ∧
+    Memory.FramedTriple w s (iterate sumStep (lens, first) beta (0, 0)) (1 * beta) ∅ fun r t =>
+      r = (beta, replicaLengthSum (lengthAt s.mem lens) first beta) ∧ t = s := by
+  refine Memory.FramedTriple.iterate (a₀ := (0, 0)) (fun k (a : ℕ × ℕ) t => k ≤ beta ∧
+      a = (k, replicaLengthSum (lengthAt s.mem lens) first k) ∧ t = s)
+    ⟨Nat.zero_le _, rfl, rfl⟩ (fun k hk a t ⟨_, ha, ht⟩ _ => ?_) fun a t ⟨_, ha, ht⟩ _ => ⟨ha, ht⟩
+  subst ha ht
+  have hle := replicaLengthSum_window_le (lengthAt t.mem lens) (start := first) (count := k + 1)
+    (total := first + beta) (by omega)
+  have hle' : replicaLengthSum (lengthAt t.mem lens) first (k + 1) ≤
+      replicaLengthSum (lengthAt t.mem lens) first beta := by
+    have := replicaLengthSum_prefix (lengthAt t.mem lens) (k + 1) (beta - (k + 1))
+    simp only [replicaLengthSum] at this ⊢
+    exact Finset.sum_le_sum_of_subset (Finset.range_mono (by omega))
+  rw [replicaLengthSum_succ] at hle'
+  refine ⟨⟨hfront.of_le (by omega), hTw.of_le ?_, hb.of_le (by omega)⟩, ?_⟩
+  · simp only [lengthAt] at hle' ⊢
+    omega
+  dsimp only [sumStep]
+  framed_triple
+  exact ⟨hk, by rw [replicaLengthSum_succ]; rfl, rfl⟩
+
+/-- The domain of `groupStep`. -/
+def GroupStepFits (w : ℕ) : (ℕ × ℕ × ℕ) × ℕ → Memory.State → Prop
+  | ((lens, beta, totals), g), s =>
+    lens + 2 * (g * beta + beta) ≤ s.frontier + 1 ∧ Fits w s.frontier ∧
+      Fits w (replicaLengthSum (lengthAt s.mem lens) (g * beta) beta) ∧ Fits w beta ∧
+      Fits w (g * beta) ∧ Fits w (totals + g) ∧ Fits w (g + 1)
+
+theorem realizes_groupStep :
+    Realizes .exact groupStep WordEncoding.encode WordEncoding.encode GroupStepFits
+      (fun _ _ => 0) := by
+  realize [realizes_sumStep]
+  all_goals
+    obtain ⟨⟨lens, beta, totals⟩, g⟩ := d
+    obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
+    dsimp only at *
+    first
+    | exact h6 | exact h7
+    | exact iterationSafe_imp (sumLoop_spec h1 h2 le_rfl h3 h4).1 (fun _ => rfl)
+        fun _ _ h => ⟨h5, h⟩
+
+theorem one_le_memoryCost_groupStep (d : (ℕ × ℕ × ℕ) × ℕ) (s : Memory.State) :
+    1 ≤ memoryCost (groupStep d) s := by
+  obtain ⟨⟨lens, beta, totals⟩, g⟩ := d
+  dsimp only [groupStep]
+  rw [memoryCost_bind', memoryCost_bind', memoryCost_write]
+  omega
+
+/-- The precondition of `groupTotals (lens, beta, gamma, totals)`. -/
+def GroupTotalsFits (w : ℕ) : ℕ × ℕ × ℕ × ℕ → Memory.State → Prop
+  | (lens, beta, gamma, totals), s =>
+    lens + 2 * (gamma * beta) ≤ s.frontier + 1 ∧ totals + gamma ≤ s.frontier ∧
+      (totals + gamma ≤ lens ∨ lens + 2 * (gamma * beta) ≤ totals) ∧
+      Fits w (replicaLengthSum (lengthAt s.mem lens) 0 (gamma * beta)) ∧ Fits w beta
+
+/-- The group totals take `beta + 1` operations per group and change only the totals. -/
+theorem groupTotals_spec {w lens beta gamma totals : ℕ} {s : Memory.State}
+    (h : GroupTotalsFits w (lens, beta, gamma, totals) s) (hfront : Fits w s.frontier) :
+    iterationSafe groupStep GroupStepFits w (lens, beta, totals) gamma 0 s ∧
+    Memory.FramedTriple w s (groupTotals (lens, beta, gamma, totals)) ((beta + 1) * gamma)
+      (Set.Ico totals (totals + gamma)) fun r t => r = gamma ∧ t.frontier = s.frontier ∧
+        ∀ g < gamma, t.mem (totals + g) =
+          replicaLengthSum (lengthAt s.mem lens) (g * beta) beta := by
+  obtain ⟨h1, h2, h3, h4, h5⟩ := h
+  refine Memory.FramedTriple.iterate (a₀ := 0) (fun k (a : ℕ) t => k ≤ gamma ∧ a = k ∧
+      t.frontier = s.frontier ∧ ∀ g < k, t.mem (totals + g) =
+        replicaLengthSum (lengthAt s.mem lens) (g * beta) beta)
+    ⟨Nat.zero_le _, rfl, rfl, fun _ h => absurd h (Nat.not_lt_zero _)⟩
+    (fun k hk a t ⟨_, ha, htf, hset⟩ hmod => ?_)
+    fun a t ⟨_, ha, htf, hset⟩ _ => ⟨ha, htf, hset⟩
+  subst ha
+  have hkb : a * beta + beta ≤ gamma * beta := by
+    have := Nat.mul_le_mul_right beta (show a + 1 ≤ gamma by omega)
+    rw [Nat.add_mul, Nat.one_mul] at this
+    exact this
+  have hsame : ∀ r < gamma * beta, lengthAt t.mem lens r = lengthAt s.mem lens r :=
+    fun r hr => hmod.mem_eq_of_not_mem (by omega) (by simp only [Set.mem_Ico]; omega)
+  have hsum : replicaLengthSum (lengthAt t.mem lens) (a * beta) beta =
+      replicaLengthSum (lengthAt s.mem lens) (a * beta) beta :=
+    Finset.sum_congr rfl fun q hq => hsame _ (by simp only [Finset.mem_range] at hq; omega)
+  have hwin := replicaLengthSum_window_le (lengthAt s.mem lens) (start := a * beta)
+    (count := beta) (total := gamma * beta) hkb
+  have hsafe : GroupStepFits w ((lens, beta, totals), a) t :=
+    ⟨by omega, htf ▸ hfront, hsum ▸ h4.of_le hwin, h5, hfront.of_le (by
+      have := Nat.mul_le_mul_right beta (show a ≤ gamma by omega); omega),
+      hfront.of_le (by omega), hfront.of_le (by omega)⟩
+  refine ⟨hsafe, ?_⟩
+  have hloop := (sumLoop_spec (lens := lens) (first := a * beta) (beta := beta) (s := t)
+    (by omega) (htf ▸ hfront) le_rfl hsafe.2.2.1 h5).2
+  dsimp only [groupStep]
+  framed_triple
+  refine ⟨hk, rfl, htf, fun g hg => ?_⟩
+  dsimp only
+  rcases Nat.lt_succ_iff_lt_or_eq.mp hg with hg | rfl
+  · rw [Function.update_of_ne (by omega)]
+    exact hset g hg
+  · rw [Function.update_self]
+    exact hsum
+
+theorem realizes_groupTotals :
+    Realizes .exact groupTotals WordEncoding.encode WordEncoding.encode GroupTotalsFits
+      (fun _ _ => 0) := by
+  realize [realizes_groupStep, one_le_memoryCost_groupStep]
+  obtain ⟨lens, beta, gamma, totals⟩ := d
+  exact iterationSafe_imp (groupTotals_spec h hmem.frontier_fits).1 (fun _ => rfl)
+    fun _ _ h => h
+
+/-- The totals written by `groupTotals` are the batch totals of the replica lengths. -/
+theorem valuesAt_groupTotals (params : SamplerParameters) {mem mem' : ℕ → ℕ} {lens totals : ℕ}
+    (h : ∀ g < params.batches, mem' (totals + g) =
+      replicaLengthSum (lengthAt mem lens) (g * params.batchSize) params.batchSize) :
+    valuesAt mem' totals params.batches = replicaBatchTotals params (lengthAt mem lens) := by
+  rw [replicaBatchTotals, valuesAt, List.ofFn_eq_map, ← List.map_coe_finRange_eq_range,
+    List.map_map]
+  exact List.map_congr_left fun g _ => h g g.isLt
+
+/-! ## The rate update -/
+
+/-- `Rate.update` on the two words of a rate: multiply by the block size over the median
+when the median exceeds the block size. -/
+def rateUpdate : ℕ × ℕ × ℕ × ℕ → Memory.Prog (ℕ × ℕ)
+  | (num, den, beta, middle) =>
+    if beta < middle then pure (num * beta, den * middle) else pure (num, den)
+
+theorem realizes_rateUpdate :
+    Realizes .exact rateUpdate WordEncoding.encode WordEncoding.encode
+      (fun w d _ => Fits w (d.1 * d.2.2.1) ∧ Fits w (d.2.1 * d.2.2.2)) (fun _ _ => 0) := by
+  realize
+  all_goals
+    obtain ⟨num, den, beta, middle⟩ := d
+    obtain ⟨h1, h2⟩ := h
+    first | exact h1 | exact h2
+
+theorem rateUpdate_eq (p : Rate) {beta : ℕ} (hbeta : 0 < beta) (middle : ℕ) :
+    rateUpdate (p.num, p.den, beta, middle) =
+      pure ((p.update beta middle hbeta).num, (p.update beta middle hbeta).den) := by
+  dsimp only [rateUpdate]
+  unfold Rate.update
+  split_ifs <;> rfl
+
 end Cslib.Complexity.SharpNFA.Client
