@@ -55,7 +55,7 @@ def DestRel (s : Memory.State) (e : DestEnv) (j cnt tot scratchEnd : ℕ)
   | (v, u), ((cnt', tot'), t) => cnt' = cnt + (u.map List.length).sum ∧
     tot' = tot + (u.map List.length).sum ∧ (u.map List.length).sum ≤ (v.map List.length).sum ∧
     e.finish + (v.map List.length).sum ≤ scratchEnd ∧ t.frontier = s.frontier ∧
-    u.length = e.replicas ∧
+    v.length = e.replicas ∧ u.length = e.replicas ∧
     t.mem (e.newRates + 2 * j) = (next v).num ∧ t.mem (e.newRates + 2 * j + 1) = (next v).den ∧
     NewBanksHold e j cnt u s.mem t.mem ∧
     ∀ a < s.frontier, ¬DestWrites e j cnt cnt' scratchEnd a → t.mem a = s.mem a
@@ -315,7 +315,8 @@ theorem destination_refines (w : ℕ) (s : Memory.State) (e : DestEnv) (j cnt to
       (a < e.newMeta + 2 * (e.replicas * j) ∨
         e.newMeta + 2 * (e.replicas * j + e.replicas) ≤ a) → t4.mem a = t3.mem a :=
     fun a ha hf hc hm => hsame4 a (by rw [hfr3]; exact ha) (by omega) hc hm
-  refine ⟨hcnt, htot', husum, by omega, htf4.trans hfr3, hulen, ?_, ?_, ?_, fun a ha hnot => ?_⟩
+  refine ⟨hcnt, htot', husum, by omega, htf4.trans hfr3, hvlen, hulen,
+    ?_, ?_, ?_, fun a ha hnot => ?_⟩
   · rw [h43 _ (by omega) (by omega) (Or.inr (by omega)) (Or.inr (by omega)), ht3]
     dsimp only
     rw [Function.update_of_ne (by omega), Function.update_self]

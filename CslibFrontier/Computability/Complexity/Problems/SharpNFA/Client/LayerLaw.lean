@@ -219,8 +219,8 @@ def LayerWrites (e : DestEnv) (count a : ℕ) : Prop :=
 
 /-- The relation of the destination loop after `k` destinations: an aborted layer has `ok = 0`;
 otherwise the next banks of the first `k` destinations decode to the partial layer, the counters
-match, and memory outside `LayerWrites` is unchanged. -/
-def LayerRel (x : Instance) (s : Memory.State) (e : DestEnv) (count cap tot₀ k : ℕ) :
+match, the new rates are bounded by `Bn`, and memory outside `LayerWrites` is unchanged. -/
+def LayerRel (x : Instance) (s : Memory.State) (e : DestEnv) (count cap tot₀ Bn k : ℕ) :
     Option (SampleBanks (Vector Bool x.states)) → (ℕ × ℕ × ℕ × ℕ) × Memory.State → Prop
   | none, ((j, _, _, ok), t) => j = k ∧ ok = 0 ∧ t.frontier = s.frontier
   | some prev, ((j, cnt, tot, ok), t) => j = k ∧ ok = 1 ∧ tot = prev.total ∧ tot = tot₀ + cnt ∧
@@ -228,6 +228,11 @@ def LayerRel (x : Instance) (s : Memory.State) (e : DestEnv) (count cap tot₀ k
     prev.rows = decodePrefix x e.replicas k t.mem e.newCache e.newMeta e.newRates ∧
     (∀ i < k, ∀ r < e.replicas, t.mem (e.newMeta + 2 * (e.replicas * i + r)) +
       t.mem (e.newMeta + 2 * (e.replicas * i + r) + 1) ≤ cnt) ∧
+    (∀ i < k, 0 < t.mem (e.newRates + 2 * i) ∧
+      t.mem (e.newRates + 2 * i) ≤ t.mem (e.newRates + 2 * i + 1) ∧
+      t.mem (e.newRates + 2 * i + 1) ≤ Bn) ∧
+    ∑ i ∈ Finset.range k, ∑ r ∈ Finset.range e.replicas,
+      t.mem (e.newMeta + 2 * (e.replicas * i + r) + 1) = cnt ∧
     ∀ a < s.frontier, ¬LayerWrites e count a → t.mem a = s.mem a
 
 theorem mul_add_lt_mul {m a b jj : ℕ} (hj : jj < m) (hab : a < b) : m * a + jj < m * b := by
@@ -252,7 +257,7 @@ theorem decodeBankRow_dest (x : Instance) {s t : Memory.State} {e : DestEnv} {j 
     (h : DestRel s e j cnt tot scratchEnd next (v, u) ((cnt', tot'), t)) :
     decodeBankRow x e.replicas t.mem e.newCache e.newMeta e.newRates j =
       ⟨next v, (u.map (List.map (tagRow x s.mem e.wit))).toArray⟩ := by
-  obtain ⟨-, -, -, -, -, hlen, hnum, hden, hbanks, -⟩ := h
+  obtain ⟨-, -, -, -, -, -, hlen, hnum, hden, hbanks, -⟩ := h
   simp only [decodeBankRow, hnum, hden, decodeRate_eq, List.map_toArray]
   congr 2
   refine List.ext_getElem (by simp [hlen]) fun r h₁ h₂ => ?_
@@ -281,14 +286,17 @@ theorem destLoop_refines (x : Instance) (params : SamplerParameters) (w : ℕ) (
       LayerPre x w e current.rows depth j cnt count B hj t) :
     Refines w (randIterate destLoopStep (e, params.sampleCap) x.states (0, 0, current.total, 1))
       s (sampleCachedLayer x params (some current) depth)
-      (LayerRel x s e count params.sampleCap current.total x.states) := by
+      (LayerRel x s e count params.sampleCap current.total (B * (e.beta + 2 * count))
+        x.states) := by
   rw [sampleCachedLayer_eq_loopSpec]
   have := Refines.iterate (w := w) (body := destLoopStep) (d := (e, params.sampleCap))
     (finStep (layerFoldStep x params current depth))
-    (LayerRel x s e count params.sampleCap current.total) x.states ?_ x.states 0
+    (LayerRel x s e count params.sampleCap current.total (B * (e.beta + 2 * count)))
+    x.states ?_ x.states 0
     (some ⟨#[], current.total⟩) (0, 0, current.total, 1) s (by omega)
     ⟨rfl, rfl, rfl, rfl, Nat.zero_le _, rfl, (decodePrefix_zero ..).symm,
-      fun _ h => absurd h (Nat.not_lt_zero _), fun _ _ _ => rfl⟩
+      fun _ h => absurd h (Nat.not_lt_zero _), fun _ h => absurd h (Nat.not_lt_zero _),
+      Finset.sum_range_zero _, fun _ _ _ => rfl⟩
   · rwa [Nat.zero_add] at this
   intro k hk v a t hrel
   obtain ⟨j, cnt, tot, ok⟩ := a
@@ -299,7 +307,7 @@ theorem destLoop_refines (x : Instance) (params : SamplerParameters) (w : ℕ) (
     simp only [destLoopStep]
     exact Refines.pure ⟨rfl, rfl, htf⟩
   | some prev =>
-    obtain ⟨rfl, rfl, htot, htot₀, hcnt, htf, hrows, hmeta, hframe⟩ := hrel
+    obtain ⟨rfl, rfl, htot, htot₀, hcnt, htf, hrows, hmeta, hrates, hsumk, hframe⟩ := hrel
     have hP := hpre j hk cnt hcnt t htf hframe
     have hd := hP.pre
     simp only [destLoopStep, one_ne_zero, ite_false, layerFoldStep]
@@ -308,7 +316,7 @@ theorem destLoop_refines (x : Instance) (params : SamplerParameters) (w : ℕ) (
     obtain ⟨cnt', tot'⟩ := o
     obtain ⟨v, u, rfl, hrel⟩ := hst
     have hrel' := hrel
-    obtain ⟨hc', ht', hsum, hsv, htf', hlen, -, -, hbanks, hfr⟩ := hrel
+    obtain ⟨hc', ht', hsum, hsv, htf', hvlen, hlen, hnum, hden, hbanks, hfr⟩ := hrel
     have hfold := foldl_length_toArray (u.map (List.map (tagRow x t.mem e.wit))) prev.total
     simp only [List.map_map, Function.comp_def, List.length_map] at hfold
     dsimp only
@@ -338,15 +346,18 @@ theorem destLoop_refines (x : Instance) (params : SamplerParameters) (w : ℕ) (
         rw [Nat.mul_add, Nat.mul_one] at hRi
         exact ⟨hkeep _ (by omega) fun hw => by unfold DestWrites at hw; omega,
           hkeep _ (by omega) fun hw => by unfold DestWrites at hw; omega⟩
-      refine Refines.pure ⟨rfl, rfl, rfl, by omega, by omega, htf'.trans htf, ?_, ?_, ?_⟩
+      have hratesKeep : ∀ i < j, t'.mem (e.newRates + 2 * i) = t.mem (e.newRates + 2 * i) ∧
+          t'.mem (e.newRates + 2 * i + 1) = t.mem (e.newRates + 2 * i + 1) := fun i hi =>
+        ⟨hkeep _ (by omega) fun hw => by unfold DestWrites at hw; omega,
+          hkeep _ (by omega) fun hw => by unfold DestWrites at hw; omega⟩
+      refine Refines.pure ⟨rfl, rfl, rfl, by omega, by omega, htf'.trans htf, ?_, ?_, ?_, ?_, ?_⟩
       · rw [decodePrefix_succ, hrows, decodeBankRow_dest x hm hrel']
         refine congrArg (fun a : Array (StateSamples (Vector Bool x.states)) => a.push _) ?_
         simp only [decodePrefix, List.map_toArray]
         refine congrArg List.toArray (List.map_congr_left fun i hi => ?_)
         have hi := List.mem_range.mp hi
-        refine (decodeBankRow_congr ?_ (hmetaKeep i hi) fun r hr kk hkk jj hjj => ?_).symm
-        · exact ⟨hkeep _ (by omega) fun hw => by unfold DestWrites at hw; omega,
-            hkeep _ (by omega) fun hw => by unfold DestWrites at hw; omega⟩
+        refine (decodeBankRow_congr (hratesKeep i hi) (hmetaKeep i hi)
+          fun r hr kk hkk jj hjj => ?_).symm
         · rw [← hm] at hjj ⊢
           have hb := hmeta i hi r hr
           have hlt : e.states * (t.mem (e.newMeta + 2 * (e.replicas * i + r)) + kk) + jj <
@@ -361,6 +372,30 @@ theorem destLoop_refines (x : Instance) (params : SamplerParameters) (w : ℕ) (
           rw [hf, hl]
           have := sum_take_add_length_le u (r := r) (by omega)
           omega
+      · intro i hi
+        rcases Nat.lt_succ_iff_lt_or_eq.mp hi with hi | rfl
+        · rw [(hratesKeep i hi).1, (hratesKeep i hi).2]
+          exact hrates i hi
+        · rw [hnum, hden]
+          have hpb : (destPrior t.mem e i).num ≤ B ∧ (destPrior t.mem e i).den ≤ B :=
+            minimumFold_le hd.bound_pos fun i' hi' => by
+              obtain ⟨g1, g2, g3⟩ := hd.rates i' hi'
+              rw [(storedRate_num_den ⟨g1, g2⟩).1, (storedRate_num_den ⟨g1, g2⟩).2]
+              exact ⟨g2.trans g3, g3⟩
+          have hn := destNext_le (gamma := e.gamma) hd.beta_pos v hpb
+          rw [← hd.replicas_eq, ← hvlen, replicaLengthSum_getD] at hn
+          have hBn : B * (e.beta + (v.map List.length).sum) ≤ B * (e.beta + 2 * count) :=
+            Nat.mul_le_mul_left _ (by omega)
+          exact ⟨Rate.num_pos _, Rate.num_le_den _, hn.2.trans hBn⟩
+      · rw [Finset.sum_range_succ, hc', ← hsumk]
+        congr 1
+        · refine Finset.sum_congr rfl fun i hi => Finset.sum_congr rfl fun r hr => ?_
+          exact (hmetaKeep i (Finset.mem_range.mp hi) r (Finset.mem_range.mp hr)).2
+        · rw [← replicaLengthSum_getD, replicaLengthSum_finset, hlen]
+          refine Finset.sum_congr rfl fun r hr => ?_
+          have hr : r < u.length := by have := Finset.mem_range.mp hr; omega
+          rw [(hbanks r hr).2.1, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hr,
+            Option.getD_some]
       · intro a ha hw
         rw [hkeep a ha fun hd' => hw (by unfold DestWrites at hd'; unfold LayerWrites; omega)]
         exact hframe a ha hw
