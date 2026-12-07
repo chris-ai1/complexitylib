@@ -15,8 +15,8 @@ import Mathlib.Tactic.Ring
 
 Each successful core estimate is an unreduced reciprocal of a sampling rate. The integer
 part of its scaled value determines its strict order, and the original numerator and
-denominator retained in the low digits allow exact decoding. These packing and order lemmas are
-moved here from `SharpNFA.EstimateKey` for the memory-client port.
+denominator retained in the low digits allow exact decoding. These are the packing and order
+lemmas of the median keys.
 
 ## Main definitions
 

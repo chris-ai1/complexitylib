@@ -16,15 +16,25 @@ import CslibFrontier.Foundations.Data.List.RowMajor
 /-!
 # The whole sampler as a memory client
 
-`countNFAClient` reads the header words `m, n, start, accept, p, t` at addresses `1, …, 6`,
-computes the parameters `cubicParameters x p`, a key width `n * L` with `L` the ceiling binary
-logarithm of `β + 2 * cap + 1` and the base `(2 ^ L) ^ n`, allocates the arena of
-`Client.Arena`, and runs `outerRun` with `8 * t + 1` repetitions and `5 * n * L` radix passes.
+`countNFAClient` reads the header words `m, n, start, accept, p, t` at addresses `1, …, 6` of the
+input `countNFAInput x p t`, computes the parameters `cubicParameters x p` (the batch count with
+a ceiling-logarithm loop), the key logarithm `keyLog x p` (the ceiling logarithm of
+`β + 2 * cap + 1`) and the key base `keyBase x p = (2 ^ keyLog x p) ^ n` (`keyRun`), allocates
+the arena of `Client.Arena` and runs `outerRun` with `8 * t + 1` repetitions and
+`5 * (n * keyLog x p)` radix passes (`arenaRun`). Calls pass their words through a bound tuple.
 
 ## Main definitions
 
-* `clogStep`, `powStep`: the steps of the logarithm and power loops.
-* `countNFAClient`: the client.
+* `countNFAInput`: the input encoding; `columnWords`: one transition matrix by column.
+* `countNFAClient`, `keyRun`, `arenaRun`: the clients.
+* `countNFAWidth`: the required word width; `cubicBound`: `n² m³ p² clog(2nm) (t + 1)`.
+
+## Main results
+
+* `input_columns`: the input matrices are in memory as `ColumnsHold` requires.
+* `realizes_countNFAClient`: the certificate, with time budget `topTime`.
+* `countNFAClient_refines`: the coupling with the repetitions of the cached core run.
+* `topTime_le`: the time budget on an input is at most `2 ^ 40 * cubicBound x p t`.
 -/
 
 @[expose] public section

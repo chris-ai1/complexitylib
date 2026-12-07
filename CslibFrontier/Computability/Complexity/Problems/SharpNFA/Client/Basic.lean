@@ -13,12 +13,12 @@ public import CslibFrontier.Computability.WordRAM.Realization.FramedLoop
 /-!
 # The cached #NFA sampler as a memory client: layout and abstraction
 
-The modules under `SharpNFA/Client/` restate the native machine of `SharpNFA.Machine` as memory
+The modules under `SharpNFA/Client/` implement the cached sampler of `SharpNFA.Sampler` as memory
 clients: deterministic phases are `Memory.Prog` programs certified by `realize`, and the two
 thinning phases are `ProbOracleComp Memory.Op.Result` programs whose coins are uniform draws. Each
 phase has a refinement lemma that reads its result and final memory back through the abstraction
 below and compares them with the objects of `SharpNFA.Sampler`, and a `Memory.FramedTriple` cost
-bound. The algorithm and its cubic cost are those of the native machine.
+bound. `SharpNFA.Program` turns the whole client into one standard-basis program.
 
 ## Memory layout
 
@@ -86,12 +86,13 @@ the sample cap `cap`:
    `realizes_coreStep`, `Client.LayerCert`), the loop over the layers charged along the potential
    of the samples under the cap (`realizes_coreLoop`, `Client.CoreCert`), the median
    (`realizes_medianKey`, `Client.MedianCert`), the core run, one repetition and the estimator
-   (`realizes_coreRun`, `realizes_repStep`, `realizes_outerRun`, `Client.RunCert`). Still
-   missing: reading the header and computing the parameters, and the headline.
+   (`realizes_coreRun`, `realizes_repStep`, `realizes_outerRun`, `Client.RunCert`), and the
+   whole client reading the header (`realizes_countNFAClient`, `countNFAClient_refines`,
+   `topTime_le`, `Client.Header`).
 
 The coins of the thinning phases draw `u` uniform below `q.num * p.den` and keep a candidate
 when `u < p.num * q.den`; this is `ProbComp.bernoulliRat (p.value / q.value)` in law
-(`run_ratioCoin`; `Rate.ratioCoin_law` is the native counterpart).
+(`run_ratioCoin`).
 
 ## Abstraction
 

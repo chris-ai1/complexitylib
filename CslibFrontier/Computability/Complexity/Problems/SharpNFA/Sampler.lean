@@ -33,7 +33,7 @@ not share that draw. This changes Algorithms 2 and 4 of [MeelDeColnet2025, pp. 9
 The sampler has a checked output-law guarantee. Conditional on the complete incoming history of
 each phase, separate destinations, replicas and candidate keys use independent draws. The mixed
 moment uses the rate at the last shared canonical prefix as its correction coefficient.
-The companion Machine module proves the worst-case instruction bound.
+`SharpNFA.Program` proves the worst-case instruction bound of a word-RAM program for it.
 -/
 
 public section
