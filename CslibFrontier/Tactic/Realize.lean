@@ -38,7 +38,8 @@ unfolding definitions, with one rule per form:
   from the closure rules of `CslibFrontier.Computability.WordRAM.Glue`: projections, constants, and
   the exact- or standard-basis arithmetic and bitwise operations. Local `GlueComputable` facts
   and registered `fun_prop` certificates are reused before unfolding scalar functions, retaining
-  their domains and envelopes. Conditional values, natural minima/maxima and Boolean decisions
+  their domains and envelopes; other definitions in a value (`keys m`, `(Params.mk m r).keys`)
+  are unfolded to their bodies. Conditional values, natural minima/maxima and Boolean decisions
   are lifted to paid branches, including inside returned
   constructors; only the selected alternative contributes fit and definedness conditions.
 * the four memory queries: `Realizes.read`, `write`, `alloc` and `allocDirty`.
@@ -81,8 +82,8 @@ Operands are located among the live words by definitional equality. An operand t
 live word is first computed by an inserted `pure`, preserving the program by a checked equality.
 
 Exact subtraction, division and remainder add their definedness conditions to the visible
-domain. The common glue envelope is the maximum of the primitive intermediates and the reused
-scalar certificates' envelopes; `realize` proves that it fits from
+domain. The common glue envelope is the maximum (a balanced tree of `max`) of the primitive
+intermediates and the reused scalar certificates' envelopes; `realize` proves that it fits from
 the fit of the live words, from the domain, and from the fit of the values it cannot derive,
 which become the visible fit conditions. A value is derived when another fitting
 value dominates it, for example `a - b` and `b` by `a`, or the summands by a sum.
@@ -611,6 +612,14 @@ private partial def analyze (B : Expr) (atoms : Array Expr) (d e : Expr) : MetaM
     return .bin op e (← analyze B atoms d a) (← analyze B atoms d b)
   let e' ← whnfR e
   if e' != e then return ← analyze B atoms d e'
+  -- a definition (`keys m`, `(ArenaParams.mk …).keys`): its body (R16); recursive definitions
+  -- unfold to a recursor or `match`, which is reported below
+  if let some c := e.getAppFn.constName? then
+    unless isInstanceCore (← getEnv) c do
+      if let some e' ← withTransparency .default (unfoldDefinition? e) then
+        let e' := e'.headBeta
+        if !(e'.find? fun s => s.isConstOf c).isSome then
+          return ← analyze B atoms d e'
   throwError "realize: cannot compute{indentExpr e}\nfrom the live words{indentD
     (MessageData.joinSep (atoms.toList.map fun a => m!"{a}") ", ")}"
 
@@ -787,22 +796,38 @@ private def natMax : MetaM Expr := do
   let nat := mkConst ``Nat
   mkAppOptM ``Max.max #[nat, ← mkAppOptM ``LinearOrder.toMax #[nat, none]]
 
-/-- `max n₀ (max n₁ … nₘ)` from position `i`. -/
-private partial def maxChain (maxFn : Expr) (vals : Array Expr) (i : Nat := 0) : Expr :=
-  if i + 1 ≥ vals.size then vals[i]! else mkApp2 maxFn vals[i]! (maxChain maxFn vals (i + 1))
+/-- The maximum of `vals[lo:hi]` (`lo < hi`) as a balanced tree of `max`: its depth is
+logarithmic in the number of values, so that the proofs about it stay within the recursion limit
+for wide glue (R16). -/
+private partial def maxTree (maxFn : Expr) (vals : Array Expr) (lo hi : Nat) : Expr :=
+  if hi ≤ lo + 1 then vals[lo]! else
+    let mid := (lo + hi) / 2
+    mkApp2 maxFn (maxTree maxFn vals lo mid) (maxTree maxFn vals mid hi)
 
-/-- `vals[pos] ≤ maxChain vals i`. -/
-private partial def memProof (maxFn : Expr) (vals : Array Expr) (pos : Nat) (i : Nat := 0) :
+/-- The maximum of all `vals` (nonempty). -/
+private def maxChain (maxFn : Expr) (vals : Array Expr) : Expr :=
+  maxTree maxFn vals 0 vals.size
+
+/-- `vals[pos] ≤ maxTree vals lo hi`, for `lo ≤ pos < hi`. -/
+private partial def memProof (maxFn : Expr) (vals : Array Expr) (pos : Nat) (lo : Nat := 0)
+    (hi : Nat := vals.size) : MetaM Expr := do
+  if hi ≤ lo + 1 then return ← mkAppM ``le_refl #[vals[lo]!]
+  let mid := (lo + hi) / 2
+  let left := maxTree maxFn vals lo mid
+  let right := maxTree maxFn vals mid hi
+  if pos < mid then
+    mkAppOptM ``le_max_of_le_left #[none, none, none, left, right,
+      ← memProof maxFn vals pos lo mid]
+  else
+    mkAppOptM ``le_max_of_le_right #[none, none, none, left, right,
+      ← memProof maxFn vals pos mid hi]
+
+/-- `Fits w (maxTree vals lo hi)` from the fit of every value. -/
+private partial def fitChain (fits : Array Expr) (lo : Nat := 0) (hi : Nat := fits.size) :
     MetaM Expr := do
-  if i + 1 ≥ vals.size then return ← mkAppM ``le_refl #[vals[i]!]
-  if pos == i then return ← mkAppM ``le_max_left #[vals[i]!, maxChain maxFn vals (i + 1)]
-  mkAppOptM ``le_max_of_le_right #[none, none, none, vals[i]!, none,
-    ← memProof maxFn vals pos (i + 1)]
-
-/-- `Fits w (maxChain vals i)` from the fit of every value. -/
-private partial def fitChain (fits : Array Expr) (i : Nat := 0) : MetaM Expr := do
-  if i + 1 ≥ fits.size then return fits[i]!
-  mkAppM ``max_lt #[fits[i]!, ← fitChain fits (i + 1)]
+  if hi ≤ lo + 1 then return fits[lo]!
+  let mid := (lo + hi) / 2
+  mkAppM ``max_lt #[← fitChain fits lo mid, ← fitChain fits mid hi]
 
 /-- `∀ i, GlueComputable B (fun v => ![f₀ v, …] i) P bound` from the coordinate certificates. -/
 private partial def vecCoords (B kE P bound v : Expr) (vals proofs : Array Expr) (j : Nat) :

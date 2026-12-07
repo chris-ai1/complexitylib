@@ -7,7 +7,8 @@ Authors: Samuel Schlesinger
 import CslibFrontier.Tactic.RealizeRand
 
 /-! `realize` on the shapes reported in the last rounds of the #NFA sampler port: calls whose
-staged arguments the kernel compared by unfolding the callee (R15). -/
+staged arguments the kernel compared by unfolding the callee (R15), computed words given by
+definitions or long `abbrev` chains (R16). -/
 
 namespace CslibFrontierTests.WordRAMRealizePort
 
@@ -87,5 +88,77 @@ example (h : RealizesRand .exact (fun x => OracleComp.liftRight (arena x)) WordE
       (fun w d _ => Fits w (d.1 + d.2) ∧ Fits w (8 * d.2 + 1)) (fun _ _ => 0)
       (fun _ _ => 0) := by
   realize [h]
+
+/-! ## Computed words given by definitions (R16) -/
+
+/-- An address as a definition. -/
+def keysOf (m : ℕ) : ℕ := 7 + 2 * (m * m)
+
+/-- Addresses as a chain of `abbrev`s, each on top of the previous one. -/
+abbrev a0 (m : ℕ) : ℕ := 7 + 2 * (m * m)
+/-- The next address. -/
+abbrev a1 (m r : ℕ) : ℕ := a0 m + r
+/-- The next address. -/
+abbrev a2 (m r n : ℕ) : ℕ := a1 m r + m * (n + 1)
+/-- The next address. -/
+abbrev a3 (m r n : ℕ) : ℕ := a2 m r n + 2 * m
+/-- The next address. -/
+abbrev a4 (m r n R : ℕ) : ℕ := a3 m r n + 2 * (R * m)
+/-- The next address. -/
+abbrev a5 (m r n R c : ℕ) : ℕ := a4 m r n R + m * (3 * c + R)
+/-- The next address. -/
+abbrev a6 (m r n R c : ℕ) : ℕ := a5 m r n R c + m * (3 * c)
+/-- The next address. -/
+abbrev a7 (m r n R c : ℕ) : ℕ := a6 m r n R c + 2 * (R * m)
+/-- The next address. -/
+abbrev a8 (m r n R c : ℕ) : ℕ := a7 m r n R c + m * (3 * c)
+/-- The next address. -/
+abbrev a9 (m r n R c : ℕ) : ℕ := a8 m r n R c + 2 * (R * m)
+/-- The next address. -/
+abbrev a10 (m r n R c : ℕ) : ℕ := a9 m r n R c + m * (2 * c)
+/-- The next address. -/
+abbrev a11 (m r n R c : ℕ) : ℕ := a10 m r n R c + 2 * c + 1
+
+/-- Parameters with derived addresses as definitions. -/
+structure Params where
+  /-- The state count. -/
+  m : ℕ
+  /-- The repetitions. -/
+  r : ℕ
+
+/-- The first address after the keys. -/
+def Params.keys (a : Params) : ℕ := 7 + 2 * (a.m * a.m)
+
+/-- The first address after the live table. -/
+def Params.live (a : Params) : ℕ := a.keys + a.r
+
+/-- A definition, and a definition on a structure literal, as call arguments: the definitions
+are unfolded to word arithmetic. -/
+example (c : ℕ × ℕ → Memory.Prog ℕ)
+    (hc : Realizes .exact c WordEncoding.encode WordEncoding.encode (fun _ _ _ => True)
+      (fun _ _ => 0)) :
+    Realizes .exact (fun d : ℕ × ℕ => do
+        let x ← c (keysOf d.1, d.2)
+        c ((Params.mk d.1 d.2).live, x))
+      WordEncoding.encode WordEncoding.encode
+      (fun w d _ => Fits w (7 + 2 * (d.1 * d.1) + d.2)) (fun _ _ => 0) := by
+  realize [hc]
+  all_goals
+    first
+      | exact h
+      | exact h.of_le (by omega)
+
+/-- Wide glue from `abbrev` chains: the envelope of the intermediates is a balanced `max`, whose
+proofs stay within the recursion limit (with a chain of `max`, this hit the maximum recursion
+depth). -/
+example : RealizesRand .exact (fun d : ℕ × ℕ × ℕ × ℕ =>
+        (pure (a11 2 d.1 d.2.1 d.2.2.1 d.2.2.2, a11 3 d.1 d.2.1 d.2.2.1 d.2.2.2, d.1) :
+          ProbOracleComp Memory.Op.Result (ℕ × ℕ × ℕ)))
+      WordEncoding.encode WordEncoding.encode
+      (fun w d _ => Fits w (a11 3 d.1 d.2.1 d.2.2.1 d.2.2.2)) (fun _ _ => 0)
+      (fun _ _ => 0) := by
+  realize
+  all_goals
+    exact h.of_le (by simp only [a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11]; omega)
 
 end CslibFrontierTests.WordRAMRealizePort
