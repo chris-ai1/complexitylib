@@ -209,6 +209,7 @@ theorem destination_refines (w : ℕ) (s : Memory.State) (e : DestEnv) (j cnt to
   refine Refines.lift_bind hvh ?_
   rw [hres, hst]
   refine Refines.bind hstage fun v hv a t1 hrel => ?_
+  dsimp only [destTail]
   obtain ⟨a1, a2⟩ := a
   obtain ⟨rfl, hvlen, hc, hcle, htf, hbelow, habove, hstaged⟩ := hrel
   have hRγβ := h.replicas_eq

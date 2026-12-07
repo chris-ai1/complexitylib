@@ -143,6 +143,20 @@ def destFinishStep : (FinEnv × ℕ × ℕ × ℕ × ℕ × ℕ) × (ℕ × ℕ 
     OracleComp.liftRight (Memory.write (e.newMeta + 2 * (e.replicas * j + r) + 1) c)
     Pure.pure (r + 1, cnt + c, tot + c)
 
+/-- The second half of a destination step after staging at the first-stage rate `pn / pd`: the
+group totals, their median, the updated rate, and the finishing loop. Returns the next row count
+and total. -/
+def destTail : DestEnv × ℕ × ℕ × ℕ × ℕ × ℕ → Rand (ℕ × ℕ)
+  | (e, j, cnt, tot, pn, pd) => do
+    let _ ← OracleComp.liftRight (groupTotals (e.stageMeta + 1, e.beta, e.gamma, e.totals))
+    let middle ← OracleComp.liftRight (rankMedian (e.totals, e.gamma))
+    let next ← OracleComp.liftRight (rateUpdate (pn, pd, e.beta, middle))
+    OracleComp.liftRight (Memory.write (e.newRates + 2 * j) next.1)
+    OracleComp.liftRight (Memory.write (e.newRates + 2 * j + 1) next.2)
+    let fin ← randIterate destFinishStep (e.fin, j, next.1, next.2, pn, pd) e.replicas
+      (0, cnt, tot)
+    Pure.pure (fin.2.1, fin.2.2)
+
 /-- Sample the bank of destination `j` after `cnt` rows of the next cache, with cumulative
 total `tot`. Returns the next row count and total. -/
 def destination : DestEnv × ℕ × ℕ × ℕ → Rand (ℕ × ℕ)
@@ -151,14 +165,7 @@ def destination : DestEnv × ℕ × ℕ × ℕ → Rand (ℕ × ℕ)
       (minimumRate (e.states, e.liveRow, e.colF + e.states * j, e.colT + e.states * j, e.oldRates))
     let _ ← randIterate destStageStep (⟨e.states, j, e.wit, e.stage, prior.1, prior.2⟩,
       e.replicas, e.oldRates, e.oldMeta, e.stageMeta) e.replicas (0, 0)
-    let _ ← OracleComp.liftRight (groupTotals (e.stageMeta + 1, e.beta, e.gamma, e.totals))
-    let middle ← OracleComp.liftRight (rankMedian (e.totals, e.gamma))
-    let next ← OracleComp.liftRight (rateUpdate (prior.1, prior.2, e.beta, middle))
-    OracleComp.liftRight (Memory.write (e.newRates + 2 * j) next.1)
-    OracleComp.liftRight (Memory.write (e.newRates + 2 * j + 1) next.2)
-    let fin ← randIterate destFinishStep (e.fin, j, next.1, next.2, prior.1, prior.2) e.replicas
-      (0, cnt, tot)
-    Pure.pure (fin.2.1, fin.2.2)
+    destTail (e, j, cnt, tot, prior.1, prior.2)
 
 /-! ## The staging loop -/
 

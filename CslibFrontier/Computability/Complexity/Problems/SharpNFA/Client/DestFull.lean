@@ -295,4 +295,320 @@ theorem realizes_finishLoop :
   rw [hrest, restLen_of_lt hrR]
   constructor <;> nlinarith
 
+/-! ## A destination step -/
+
+/-- The domain of a destination step: its coupling precondition at some sample count, and room
+for the cumulative total. -/
+def DestFits (w : ℕ) : DestEnv × ℕ × ℕ × ℕ → Memory.State → Prop
+  | (e, j, cnt, tot), s => ∃ count B, DestPre w e j cnt count B s ∧ Fits w (tot + 2 * count)
+
+/-- The samples in all banks of the current layer. -/
+abbrev layerSamples (mem : ℕ → ℕ) (e : DestEnv) : ℕ :=
+  replicaTotal mem e.states e.replicas e.replicas e.oldMeta
+
+/-- The time budget of a destination step. -/
+def destTime (e : DestEnv) (mem : ℕ → ℕ) : ℕ :=
+  32 * (e.states + 1) * (layerSamples mem e + e.replicas + e.gamma * e.gamma + 1)
+
+/-- The first-stage rate of a destination step in the form its client computes it. -/
+abbrev destMin (mem : ℕ → ℕ) (e : DestEnv) (j : ℕ) : Rate :=
+  minimumFold (fun i => mem (e.liveRow + i) ≠ 0 &&
+    (mem (e.colF + e.states * j + i) ≠ 0 || mem (e.colT + e.states * j + i) ≠ 0))
+    (storedRate mem e.oldRates) e.states
+
+/-- The staging environment of a destination step. -/
+abbrev destStageEnv (mem : ℕ → ℕ) (e : DestEnv) (j : ℕ) : StageEnv :=
+  ⟨e.states, j, e.wit, e.stage, (destMin mem e j).num, (destMin mem e j).den⟩
+
+theorem destMin_le {w : ℕ} {e : DestEnv} {j cnt count B : ℕ} {s : Memory.State}
+    (h : DestPre w e j cnt count B s) :
+    (destMin s.mem e j).num ≤ B ∧ (destMin s.mem e j).den ≤ B :=
+  minimumFold_le h.bound_pos fun i hi => by
+    obtain ⟨h1, h2, h3⟩ := h.rates i hi
+    rw [(storedRate_num_den ⟨h1, h2⟩).1, (storedRate_num_den ⟨h1, h2⟩).2]
+    exact ⟨h2.trans h3, h3⟩
+
+theorem destPre_prod {w : ℕ} {e : DestEnv} {j cnt count B : ℕ} {s : Memory.State}
+    (h : DestPre w e j cnt count B s) :
+    ∀ i < e.states, 1 ≤ s.mem (e.oldRates + 2 * i) * (destMin s.mem e j).den ∧
+      Fits w (s.mem (e.oldRates + 2 * i) * (destMin s.mem e j).den) ∧
+      Fits w ((destMin s.mem e j).num * s.mem (e.oldRates + 2 * i + 1)) := fun i hi => by
+  have hpb := destMin_le h
+  have hBB : B * B ≤ B * B * (e.beta + 2 * count) :=
+    Nat.le_mul_of_pos_right _ (by have := h.beta_pos; omega)
+  obtain ⟨h1, h2, h3⟩ := h.rates i hi
+  have hp1 := (destMin s.mem e j).num_pos
+  have hp2 := (destMin s.mem e j).den_pos
+  refine ⟨Nat.succ_le_of_lt (Nat.mul_pos h1 hp2),
+    h.prod_fit.of_le (le_trans ?_ hBB), h.prod_fit.of_le (le_trans ?_ hBB)⟩
+  · exact Nat.mul_le_mul (h2.trans h3) hpb.2
+  · exact Nat.mul_le_mul hpb.1 h3
+
+/-- The outcomes of the staging loop of a destination step. -/
+theorem destination_staged {w : ℕ} {e : DestEnv} {j cnt count B : ℕ} {s : Memory.State}
+    (h : DestPre w e j cnt count B s) {a : ℕ × ℕ} {t : Memory.State}
+    (ha : (a, t) ∈ (runAt w (randIterate destStageStep (destStageEnv s.mem e j, e.replicas,
+      e.oldRates, e.oldMeta, e.stageMeta) e.replicas (0, 0)) s).support) :
+    ∃ v : List (List ℕ), v.length = e.replicas ∧
+      (v.map List.length).sum ≤ 2 * layerSamples s.mem e ∧ layerSamples s.mem e ≤ count ∧
+      t.frontier = s.frontier ∧ (∀ a < e.stage, t.mem a = s.mem a) ∧
+      (∀ a, e.stage + (v.map List.length).sum ≤ a →
+        (a < e.stageMeta ∨ e.stageMeta + 2 * e.replicas ≤ a) → t.mem a = s.mem a) ∧
+      StagedHold e.stage e.stageMeta v t.mem ∧
+      ∀ r (hr : r < v.length), ∀ tag ∈ v[r], tag < 2 * count := by
+  have hstage := stageLoop_refines w s (destStageEnv s.mem e j) (destMin s.mem e j) ⟨rfl, rfl⟩
+    e.replicas e.oldRates e.oldMeta e.stageMeta (fun r hr => h.reads r hr) h.states_pos
+    h.states_fit h.front (destPre_prod h)
+    (by have := h.total; have := h.stage_le; dsimp only; omega)
+    (by have := h.stageMeta_le; have := h.totals_le; have := h.finish_lt; omega)
+  obtain ⟨v, hv, hrel⟩ := hstage.exists_of_mem_support ha
+  obtain ⟨a1, a2⟩ := a
+  obtain ⟨-, hvlen, hc, hcle, htf, hbelow, habove, hstaged⟩ := hrel
+  dsimp only [destStageEnv] at hcle hbelow habove hstaged
+  obtain ⟨-, hvsupp⟩ := mem_support_mapM_range _ e.replicas hv
+  refine ⟨v, hvlen, hc ▸ hcle, h.total, htf, hbelow, fun a ha1 ha2 => habove a (by omega) ha2,
+    hstaged, fun r hr tag ht => ?_⟩
+  have hsub := normalize_sublist _ _ (hvsupp r hr)
+  obtain ⟨c', hc', rfl⟩ := List.mem_map.mp (hsub.subset ht)
+  exact tagCandidates_lt (h.banks r (by omega)) hc'
+
+theorem sum_bankTotal_le {mem : ℕ → ℕ} {m R bankMeta r : ℕ} (hr : r < R) :
+    ∑ i ∈ Finset.Ico 0 r, bankTotal mem m R i bankMeta + bankTotal mem m R r bankMeta ≤
+      replicaTotal mem m R R bankMeta := by
+  rw [← Finset.sum_Ico_succ_top (Nat.zero_le r), replicaTotal, Finset.range_eq_Ico]
+  exact Finset.sum_le_sum_of_subset (Finset.Ico_subset_Ico_right (by omega))
+
+theorem restLen_eq_take {stage stageMeta : ℕ} {v : List (List ℕ)} {mem : ℕ → ℕ}
+    (hv : StagedHold stage stageMeta v mem) :
+    ∀ r ≤ v.length, restLen mem stageMeta 0 r = ((v.take r).map List.length).sum
+  | 0, _ => by simp [restLen]
+  | r + 1, hr => by
+    rw [restLen, Finset.sum_Ico_succ_top (Nat.zero_le r), ← restLen,
+      restLen_eq_take hv r (by omega), sum_take_succ v (by omega), (hv r (by omega)).2.1]
+
+/-! ## The second half of a destination step -/
+
+/-- The facts the second half of a destination step needs after staging `v` at the first-stage
+rate `prior`. -/
+structure TailPre (w : ℕ) (e : DestEnv) (j cnt tot count B : ℕ) (prior : Rate)
+    (v : List (List ℕ)) (t : Memory.State) : Prop where
+  front : Fits w t.frontier
+  states_pos : 0 < e.states
+  states_fit : Fits w (e.states + 1)
+  beta_pos : 0 < e.beta
+  replicas_eq : e.replicas = e.gamma * e.beta
+  bound_pos : 1 ≤ B
+  prior_le : prior.num ≤ B ∧ prior.den ≤ B
+  prod_fit : Fits w (B * B * (e.beta + 2 * count))
+  vlen : v.length = e.replicas
+  vsum : (v.map List.length).sum ≤ 2 * count
+  staged : StagedHold e.stage e.stageMeta v t.mem
+  tags : ∀ r (hr : r < v.length), ∀ tag ∈ v[r], tag < 2 * count
+  wit_le : e.wit + e.states * (2 * count) ≤ e.stage
+  stage_le : e.stage + 2 * count + 1 ≤ e.stageMeta
+  stageMeta_le : e.stageMeta + 2 * e.replicas + 1 ≤ e.totals
+  totals_le : e.totals + e.gamma ≤ e.finish
+  finish_lt : e.finish + 2 * count < t.frontier
+  newCache_le : e.newCache + e.states * (cnt + 2 * count) ≤ e.newMeta
+  newMeta_le : e.newMeta + 2 * (e.replicas * j + e.replicas) ≤ e.newRates
+  newRates_le : e.newRates + 2 * j + 2 ≤ e.wit
+  cnt_fit : Fits w (cnt + 2 * count)
+  tot_fit : Fits w (tot + 2 * count)
+
+/-- The domain of `destTail`. -/
+def TailFits (w : ℕ) : DestEnv × ℕ × ℕ × ℕ × ℕ × ℕ → Memory.State → Prop
+  | (e, j, cnt, tot, pn, pd), t => ∃ count B v, ∃ prior : Rate, pn = prior.num ∧
+    pd = prior.den ∧ TailPre w e j cnt tot count B prior v t
+
+/-- The time budget of `destTail`. -/
+def tailTime (e : DestEnv) (mem : ℕ → ℕ) : ℕ :=
+  (e.beta + 1) * e.gamma + (e.gamma + 1) * e.gamma + 2 + e.replicas * 5 +
+    (3 * e.states + 6) * restLen mem e.stageMeta 0 e.replicas
+
+/-- The upper median of the batch totals of the staged slices `v`. -/
+def batchMedian (beta gamma : ℕ) (v : List (List ℕ)) : ℕ :=
+  ((replicaBatchTotals ⟨beta, gamma, 0⟩ fun r => (v.getD r []).length).mergeSort
+    fun a b => decide (a ≤ b))[(replicaBatchTotals ⟨beta, gamma, 0⟩ fun r =>
+      (v.getD r []).length).length / 2]?.getD 0
+
+/-- The group totals of the staged slices, their memory and cost. -/
+theorem tail_groupTotals {w : ℕ} {e : DestEnv} {j cnt tot count B : ℕ} {prior : Rate}
+    {v : List (List ℕ)} {t : Memory.State} (h : TailPre w e j cnt tot count B prior v t) :
+    GroupTotalsFits w (e.stageMeta + 1, e.beta, e.gamma, e.totals) t ∧
+      memoryCost (groupTotals (e.stageMeta + 1, e.beta, e.gamma, e.totals)) t ≤
+        (e.beta + 1) * e.gamma ∧
+      Memory.Modifies (Set.Ico e.totals (e.totals + e.gamma)) t ((Memory.spec 0).clientState t
+        (groupTotals (e.stageMeta + 1, e.beta, e.gamma, e.totals))) ∧
+      ((Memory.spec 0).clientState t
+        (groupTotals (e.stageMeta + 1, e.beta, e.gamma, e.totals))).frontier = t.frontier ∧
+      valuesAt ((Memory.spec 0).clientState t
+        (groupTotals (e.stageMeta + 1, e.beta, e.gamma, e.totals))).mem e.totals e.gamma =
+        replicaBatchTotals ⟨e.beta, e.gamma, 0⟩ fun r => (v.getD r []).length := by
+  have h2 := h.stageMeta_le; have h3 := h.totals_le; have h4 := h.finish_lt
+  have h9 := h.replicas_eq
+  have hlens : ∀ r < e.replicas, lengthAt t.mem (e.stageMeta + 1) r = (v.getD r []).length :=
+    fun r hr => by
+      rw [lengthAt, show e.stageMeta + 1 + 2 * r = e.stageMeta + 2 * r + 1 by ring,
+        (h.staged r (by rw [h.vlen]; omega)).2.1, List.getD_eq_getElem?_getD,
+        List.getElem?_eq_getElem (by rw [h.vlen]; omega), Option.getD_some]
+  have hlsum : replicaLengthSum (lengthAt t.mem (e.stageMeta + 1)) 0
+      (e.gamma * e.beta) = (v.map List.length).sum := by
+    rw [← h9, ← h.vlen, ← replicaLengthSum_getD]
+    exact Finset.sum_congr rfl fun r hr => by
+      simp only [Nat.zero_add]
+      exact hlens r (by simpa [h.vlen] using hr)
+  have hgfits : GroupTotalsFits w (e.stageMeta + 1, e.beta, e.gamma, e.totals) t :=
+    ⟨by omega, by omega, Or.inr (by omega),
+      by rw [hlsum]; exact h.cnt_fit.of_le (by have := h.vsum; omega),
+      h.prod_fit.of_le ((Nat.le_add_right _ _).trans
+        (Nat.le_mul_of_pos_left _ (Nat.mul_pos h.bound_pos h.bound_pos)))⟩
+  obtain ⟨-, hcost, hmod, -, hfr, htot⟩ :=
+    framedTriple_iff_realization.mp (groupTotals_spec hgfits h.front).2
+  refine ⟨hgfits, hcost, hmod, hfr, ?_⟩
+  rw [valuesAt_groupTotals ⟨e.beta, e.gamma, 0⟩ htot]
+  exact replicaBatchTotals_congr _ fun r hr => hlens r (by simpa [h9] using hr)
+
+/-- The second half's writes keep the memory below the totals, away from the new rate. -/
+theorem tail_mem {w : ℕ} {e : DestEnv} {j cnt tot count B : ℕ} {prior next : Rate}
+    {v : List (List ℕ)} {s t2 : Memory.State} (hP : TailPre w e j cnt tot count B prior v s)
+    (hmodg : Memory.Modifies (Set.Ico e.totals (e.totals + e.gamma)) s t2) :
+    ∀ a < e.totals, (a < e.newRates + 2 * j ∨ e.newRates + 2 * j + 2 ≤ a) →
+      Function.update (Function.update t2.mem (e.newRates + 2 * j) next.num)
+        (e.newRates + 2 * j + 1) next.den a = s.mem a := fun a ha hr => by
+  have h3 := hP.totals_le; have h4 := hP.finish_lt
+  rw [Function.update_of_ne (by omega), Function.update_of_ne (by omega)]
+  exact hmodg.mem_eq_of_not_mem (by omega) (by simp only [Set.mem_Ico]; omega)
+
+theorem tail_restLen {w : ℕ} {e : DestEnv} {j cnt tot count B : ℕ} {prior next : Rate}
+    {v : List (List ℕ)} {s t2 : Memory.State} (hP : TailPre w e j cnt tot count B prior v s)
+    (hmodg : Memory.Modifies (Set.Ico e.totals (e.totals + e.gamma)) s t2) :
+    restLen (Function.update (Function.update t2.mem (e.newRates + 2 * j) next.num)
+      (e.newRates + 2 * j + 1) next.den) e.stageMeta 0 e.replicas =
+      restLen s.mem e.stageMeta 0 e.replicas := by
+  have h1 := hP.stage_le; have h2 := hP.stageMeta_le; have h5 := hP.newRates_le
+  have h6 := hP.wit_le
+  exact Finset.sum_congr rfl fun i hi => tail_mem hP hmodg _
+    (by have := (Finset.mem_Ico.mp hi).2; omega) (by omega)
+
+/-- The finishing loop of the second half is in its domain. -/
+theorem tail_finishFits {w : ℕ} {e : DestEnv} {j cnt tot count B : ℕ} {prior next : Rate}
+    {v : List (List ℕ)} {s t2 : Memory.State} (hP : TailPre w e j cnt tot count B prior v s)
+    (hmodg : Memory.Modifies (Set.Ico e.totals (e.totals + e.gamma)) s t2)
+    (hfr2 : t2.frontier = s.frontier)
+    (hnext : next.num ≤ B * (e.beta + (v.map List.length).sum) ∧
+      next.den ≤ B * (e.beta + (v.map List.length).sum)) :
+    FinishLoopFits w (((e.fin, j, next.num, next.den, prior.num, prior.den), (0, cnt, tot)),
+      e.replicas) ⟨Function.update (Function.update t2.mem (e.newRates + 2 * j) next.num)
+        (e.newRates + 2 * j + 1) next.den, t2.frontier⟩ := by
+  have h1 := hP.stage_le; have h2 := hP.stageMeta_le; have h3 := hP.totals_le
+  have h4 := hP.finish_lt; have h5 := hP.newRates_le; have h6 := hP.wit_le
+  have h7 := hP.newCache_le; have h8 := hP.newMeta_le; have hvl := hP.vlen
+  have hvs := hP.vsum
+  have h31 := tail_mem hP hmodg (next := next)
+  have hBn : B * (e.beta + (v.map List.length).sum) ≤ B * B * (e.beta + 2 * count) := by
+    rw [Nat.mul_assoc]
+    exact Nat.mul_le_mul_left _ ((Nat.mul_le_mul_right _ hP.bound_pos).trans'
+      (by rw [Nat.one_mul]; omega))
+  have hstaged3 : StagedHold e.stage e.stageMeta v
+      (Function.update (Function.update t2.mem (e.newRates + 2 * j) next.num)
+        (e.newRates + 2 * j + 1) next.den) := fun r hr => by
+    obtain ⟨g1, g2, g3⟩ := hP.staged r hr
+    have hpre := sum_take_add_length_le v hr
+    refine ⟨?_, ?_, fun kk hkk => ?_⟩
+    · rw [h31 (e.stageMeta + 2 * r) (by omega) (by omega), g1]
+    · rw [h31 (e.stageMeta + 2 * r + 1) (by omega) (by omega), g2]
+    · rw [h31 (e.stage + ((v.take r).map List.length).sum + kk) (by omega) (by omega),
+        g3 kk hkk]
+  refine ⟨by simp only [DestEnv.fin]; omega, by simp only [DestEnv.fin]; omega,
+    by simp only [DestEnv.fin]; omega, by simp only [DestEnv.fin]; omega,
+    by simp only [DestEnv.fin]; omega, fun r _ hr => ?_⟩
+  simp only [DestEnv.fin] at hr ⊢
+  rw [restLen_eq_take hstaged3 r (by omega)]
+  obtain ⟨g1, g2, g3⟩ := hstaged3 r (by omega)
+  have hpre := sum_take_add_length_le v (r := r) (by omega)
+  dsimp only [DestFinishFits]
+  rw [g1, g2]
+  refine ⟨hP.front.of_le (by omega), ⟨by omega, ?_, ?_, ?_, hP.front.of_le (by omega)⟩, ?_,
+    fun k hk => ?_, by rw [hfr2]; omega, hP.cnt_fit.of_le (by omega),
+    hP.tot_fit.of_le (by omega), hP.front.of_le (by omega), hP.front.of_le (by omega)⟩
+  · exact Nat.mul_pos prior.num_pos next.den_pos
+  · exact hP.prod_fit.of_le ((Nat.mul_le_mul hP.prior_le.1 hnext.2).trans (by nlinarith))
+  · exact hP.prod_fit.of_le ((Nat.mul_le_mul hnext.1 hP.prior_le.2).trans (by nlinarith))
+  · have hm : e.states * (cnt + ((v.take r).map List.length).sum + v[r].length) ≤
+        e.states * (cnt + 2 * count) := Nat.mul_le_mul_left _ (by omega)
+    omega
+  · rw [g3 k hk]
+    have htg := hP.tags r (by omega) _ (List.getElem_mem hk)
+    have hm : e.states * v[r][k] + e.states ≤ e.states * (2 * count) := by
+      rw [← Nat.mul_succ]; exact Nat.mul_le_mul_left _ htg
+    omega
+
+theorem realizes_destTail :
+    RealizesRand .exact destTail WordEncoding.encode WordEncoding.encode TailFits
+      (fun d t => tailTime d.1 t.mem) (fun d t => restLen t.mem d.1.stageMeta 0 d.1.replicas) := by
+  realize [realizes_groupTotals, realizes_rankMedian, realizes_rateUpdate, realizes_finishLoop]
+  all_goals
+    obtain ⟨e, j, cnt, tot, pn, pd⟩ := d
+    obtain ⟨count, B, v, prior, rfl, rfl, hP⟩ := h
+    try dsimp only
+    obtain ⟨hgfits, hcost2, hmodg, hfr2, hvals⟩ := tail_groupTotals hP
+    generalize (Memory.spec 0).clientState s
+      (groupTotals (e.stageMeta + 1, e.beta, e.gamma, e.totals)) = t2 at hmodg hfr2 hvals ⊢
+    have h1 := hP.stage_le; have h2 := hP.stageMeta_le; have h3 := hP.totals_le
+    have h4 := hP.finish_lt; have h5 := hP.newRates_le; have h6 := hP.wit_le
+    have h7 := hP.newCache_le; have h8 := hP.newMeta_le; have h9 := hP.replicas_eq
+    have hvs := hP.vsum
+    obtain ⟨-, hcostm, -, hmres, hmst⟩ := framedTriple_iff_realization.mp
+      (rankMedian_spec (w := w) (s := t2) (totals := e.totals) (n := e.gamma)
+        (by rw [hfr2]; omega) (hfr2 ▸ hP.front))
+    rw [hvals] at hmres
+    have hS : replicaLengthSum (fun r => (v.getD r []).length) 0 (e.gamma * e.beta) =
+        (v.map List.length).sum := by rw [← h9, ← hP.vlen, replicaLengthSum_getD]
+    change _ = batchMedian e.beta e.gamma v at hmres
+    have hmid : batchMedian e.beta e.gamma v ≤ (v.map List.length).sum := by
+      have := median_batchTotals_le e.beta e.gamma (fun r => (v.getD r []).length)
+      rw [hS] at this
+      exact this
+    have hnext : (prior.update e.beta (batchMedian e.beta e.gamma v) hP.beta_pos).num ≤
+          B * (e.beta + (v.map List.length).sum) ∧
+        (prior.update e.beta (batchMedian e.beta e.gamma v) hP.beta_pos).den ≤
+          B * (e.beta + (v.map List.length).sum) := by
+      have := destNext_le (gamma := e.gamma) hP.beta_pos v hP.prior_le
+      rw [hS] at this
+      exact this
+    generalize batchMedian e.beta e.gamma v = mid at hmid hnext hmres ⊢
+    try rw [hmres]
+    try rw [hmst]
+    try rw [rateUpdate_eq prior hP.beta_pos]
+    generalize prior.update e.beta mid hP.beta_pos = next at hnext ⊢
+    try rw [show (Memory.spec 0).clientState t2 (pure (next.num, next.den) :
+      Memory.Prog (ℕ × ℕ)) = t2 from rfl]
+    try simp only [StateTransitionSpec.clientResult_pure]
+    have hBn : B * (e.beta + (v.map List.length).sum) ≤ B * B * (e.beta + 2 * count) := by
+      rw [Nat.mul_assoc]
+      exact Nat.mul_le_mul_left _ ((Nat.mul_le_mul_right _ hP.bound_pos).trans'
+        (by rw [Nat.one_mul]; omega))
+    have hrest := tail_restLen hP hmodg (next := next)
+  · exact hP.front.of_le (by omega)
+  · exact hgfits
+  · rw [hfr2]; omega
+  · exact hP.states_fit.of_le (by have := hP.states_pos; omega)
+  · exact hP.prod_fit.of_le ((Nat.mul_le_mul_right _ hP.prior_le.1).trans
+      ((Nat.mul_le_mul_left _ (Nat.le_add_right _ _)).trans hBn))
+  · exact hP.prod_fit.of_le ((Nat.mul_le_mul_right _ hP.prior_le.2).trans
+      ((Nat.mul_le_mul_left _ (show mid ≤ e.beta + (v.map List.length).sum by omega)).trans hBn))
+  · exact hP.front.of_le (by omega)
+  · exact hP.front.of_le (by omega)
+  · exact tail_finishFits hP hmodg hfr2 hnext
+  · exact fun _ _ _ => trivial
+  · simp only [memoryCost_pure, memoryCost_write, DestEnv.fin]
+    rw [hrest]
+    change memoryCost (groupTotals (e.stageMeta + 1, e.beta, e.gamma, e.totals)) s +
+      (memoryCost (rankMedian (e.totals, e.gamma)) t2 + (0 + (1 + (1 + (e.replicas * 5 +
+        (3 * e.states + 6) * restLen s.mem e.stageMeta 0 e.replicas))))) ≤ tailTime e s.mem
+    unfold tailTime
+    omega
+  · simp only [DestEnv.fin]
+    rw [hrest]
+
 end Cslib.Complexity.SharpNFA.Client
