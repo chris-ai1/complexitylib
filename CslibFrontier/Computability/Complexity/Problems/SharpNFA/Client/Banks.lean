@@ -605,4 +605,101 @@ theorem initBanks_spec (x : Instance) {w R live rates bankMeta cache : ℕ} {s :
     have := hlive j
     split_ifs <;> simp_all
 
+/-! ## Copying retained samples to the next cache -/
+
+/-- Copy the membership row of the witness row of the retained tag at `src + k` to the next
+cache row `cache + m * (first + k)`. -/
+def copyStep : (ℕ × ℕ × ℕ × ℕ × ℕ) × ℕ → Memory.Prog ℕ
+  | ((m, wit, src, cache, first), k) => do
+    let tag ← Memory.read (src + k)
+    let _ ← membershipRow (wit + m * tag, wit + m * tag, cache + m * (first + k), m)
+    pure (k + 1)
+
+/-- The membership rows of the `len` retained tags at `src`, as cache rows `first, …`. -/
+def copyRetained : (ℕ × ℕ × ℕ × ℕ × ℕ) × ℕ → Memory.Prog ℕ
+  | ((m, wit, src, cache, first), len) => iterate copyStep (m, wit, src, cache, first) len 0
+
+/-- The domain of `copyStep`: witness rows, tags and the cache rows are consecutive regions in
+this order, and the tag names a witness row. -/
+def CopyStepFits (w : ℕ) : (ℕ × ℕ × ℕ × ℕ × ℕ) × ℕ → Memory.State → Prop
+  | ((m, wit, src, cache, first), k), s =>
+    wit + m * s.mem (src + k) + m ≤ src ∧ src + k < cache ∧
+      cache + m * (first + k + 1) ≤ s.frontier ∧ Fits w s.frontier ∧ Fits w (first + k + 1)
+
+theorem realizes_copyStep :
+    Realizes .exact copyStep WordEncoding.encode WordEncoding.encode CopyStepFits
+      (fun _ _ => 0) := by
+  realize [realizes_membershipRow]
+  all_goals
+    obtain ⟨⟨m, wit, src, cache, first⟩, k⟩ := d
+    obtain ⟨h1, h2, h3, h4, h5⟩ := h
+    dsimp only at *
+    have hk1 : m * (first + k + 1) = m * (first + k) + m := by ring
+  · exact h4.of_le (by omega)
+  · exact h4.of_le (by omega)
+  · exact h4.of_le (by omega)
+  · exact h5.of_le (by omega)
+  · exact ⟨by omega, by omega, by omega, by omega, by omega, h4.of_le (by omega)⟩
+  · exact h5.of_le (by omega)
+
+/-- The precondition of `copyRetained`. -/
+def CopyFits (w : ℕ) : (ℕ × ℕ × ℕ × ℕ × ℕ) × ℕ → Memory.State → Prop
+  | ((m, wit, src, cache, first), len), s =>
+    (∀ k < len, wit + m * s.mem (src + k) + m ≤ src) ∧ src + len ≤ cache ∧
+      cache + m * (first + len) ≤ s.frontier ∧ Fits w (first + len)
+
+/-- Copying costs `3 * m + 1` operations per retained tag and changes only the new rows. -/
+theorem copyRetained_spec {w m wit src cache first len : ℕ} {s : Memory.State}
+    (h : CopyFits w ((m, wit, src, cache, first), len) s) (hfront : Fits w s.frontier) :
+    iterationSafe copyStep CopyStepFits w (m, wit, src, cache, first) len 0 s ∧
+    Memory.FramedTriple w s (copyRetained ((m, wit, src, cache, first), len)) ((3 * m + 1) * len)
+      (Set.Ico (cache + m * first) (cache + m * (first + len))) fun r t =>
+        r = len ∧ t.frontier = s.frontier ∧ ∀ k < len, ∀ j < m,
+          t.mem (cache + m * (first + k) + j) =
+            if s.mem (wit + m * s.mem (src + k) + j) = 0 then 0 else 1 := by
+  obtain ⟨h1, h2, h3, h4⟩ := h
+  refine Memory.FramedTriple.iterate (a₀ := 0) (fun k (a : ℕ) t => k ≤ len ∧ a = k ∧
+      t.frontier = s.frontier ∧ ∀ k' < k, ∀ j < m, t.mem (cache + m * (first + k') + j) =
+        if s.mem (wit + m * s.mem (src + k') + j) = 0 then 0 else 1)
+    ⟨Nat.zero_le _, rfl, rfl, fun _ h => absurd h (Nat.not_lt_zero _)⟩
+    (fun k hk a t ⟨_, ha, htf, hset⟩ hmod => ?_) fun a t ⟨_, ha, htf, hset⟩ _ => ⟨ha, htf, hset⟩
+  subst ha
+  have hfa : m * (first + a + 1) ≤ m * (first + len) := Nat.mul_le_mul_left _ (by omega)
+  have hfa1 : m * (first + a + 1) = m * (first + a) + m := by ring
+  have hfirst : m * first ≤ m * (first + a) := Nat.mul_le_mul_left _ (by omega)
+  have hsame : ∀ c < cache + m * first, t.mem c = s.mem c := fun c hc =>
+    hmod.mem_eq_of_not_mem (by omega) (by simp only [Set.mem_Ico]; omega)
+  have htag : t.mem (src + a) = s.mem (src + a) := hsame _ (by omega)
+  have hw := h1 a hk
+  refine ⟨⟨by rw [htag]; exact hw, by omega, by omega, htf ▸ hfront, h4.of_le (by omega)⟩, ?_⟩
+  refine (?_ : Memory.FramedTriple w t _ (3 * m + 0 + 1)
+    (Set.Ico (cache + m * first) (cache + m * (first + len))) _).mono (by omega) fun _ _ h => h
+  dsimp only [copyStep]
+  refine Memory.FramedTriple.read_bind ?_ ?_
+  · rw [htf]; omega
+  rw [htag]
+  refine Memory.FramedTriple.call (c₂ := 0)
+    (membershipRow_loop (w := w) (s := t)
+    (a := wit + m * s.mem (src + a)) (b := wit + m * s.mem (src + a))
+    (out := cache + m * (first + a)) (m := m)
+    ⟨by omega, by omega, by omega, by omega, by omega, hfront.of_le (by omega)⟩
+    (htf ▸ hfront)).2 (fun c hc => by simp only [Set.mem_Ico] at hc ⊢; omega)
+    fun _ t' ⟨_, hf, hw'⟩ hm => ?_
+  refine Memory.FramedTriple.pure ⟨hk, rfl, hf.trans htf, fun k' hk' j hj => ?_⟩
+  rcases Nat.lt_succ_iff_lt_or_eq.mp hk' with hk' | rfl
+  · have hka : m * (first + k' + 1) ≤ m * (first + a) := Nat.mul_le_mul_left _ (by omega)
+    have hk1 : m * (first + k' + 1) = m * (first + k') + m := by ring
+    rw [hm.mem_eq_of_not_mem (by omega) (by simp only [Set.mem_Ico]; omega)]
+    exact hset k' hk' j hj
+  · rw [hw' j hj, hsame _ (by have := h1 k' hk; omega)]
+    exact if_congr and_self_iff rfl rfl
+
+theorem realizes_copyRetained :
+    Realizes .exact copyRetained WordEncoding.encode WordEncoding.encode CopyFits
+      (fun d _ => d.2) := by
+  realize [realizes_copyStep]
+  obtain ⟨⟨m, wit, src, cache, first⟩, len⟩ := d
+  exact iterationSafe_imp (copyRetained_spec h hmem.frontier_fits).1 (fun _ => rfl)
+    fun _ _ h => h
+
 end Cslib.Complexity.SharpNFA.Client
