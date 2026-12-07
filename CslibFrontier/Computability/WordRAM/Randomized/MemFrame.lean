@@ -43,10 +43,10 @@ theorem ExecRand.mem_eq {B : Basis} {r w : ℕ} {c : Code B r} {x : Data r}
   | branch_neg _ _ ih =>
     supp_cases hz with ⟨z₀, hz₀, rfl⟩
     exact ih hc.2 (z := z₀) hz₀
-  | loop_exit _ =>
+  | skip | loop_exit _ | loopUntil_exit _ =>
     supp_cases hz
     rfl
-  | loop_iter _ _ _ ih₁ ih₂ =>
+  | loop_iter _ _ _ ih₁ ih₂ | loopUntil_iter _ _ _ ih₁ ih₂ =>
     supp_cases hz with ⟨z₁, hz₁, z₂, hz₂, rfl⟩
     exact (ih₂ z₁ hz₁ hc hz₂).trans (ih₁ hc hz₁)
 

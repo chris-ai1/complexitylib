@@ -986,6 +986,34 @@ private theorem membershipBit_witnesses (x : Instance) (d : ℕ) (i : Fin x.stat
 private def liveRowSteps (x : Instance) : ℕ :=
   2 * (x.states * (12 * x.states + 12) + 10) + 12 * x.states + 10
 
+private theorem makeWitnessPair_preserves {i : Fin 84} (hi : 14 ≤ i.val) (ho : i ≠ outputRow) :
+    makeWitnessPair.Preserves i := by
+  simp only [makeWitnessPair, callWitnessRow, Code.Preserves, Op.dest, Op.bin,
+    Code.preserves_rename_castLE witnessRow _ hi, true_and]
+  revert i
+  decide
+
+/-- Registers that building the live-state table leaves alone. -/
+private abbrev LiveTableKeeps (i : Fin 84) : Prop :=
+  14 ≤ i.val ∧ i ≠ currentRow ∧ i ≠ outputRow ∧ i ≠ sampleEnd ∧ i ≠ liveRow ∧ i ≠ depth ∧
+    i ≠ state ∧ i ≠ addr ∧ i ≠ flag ∧ i ≠ tmp
+
+private theorem prepareLiveTable_preserves (i : Fin 84) (hi : LiveTableKeeps i) :
+    makeLiveRow.Preserves i ∧ prepareLiveTable.Preserves i := by
+  have hw := makeWitnessPair_preserves hi.1 hi.2.2.1
+  have hrow : makeLiveRow.Preserves i := by
+    simp only [makeLiveRow, writeMembershipRow, Code.Preserves, Op.dest, Op.bin, hw, true_and]
+    clear hw
+    unfold LiveTableKeeps at hi
+    revert i
+    decide
+  refine ⟨hrow, ?_⟩
+  simp only [prepareLiveTable, fillInitialRow, Code.Preserves, Op.dest, Op.bin, hrow]
+  clear hrow hw
+  unfold LiveTableKeeps at hi
+  revert i
+  decide
+
 private theorem makeLiveRow_spec (x : Instance) (d : ℕ) (s : Data 84)
     (w current scratch : ℕ)
     (hm : s.regs m = x.states) (hd : s.regs depth = d) (hcur : s.regs liveRow = current)
@@ -1010,6 +1038,9 @@ private theorem makeLiveRow_spec (x : Instance) (d : ℕ) (s : Data 84)
   wram_exec [hcur, hfalse]
   wram_call (makeWitnessPair_spec x (x.reachableAtLength d)) [hrow, hcolsStart]
     with y₁ ⟨_, hy₁false, hy₁true, hframe₁⟩
+  have hkeep₁ (i : Fin 84) (hi : 14 ≤ i.val ∧ i ≠ outputRow := by decide) :
+      y₁.regs i = ((s.set currentRow current).set outputRow scratch).regs i :=
+    (‹ExecWithin w makeWitnessPair _ y₁ _›).regs_eq (makeWitnessPair_preserves hi.1 hi.2)
   have hw (i : ℕ) (hi : i < x.states) :
       Fits w (y₁.mem (scratch + i)) ∧ Fits w (y₁.mem (scratch + x.states + i)) := by
     rw [hy₁false ⟨i, hi⟩, hy₁true ⟨i, hi⟩]
@@ -1020,8 +1051,8 @@ private theorem makeLiveRow_spec (x : Instance) (d : ℕ) (s : Data 84)
       (right := scratch + x.states) (output := current + x.states))
     [hw] with y₂ ⟨hvalues, hframe₂⟩
   wram_exec *
-  exact ⟨by unfold liveRowSteps; omega, by wram_simp, by wram_simp,
-    fun i => (hvalues i.val i.isLt).trans
+  exact ⟨by unfold liveRowSteps; omega, by wram_simp [hkeep₁ liveRow, hkeep₁ m],
+    by wram_simp [hkeep₁ depth, hkeep₁ one], fun i => (hvalues i.val i.isLt).trans
       (by wram_simp [hy₁false i, hy₁true i, membershipBit_witnesses]),
     fun a ha hs => (hframe₂ a ha).trans (hframe₁ a hs)⟩
 
@@ -1078,7 +1109,11 @@ private theorem prepareLiveTable_spec (x : Instance) (s : Data 84) (w table scra
       makeLiveRow_spec x d u w (table + d * x.states) scratch hum hd hcur huf hut huz huo
         (hrows d le_rfl) (hinput.frame huF huT hfalseBefore htrueBefore hlow)
         (by omega) (by omega) (by omega) hfit (hnfit.of_le hi)
-    refine ⟨y, hy, ⟨by regs_frame, by regs_frame, by regs_frame, by omega,
+    have hk (i : Fin 84) (hi : LiveTableKeeps i := by decide) : y.regs i = u.regs i :=
+      hy.regs_eq (prepareLiveTable_preserves _ hi).1
+    refine ⟨y, hy, ⟨⟨(hk m).trans hum, (hk n).trans hun, (hk falseLive).trans huf,
+      (hk trueLive).trans hut, (hk zero).trans huz, (hk one).trans huo⟩, (hk _).trans huF,
+      (hk _).trans huT, by omega,
       fun a ha => (hyMem a (Or.inl (by omega)) (Or.inl (by omega))).trans (hlow a ha),
       fun k hk i => ?_⟩, hyDepth⟩
     obtain hk | rfl := Nat.lt_succ_iff_lt_or_eq.mp (Nat.lt_succ_of_le hk)
@@ -1141,8 +1176,15 @@ private theorem prepareMachine_spec (x : Instance) (p t w : ℕ)
       fun q i => by rw [hp.true_eq, hin]; exact input_columns x p t true q i⟩
     (by rw [hp.false_eq]; omega) (by rw [hp.true_eq]; omega) (scratch_after_live x p t) hfit
     (input_lengthParameter_fits hw)
-  have hp' : ParametersLoaded x p t y := by regs_frame
-  exact ⟨y, h₁.seq (h₂.seq (h₃.seq h₄)), hp', by regs_frame, by regs_frame, hcols,
+  have hk (i : Fin 84) (hi : LiveTableKeeps i) : y.regs i = s₃.regs i :=
+    h₄.regs_eq (prepareLiveTable_preserves _ hi).2
+  have hp' : ParametersLoaded x p t y := by
+    cases hp
+    constructor <;> exact (hk _ (by decide)).trans (by assumption)
+  have halloc' : ScratchAllocated y (machineLayout x p t) := by
+    cases halloc
+    constructor <;> exact (hk _ (by decide)).trans (by assumption)
+  exact ⟨y, h₁.seq (h₂.seq (h₃.seq h₄)), hp', halloc', (hk _ (by decide)).trans hrep, hcols,
     hp'.live_eq ▸ hlive⟩
 
 private theorem preprocessingSteps_le (x : Instance) (p : ℕ) (hn : 0 < x.length) :
@@ -1418,8 +1460,10 @@ private theorem prepareExtensions_spec (x : Instance) (s : Data 84)
     wram_call (makeWitnessPair_spec x (rows i) v w (cache + i * x.states)
         (witness + (2 * i) * x.states) hum rfl hout hr ⟨hcu.false_read, hcu.true_read⟩
         (by omega) hbf hbt (by fits)) with y ⟨hyOut, hyF, hyT, hyFrame⟩
-    have hSample : y.regs sample = i := by regs_frame
-    have hOne : y.regs one = 1 := by regs_frame
+    have hy (r : Fin 84) (h : 14 ≤ r.val ∧ r ≠ outputRow := by decide) : y.regs r = v.regs r :=
+      (‹ExecWithin w makeWitnessPair v y _›).regs_eq (makeWitnessPair_preserves h.1 h.2)
+    have hSample : y.regs sample = i := by rw [hy sample]; wram_simp [v, hidx]
+    have hOne : y.regs one = 1 := by rw [hy one]; wram_simp [v, huOne]
     wram_exec [hSample, hOne]
     refine ⟨by unfold witnessPairSteps; omega, ⟨?_, ?_, ?_, ?_⟩, rfl⟩
     · intro r hr
