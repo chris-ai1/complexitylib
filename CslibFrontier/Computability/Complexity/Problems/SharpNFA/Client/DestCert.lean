@@ -53,19 +53,6 @@ theorem realizes_destStageStep :
   · simp only [memoryCost_write, pathMax_const]
     omega
 
-theorem thinTag_outcome {w base tag pn pd qn qd cursor c' : ℕ} {s s' : Memory.State}
-    (h : (c', s') ∈ (runAt w (thinTag (base, tag, pn, pd, qn, qd, cursor)) s).support) :
-    (c' = cursor ∧ s' = s) ∨
-      (c' = cursor + 1 ∧ s' = ⟨Function.update s.mem (base + cursor) tag, s.frontier⟩) := by
-  dsimp only [thinTag] at h
-  obtain ⟨u, -, hu⟩ := mem_support_run_coinWord_bind.mp h
-  split_ifs at hu
-  · rw [RandomizedSpec.run_bind, run_liftRight_eq, PMF.pure_bind] at hu
-    obtain ⟨rfl, rfl⟩ := mem_support_run_pure.mp hu
-    exact Or.inr ⟨rfl, rfl⟩
-  · obtain ⟨rfl, rfl⟩ := mem_support_run_pure.mp hu
-    exact Or.inl ⟨rfl, rfl⟩
-
 /-- The outcomes of a second pass: the retained tags, written from `out`, are staged tags. -/
 theorem finishSlice_outcome {w src len out nn nd pn pd c : ℕ} {s s' : Memory.State}
     (hsrc : src + len ≤ out)

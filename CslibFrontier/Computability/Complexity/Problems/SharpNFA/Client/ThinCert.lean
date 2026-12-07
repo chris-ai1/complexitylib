@@ -86,17 +86,25 @@ theorem Appended.mono {base c k k' : ℕ} {s : Memory.State} {c' : ℕ} {s' : Me
     (h : Appended base c k s c' s') (hk : k ≤ k') : Appended base c k' s c' s' :=
   ⟨h.1, by have := h.2.1; omega, h.2.2⟩
 
-theorem appended_thinTag {w base tag pn pd qn qd cursor c' : ℕ} {s s' : Memory.State}
+theorem thinTag_outcome {w base tag pn pd qn qd cursor c' : ℕ} {s s' : Memory.State}
     (h : (c', s') ∈ (runAt w (thinTag (base, tag, pn, pd, qn, qd, cursor)) s).support) :
-    Appended base cursor 1 s c' s' := by
+    (c' = cursor ∧ s' = s) ∨
+      (c' = cursor + 1 ∧ s' = ⟨Function.update s.mem (base + cursor) tag, s.frontier⟩) := by
   dsimp only [thinTag] at h
   obtain ⟨u, -, hu⟩ := mem_support_run_coinWord_bind.mp h
   split_ifs at hu
   · rw [RandomizedSpec.run_bind, run_liftRight_eq, PMF.pure_bind] at hu
     obtain ⟨rfl, rfl⟩ := mem_support_run_pure.mp hu
-    exact ⟨Nat.le_succ _, le_rfl, rfl, fun a ha => Function.update_of_ne (by omega) _ _⟩
+    exact Or.inr ⟨rfl, rfl⟩
   · obtain ⟨rfl, rfl⟩ := mem_support_run_pure.mp hu
-    exact Appended.refl _ _ _ _
+    exact Or.inl ⟨rfl, rfl⟩
+
+theorem appended_thinTag {w base tag pn pd qn qd cursor c' : ℕ} {s s' : Memory.State}
+    (h : (c', s') ∈ (runAt w (thinTag (base, tag, pn, pd, qn, qd, cursor)) s).support) :
+    Appended base cursor 1 s c' s' := by
+  rcases thinTag_outcome h with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩
+  · exact Appended.refl _ _ _ _
+  · exact ⟨Nat.le_succ _, le_rfl, rfl, fun a ha => Function.update_of_ne (by omega) _ _⟩
 
 theorem appended_stageTag {w : ℕ} {e : StageEnv} {i qn qd tag cursor c' : ℕ}
     {s s' : Memory.State}
