@@ -213,9 +213,9 @@ theorem destination_refines_state (x : Instance) (params : SamplerParameters) (w
 /-! ## The destination loop -/
 
 /-- The memory the destinations of a layer may change: the next layer's cache, bank metadata
-and rates (below the witness rows), and the scratch areas. -/
+and rates, and the scratch areas. -/
 def LayerWrites (e : DestEnv) (count a : ℕ) : Prop :=
-  (e.newCache ≤ a ∧ a < e.wit) ∨ (e.stage ≤ a ∧ a < e.finish + 2 * count)
+  (e.newCache ≤ a ∧ a < e.newRates + 2 * e.states) ∨ (e.stage ≤ a ∧ a < e.finish + 2 * count)
 
 /-- The relation of the destination loop after `k` destinations: an aborted layer has `ok = 0`;
 otherwise the next banks of the first `k` destinations decode to the partial layer, the counters
@@ -252,7 +252,7 @@ theorem decodeBankRow_dest (x : Instance) {s t : Memory.State} {e : DestEnv} {j 
     (h : DestRel s e j cnt tot scratchEnd next (v, u) ((cnt', tot'), t)) :
     decodeBankRow x e.replicas t.mem e.newCache e.newMeta e.newRates j =
       ⟨next v, (u.map (List.map (tagRow x s.mem e.wit))).toArray⟩ := by
-  obtain ⟨-, -, -, -, hlen, hnum, hden, hbanks, -⟩ := h
+  obtain ⟨-, -, -, -, -, hlen, hnum, hden, hbanks, -⟩ := h
   simp only [decodeBankRow, hnum, hden, decodeRate_eq, List.map_toArray]
   congr 2
   refine List.ext_getElem (by simp [hlen]) fun r h₁ h₂ => ?_
@@ -308,7 +308,7 @@ theorem destLoop_refines (x : Instance) (params : SamplerParameters) (w : ℕ) (
     obtain ⟨cnt', tot'⟩ := o
     obtain ⟨v, u, rfl, hrel⟩ := hst
     have hrel' := hrel
-    obtain ⟨hc', ht', hsum, htf', hlen, -, -, hbanks, hfr⟩ := hrel
+    obtain ⟨hc', ht', hsum, hsv, htf', hlen, -, -, hbanks, hfr⟩ := hrel
     have hfold := foldl_length_toArray (u.map (List.map (tagRow x t.mem e.wit))) prev.total
     simp only [List.map_map, Function.comp_def, List.length_map] at hfold
     dsimp only
