@@ -39,8 +39,7 @@ example : RealizesRand .exact
     WordEncoding.encode WordEncoding.encode
     (fun _ a s => a < s.frontier) (fun _ _ => 2) (fun _ _ => 1) := by
   realize
-  · simp
-  · simp
+  simp
 
 /-- A computed coin bound and a mapped coin. -/
 example : RealizesRand .exact (fun n : ℕ => (· + 1) <$> coinWord (n + 1)) WordEncoding.encode

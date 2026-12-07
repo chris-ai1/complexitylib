@@ -11565,6 +11565,7 @@ public import CslibFrontier.Computability.Machines.Turing.MultiTape.Internal.Ker
 public import CslibFrontier.Computability.Complexity.Classes.CountingHierarchy.Generator
 public import CslibFrontier.Computability.Circuit.Quantum.Oracle.RandomOracle
 public import CslibFrontier.Computability.Circuit.Encoding.Layer
+public import CslibFrontier.Computability.WordRAM.Realization.RandomValid
 public import CslibFrontier.Crypto.Computational.FuzzyExtractor.Reusable.Security
 public import CslibFrontier.Foundations.Data.Option.Rel
 public import CslibFrontier.Foundations.Algebra.Order.SemiringSpectrum.Extension

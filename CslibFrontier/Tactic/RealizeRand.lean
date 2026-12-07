@@ -9,6 +9,7 @@ module
 
 public import CslibFrontier.Computability.WordRAM.Realization.RandomLoop
 public import CslibFrontier.Computability.WordRAM.Realization.RandomRules
+public import CslibFrontier.Computability.WordRAM.Realization.RandomValid
 public import CslibFrontier.Tactic.Realize
 public import CslibFrontier.Computability.WordRAM.Realization.ProgFrame
 
@@ -503,6 +504,14 @@ def elabRealizeRand : TacticM Unit := withMainContext do
       domain.mapM fun g => g.withContext do
         g.replaceTargetDefEq (← etaContractStructures (← instantiateMVars (← g.getType)))
     else pure domain
+  -- a support-quantified condition `∀ a s', … → True` (a continuation without a domain) holds
+  let domain ← domain.filterM fun g => g.withContext do
+    let t ← instantiateMVars (← g.getType)
+    if t.isForall && t.getForallBody.isConstOf ``True then
+      let pf ← forallTelescope t fun xs _ => mkLambdaFVars xs (mkConst ``True.intro)
+      g.assign pf
+      return false
+    return true
   let domain ← domain.filterM fun g => do
     return !(← liftMetaM (closeNumeral g)) && !(← liftMetaM (closeFromDomain g))
   let mut kept : Array MVarId := #[]

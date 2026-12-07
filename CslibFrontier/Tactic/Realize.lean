@@ -331,7 +331,35 @@ def encodingWidth (enc : Expr) : MetaM Nat := do
   return l
 
 /-- The atoms of `enc x`, for `x` an expression in the environment variable. -/
-def encodingAtoms (enc x : Expr) (l : Nat) : MetaM (Array Expr) :=
+partial def encodingAtoms (enc x : Expr) (l : Nat) : MetaM (Array Expr) := do
+  -- A pair encoding `(e₁.prodMap e₂).trans (Fin.appendEquiv l₁ l₂).toEmbedding` (the pair
+  -- instance, `appendWords`) has the atoms of `e₁` at `x.1` followed by those of `e₂` at `x.2`:
+  -- evaluating `Fin.append` coordinate by coordinate is slow on wide environments.
+  let mut e := enc
+  for _ in [0:8] do
+    if e.isAppOfArity ``Function.Embedding.trans 5 then break
+    if let some e' ← unfoldProjInst? e then e := e'.headBeta; continue
+    if e.getAppFn.isConstOf ``appendWords then
+      if let some e' ← unfoldDefinition? e then e := e'.headBeta; continue
+    let e' ← whnfR e
+    if e' == e then break
+    e := e'
+  if e.isAppOfArity ``Function.Embedding.trans 5 then
+    let f := e.getArg! 3
+    let g := e.getArg! 4
+    if f.isAppOfArity ``Function.Embedding.prodMap 6 &&
+        (g.isAppOfArity ``Equiv.toEmbedding 3) &&
+        (g.appArg!.isAppOfArity ``Fin.appendEquiv 3) then
+      if let some r ← tryBacktrack? (do
+          let e₁ := f.getArg! 4
+          let e₂ := f.getArg! 5
+          let l₁ ← encodingWidth e₁
+          let l₂ ← encodingWidth e₂
+          unless l₁ + l₂ == l do return none
+          let a₁ ← encodingAtoms e₁ (← mkAppM ``Prod.fst #[x]) l₁
+          let a₂ ← encodingAtoms e₂ (← mkAppM ``Prod.snd #[x]) l₂
+          return some (a₁ ++ a₂)) then
+        return r
   (Array.range l).mapM fun j => do
     whnf (mkApp (← mkAppM ``DFunLike.coe #[enc, x]) (← finLit l j))
 
@@ -340,8 +368,18 @@ themselves in weak-head normal form, and otherwise by definitional equality. -/
 def findAtom (atoms : Array Expr) (e : Expr) : MetaM (Option Nat) := do
   let e' ← whnf e
   if let some i := atoms.findIdx? (· == e') then return some i
+  -- Only atoms of the same shape are compared by unification: a projection with projections of
+  -- the same field, an application with applications of the same head. Failed unifications
+  -- against every word of a wide environment are what is expensive.
+  let sameShape (a : Expr) : Bool :=
+    match e', a with
+    | .proj s i _, .proj s' i' _ => s == s' && i == i'
+    | .proj .., _ | _, .proj .. => false
+    | _, _ => e'.getAppFn.constName? == a.getAppFn.constName? || e'.getAppFn.isFVar ||
+        a.getAppFn.isFVar || e'.getAppFn.isMVar
   for h : i in [0:atoms.size] do
-    if ← withNewMCtxDepth (isDefEq e' atoms[i]) then return some i
+    if sameShape atoms[i] then
+      if ← withNewMCtxDepth (isDefEq e' atoms[i]) then return some i
   return none
 
 /-- Extract field `idx` when `target` is a full application of constructor `ctorName`. -/
