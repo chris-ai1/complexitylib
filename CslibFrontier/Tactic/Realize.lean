@@ -136,7 +136,8 @@ interpreter's run. The kernel checks, locally at each form, that the rule's stat
 
 * `Cslib.Tactic.Realize.Combinators`: proof-combinator bundle for a realization judgment.
 * `Cslib.Tactic.Realize.elabRealize`: judgment-parametric elaboration entry point.
-* the options `realize.tidy`, `realize.stageLoopEnv`, `realize.clientLoopDomains`, `realize.queryPaidCalls`,
+* the options `realize.tidy`, `realize.stageLoopEnv`, `realize.clientLoopDomains`,
+  `realize.queryPaidCalls`,
   `realize.namedProjections`, `realize.hoistBranchGoals`, `realize.closeNumerals`,
   `realize.closeFromDomain`.
 * `realize`: the tactic.
@@ -2672,9 +2673,9 @@ macro_rules
       realize [$certificates,*] $[with $hv:ident]?)
 
 /-- `realize [c₁, …] rewriting [r₁, …] cases pat` runs `realize` with `realize.tidy` (both lists
-are optional), then destructures the environment `d` by the `rcases` pattern `pat` in every remaining goal and
-reduces the projections of the resulting tuples, so that goals and the domain hypothesis `h`
-name the environment's components as the client's own `match` does. -/
+are optional), then destructures the environment `d` by the `rcases` pattern `pat` in every
+remaining goal and reduces the projections of the resulting tuples, so that goals and the domain
+hypothesis `h` name the environment's components as the client's own `match` does. -/
 scoped syntax (name := realizeCases) "realize" (" [" term,* "]")?
     (" rewriting " "[" Lean.Parser.Tactic.simpLemma,* "]")? " cases "
     Lean.Parser.Tactic.rcasesPatMed : tactic
