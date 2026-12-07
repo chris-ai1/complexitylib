@@ -125,4 +125,26 @@ example (h : RealizesRand .exact callee WordEncoding.encode WordEncoding.encode
       (fun w x _ => Fits w (x.1.1.a12 + x.1.2.2)) (fun _ _ => 0) (fun _ _ => 2) := by
   realize [h]
 
+/-- A method taking a whole 17-word structure, three words and two constants. -/
+def wideTail (x : Wide × ℕ × ℕ × ℕ × ℕ × ℕ) : ProbOracleComp Memory.Op.Result ℕ := do
+  let c ← coinWord x.2.1
+  pure (x.1.a5 + c + x.2.2.2.2.1)
+
+/-- R8: a call passing the whole structure `d.1` and the environment's words, with constants,
+is wired by the structure's field tuple. -/
+example (h : RealizesRand .exact wideTail WordEncoding.encode WordEncoding.encode
+    (fun _ _ _ => True) (fun _ _ => 0) (fun _ _ => 1)) :
+    RealizesRand .exact (fun d : Wide × ℕ × ℕ × ℕ => wideTail (d.1, d.2.1, d.2.2.1, d.2.2.2, 0, 0))
+      WordEncoding.encode WordEncoding.encode (fun _ _ _ => True) (fun _ _ => 0)
+      (fun _ _ => 1) := by
+  realize [h]
+
+/-- R8, deterministic: the same call shape. -/
+example (tail : Wide × ℕ × ℕ × ℕ × ℕ × ℕ → Memory.Prog ℕ)
+    (h : Realizes .exact tail WordEncoding.encode WordEncoding.encode (fun _ _ _ => True)
+      (fun _ _ => 0)) :
+    Realizes .exact (fun d : Wide × ℕ × ℕ × ℕ => tail (d.1, d.2.1, d.2.2.1, d.2.2.2, 0, 0))
+      WordEncoding.encode WordEncoding.encode (fun _ _ _ => True) (fun _ _ => 0) := by
+  realize [h]
+
 end CslibFrontierTests.WordRAMRealizeRandLoops
