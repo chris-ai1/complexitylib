@@ -60,9 +60,9 @@ unfolding definitions, with one rule per form:
   (`Realizes.congr`, proved by cases).
 * `iterate step D n a`: `Realizes.iterateRuntime`, after adapting `D` and any captured live words
   to the whole environment. A loop environment `D` that is not made of live words (such as
-  `(totals, n / 2)`) can be computed once, before the loop (`realize.stageLoopEnv`), so its glue
+  `(totals, n / 2)`) is computed once, before the loop (`realize.stageLoopEnv`), so its glue
   and domain are stated once. The reached-state domain and `iterationWork` are transported back to
-  the client's loop; with `realize.clientLoopDomains` it is `iterationSafe step safe w D n a s`
+  the client's loop (`realize.clientLoopDomains`): the domain is `iterationSafe step safe w D n a s`
   with `safe` the domain of `step` itself when `step` has a certificate, ready for the step's own
   spec, also when `D` is not the whole environment.
 * `boundedWhile G step D n a`: `Realizes.whileBounded`. The guard `G D r` may be `a = b`, `a < b`,
@@ -87,8 +87,8 @@ Fixed glue and finite control work is absorbed (`Realizes.mono_mul`). Called met
 their work; binds sum it and branches select only the reached alternative's work. Loops retain
 `iterationWork` or `whileWork`, including one control unit per reached iteration. A zero-work
 body that begins with a query, or matches a local `1 ≤ memoryCost` / `0 < memoryCost` hypothesis,
-keeps the query-paid rule (`iterate₀` or `while₀`). With `realize.queryPaidCalls`, a query on
-every path is also found later in the body, through sequencing, maps and both branches of an
+keeps the query-paid rule (`iterate₀` or `while₀`). A query on every path is also found later in
+the body (`realize.queryPaidCalls`), through sequencing, maps and both branches of an
 `if`, and certified calls count through local `1 ≤ memoryCost` facts (`QueryPaid`).
 Intermediate domains and grades are stated in the client's own terms, with the replies of
 earlier queries written as `s.mem a`, `s.frontier`, updated memories, or the interpreter's result
@@ -99,15 +99,20 @@ memory, input fits, memory well-formedness and the goal's domain. Nonzero genera
 adds the client's valid history as `hv`; `realize with <name>` retains the client's valid history
 under `<name>` for zero-work goals as well. It splits conjunctions and `if`s of the domain, then
 leaves the generated work's comparison with the requested budget under the same entry assumptions.
-The refinements below are options, off by default because existing proofs handle the goals they
-change; `set_option realize.tidy true` turns all of them on, and so does `realize … cases pat`:
+Entry goals and `h` are stated in the normal form `projNf` (`realize.namedProjections`): `let`s
+and `match`es on tuples are reduced, projections of literals are reduced and the remaining ones
+are named projections (`d.1.2`, `e.replicas`), as user hypotheses are, so that `omega` sees the
+same atoms. `proj_nf at *` puts user hypotheses (such as those obtained by destructuring a domain
+defined with `let (a, b) := x`) in the same form.
 
-* `realize.stageLoopEnv`, `realize.clientLoopDomains`, `realize.queryPaidCalls`: the loop
-  refinements described above.
-* `realize.namedProjections`: goals and `h` use named projections (`d.1.2`), as user hypotheses
-  do, so that `omega` sees the same atoms.
+The refinements above are on by default; each is an option that can be switched off, for instance
+`set_option realize.clientLoopDomains false in`, to recover the earlier statement. Three further
+options are off by default, because they remove goals or the branch context that existing proofs
+use; `set_option realize.tidy true` turns all options on, and so does `realize … cases pat`:
+
 * `realize.hoistBranchGoals`: a condition required identically by both alternatives of an `if`
-  is one goal, without the branch hypothesis.
+  is one goal, without the branch hypothesis. Proofs that need the branch (a domain guarded by the
+  condition, or the valid history through the `if`) must then split again.
 * `realize.closeNumerals`: conditions about numerals only (`2 ≠ 0`) are closed by `decide`.
 * `realize.closeFromDomain`: a condition that is a conjunct of the requested domain `h` (after
   unfolding its definitions) is closed.
@@ -136,6 +141,8 @@ interpreter's run. The kernel checks, locally at each form, that the rule's stat
 
 * `Cslib.Tactic.Realize.Combinators`: proof-combinator bundle for a realization judgment.
 * `Cslib.Tactic.Realize.elabRealize`: judgment-parametric elaboration entry point.
+* `Cslib.Tactic.Realize.projNf` and the tactic `proj_nf`: the omega-facing normal form of
+  projections, `let`s and tuple `match`es.
 * the options `realize.tidy`, `realize.stageLoopEnv`, `realize.clientLoopDomains`,
   `realize.queryPaidCalls`,
   `realize.namedProjections`, `realize.hoistBranchGoals`, `realize.closeNumerals`,
@@ -184,25 +191,25 @@ def realizeOption (o : Lean.Option Bool) : CoreM Bool := do
 
 /-- Compute a loop environment that is not made of live words once, before the loop. -/
 register_option realize.stageLoopEnv : Bool := {
-  defValue := false
+  defValue := true
   descr := "realize: compute a loop's environment once, before the loop"
 }
 
 /-- State loop domains and grades for the client's own loop step and environment. -/
 register_option realize.clientLoopDomains : Bool := {
-  defValue := false
+  defValue := true
   descr := "realize: state loop domains and grades for the client's own step and environment"
 }
 
 /-- Derive query-paid loop control from the body's syntax, through certified calls. -/
 register_option realize.queryPaidCalls : Bool := {
-  defValue := false
+  defValue := true
   descr := "realize: prove that a loop body queries on every path from its syntax"
 }
 
 /-- State entry goals with named projections, as user hypotheses are. -/
 register_option realize.namedProjections : Bool := {
-  defValue := false
+  defValue := true
   descr := "realize: state entry goals with named projections instead of raw ones"
 }
 
@@ -2577,6 +2584,21 @@ partial def splitDomain (g : MVarId) (hoist : Bool := false) : MetaM (List MVarI
     return common ++ posLeft ++ negLeft
   return [g]
 
+/-- The normal form of `proj_nf` and of `realize`'s entry goals: `let`s and let-bound locals are
+unfolded, `match`es on tuples and structures are reduced to projections, projections of
+constructor, tuple and vector literals are reduced, and the remaining projections are stated by
+their projection functions (`e.2` as `e.replicas`), as user hypotheses are elaborated. Structure
+literals of projections of one value contract to that value. Linear arithmetic (`omega`) then
+sees the same atoms in the goal and in the user's hypotheses. -/
+def projNf (e : Expr) : MetaM Expr := do
+  let e ← zetaReduce (← instantiateMVars e)
+  let e ← Meta.transform e (pre := fun sub => do
+    if let .letE _ _ v b _ := sub then return .visit (b.instantiate1 v)
+    -- a `match` destructuring a tuple or structure variable (a domain by pattern matching)
+    if let ReduceMatcherResult.reduced r ← reduceMatcher? sub then return .visit r.headBeta
+    return .continue)
+  etaContractStructures (← reduceProjections (← Core.betaReduce e))
+
 /-- Present an entry obligation in the same source context as its domain and work budget. -/
 def entryGoal (g : MVarId) (historyName? : Option Name) : MetaM MVarId := do
   let (xs, g) ← g.introN 7 [`w, `d, `s, `hwords, `hmem, historyName?.getD `hv, `h]
@@ -2584,8 +2606,7 @@ def entryGoal (g : MVarId) (historyName? : Option Name) : MetaM MVarId := do
   g.withContext do
     let named ← realizeOption realize.namedProjections
     let norm (e : Expr) : MetaM Expr := do
-      let e ← Core.betaReduce e
-      if named then etaContractStructures (← reduceProjections e) else pure e
+      if named then projNf e else Core.betaReduce e
     let g ← g.replaceTargetDefEq (← norm (← g.getType))
     let hdecl := (← getLCtx).lastDecl.get!
     g.replaceLocalDeclDefEq hdecl.fvarId (← norm hdecl.type)
@@ -2629,6 +2650,29 @@ open Lean Elab Tactic in
 elab "realize_close_domain" : tactic => do
   unless ← closeFromDomain (← getMainGoal) do throwError "realize_close_domain: no conjunct"
   replaceMainGoal []
+
+open Lean Elab Tactic in
+/-- `proj_nf at loc` restates the goal and hypotheses in the normal form `projNf`: `let`-bound
+locals unfolded, projections of literals (`(a, b).2`, `{ x := a, .. }.x`, `![a, b] 1`) reduced and
+numeric projections stated by name (`e.2` as `e.replicas`), so that `omega` and `linarith` treat
+equal projections as one atom. It changes statements up to definitional equality only and never
+fails; `proj_nf at *` also covers the hypotheses. -/
+elab "proj_nf" loc:(ppSpace Lean.Parser.Tactic.location)? : tactic => do
+  let loc := (loc.map expandLocation).getD (.targets #[] true)
+  withLocation loc
+    (atLocal := fun fvar => liftMetaTactic1 fun g => g.withContext do
+      let decl ← fvar.getDecl
+      if decl.isImplementationDetail then return g
+      let t ← instantiateMVars decl.type
+      let t' ← projNf t
+      if t' == t then return g
+      g.replaceLocalDeclDefEq fvar t')
+    (atTarget := liftMetaTactic1 fun g => g.withContext do
+      let t ← instantiateMVars (← g.getType)
+      let t' ← projNf t
+      if t' == t then return g
+      g.replaceTargetDefEq t')
+    (failed := fun _ => pure ())
 
 /-- Prove a goal matching `comb.cert B p input output safe work`, leaving genuine fit, domain and
 budget conditions in the entry context, with valid history available for nonzero generated work or

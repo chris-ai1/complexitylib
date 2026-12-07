@@ -1322,15 +1322,8 @@ private theorem realizes_densePhaseLoopProg_work : Realizes .exact
   unfold densePhaseLoopProg
   realize [realizes_allocBlockDirty, realizes_densePhaseStepProg]
   · intro _
-    exact whileSafe_imp _ _ (safe := densePhaseStepProgSafe)
-      (safe' := fun w x s' =>
-        Fits w (((Memory.spec 0).clientResult s (Memory.allocBlockDirty d.numVertices)).base +
-          d.numVertices) ∧
-        densePhaseStepProgSafe w
-          (⟨d.mRef, ((Memory.spec 0).clientResult s (Memory.allocBlockDirty d.numVertices)).base,
-            ((Memory.spec 0).clientResult s (Memory.allocBlockDirty d.numVertices)).base +
-              d.numVertices⟩, x.2) s')
-      (fun _ => Iff.rfl) (fun _ => rfl) (fun _ _ _ hs => ⟨h.2.1, hs⟩) h.2.2
+    exact whileSafe_imp _ _ (safe := densePhaseStepProgSafe) (fun _ => Iff.rfl) (fun _ => rfl)
+      (fun _ _ _ hs => ⟨h.2.1, hs⟩) h.2.2
   · exact (whileWork_dense_eq d.mRef s.frontier (s.frontier + d.numVertices) d.numVertices
       ⟨d.numVertices, d.numEdges, d.edgeBase, 0⟩
       ((Memory.spec 0).clientState s (Memory.allocBlockDirty d.numVertices))).le

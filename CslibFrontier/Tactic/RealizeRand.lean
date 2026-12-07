@@ -488,10 +488,14 @@ def elabRealizeRand : TacticM Unit := withMainContext do
   evalTactic (← `(tactic| clear $hcert:ident))
   let [g] ← getGoals | throwError "realize: internal error in `consequence`"
   let (_, g) ← g.introN 7 [`w, `d, `s, `hwords, `hmem, `hv, `h]
+  -- the goal and the domain `h` in the normal form `projNf`, as in the deterministic entry
+  let named ← realizeOption realize.namedProjections
+  let norm (e : Expr) : MetaM Expr := do
+    if named then projNf e else Core.betaReduce e
   let g ← g.withContext do
-    let g ← g.replaceTargetDefEq (← Core.betaReduce (← g.getType))
+    let g ← g.replaceTargetDefEq (← norm (← g.getType))
     let hdecl := (← getLCtx).lastDecl.get!
-    g.replaceLocalDeclDefEq hdecl.fvarId (← Core.betaReduce hdecl.type)
+    g.replaceLocalDeclDefEq hdecl.fvarId (← norm hdecl.type)
   setGoals [g]
   evalTactic (← `(tactic| refine ⟨?_, ?_, ?_⟩))
   let [gs, gt, gc] ← getGoals | throwError "realize: internal error splitting the obligations"
@@ -503,7 +507,7 @@ def elabRealizeRand : TacticM Unit := withMainContext do
   let domain ← (← getGoals).flatMapM fun g => liftMetaM (splitDomain g hoist)
   -- named projections are always on here, as in the first version of this entry
   let domain ← domain.mapM fun g => g.withContext do
-    g.replaceTargetDefEq (← etaContractStructures (← instantiateMVars (← g.getType)))
+    g.replaceTargetDefEq (← projNf (← g.getType))
   -- with `realize.closeNumerals`, a support-quantified condition `∀ a s', … → True` (a
   -- continuation without a domain) is closed
   let closeTrivial ← realizeOption realize.closeNumerals
@@ -525,6 +529,8 @@ def elabRealizeRand : TacticM Unit := withMainContext do
     | none => kept := kept.push g
   let mut grades : Array MVarId := #[]
   for g in [gt, gc] do
+    -- grades with named projections too (`e.replicas`, not `e.2`)
+    let g ← g.withContext do g.replaceTargetDefEq (← norm (← g.getType))
     setGoals [g]
     evalTactic (← `(tactic| try simp only [Nat.zero_add, Nat.add_zero, pathMax_const,
       finset_sup_zero, finset_sup_range_succ_const, ite_self, mul_iterationMax_const,
