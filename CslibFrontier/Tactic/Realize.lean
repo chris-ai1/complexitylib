@@ -137,7 +137,7 @@ structure Combinators where
   (iterate0 iterateRuntime while0 whileBounded : Name)
 
 /-- Combinator bundle for ordinary `Realizes` goals. -/
-private def unboundedCombinators : Combinators where
+def unboundedCombinators : Combinators where
   label := "Realizes"
   cert := ``Realizes
   consequenceWork := ``Realizes.consequence_work
@@ -160,7 +160,7 @@ private def unboundedCombinators : Combinators where
   whileBounded := ``Realizes.whileBounded
 
 /-- Run `act`, rolling back state and returning `none` on `none` or non-interrupt errors. -/
-private def tryBacktrack? {m : Type → Type} {s α : Type} [Monad m] [MonadExcept Exception m]
+def tryBacktrack? {m : Type → Type} {s α : Type} [Monad m] [MonadExcept Exception m]
     [MonadBacktrack s m] (act : m (Option α)) : m (Option α) := do
   let saved ← saveState
   try
@@ -173,7 +173,7 @@ private def tryBacktrack? {m : Type → Type} {s α : Type} [Monad m] [MonadExce
     return none
 
 /-- The live words of a realization environment. -/
-private structure Env where
+structure Env where
   /-- The environment type. -/
   ty : Expr
   /-- The number of live words. -/
@@ -184,7 +184,7 @@ private structure Env where
   atoms : Array Expr
 
 /-- A certificate built by `realize`. -/
-private structure Out where
+structure Out where
   /-- A proof of the active realization predicate on `(B, prog, input, output, safe, work)`. -/
   proof : Expr
   /-- The output encoding. -/
@@ -195,11 +195,11 @@ private structure Out where
   work : Expr
 
 /-- `(i : Fin n)` as a numeral. -/
-private def finLit (n i : Nat) : MetaM Expr :=
+def finLit (n i : Nat) : MetaM Expr :=
   mkNumeral (mkApp (mkConst ``Fin) (mkNatLit n)) i
 
 /-- Evaluate a literal `Fin` index to `Nat` when concrete. -/
-private def evalFinLit? (idx : Expr) : MetaM (Option Nat) := do
+def evalFinLit? (idx : Expr) : MetaM (Option Nat) := do
   if idx.isAppOfArity ``OfNat.ofNat 3 then
     if let some n := (idx.getArg! 1).rawNatLit? then return some n
   let idx' ← whnf idx
@@ -208,13 +208,13 @@ private def evalFinLit? (idx : Expr) : MetaM (Option Nat) := do
   return none
 
 /-- Extract the `j`-th element of a `Matrix.vecCons` spine `![x₀, …, x_{k-1}]`. -/
-private def extractVecElem? (vec : Expr) : Nat → Option Expr
+def extractVecElem? (vec : Expr) : Nat → Option Expr
   | 0 => if vec.isAppOfArity ``Matrix.vecCons 4 then some (vec.getArg! 2) else none
   | j + 1 =>
     if vec.isAppOfArity ``Matrix.vecCons 4 then extractVecElem? (vec.getArg! 3) j else none
 
 /-- Reduce a single `(![x₀, …, x_{k-1}] j)` application when `j` is a concrete `Fin` index. -/
-private def reduceVecApp? (sub : Expr) : MetaM (Option Expr) := do
+def reduceVecApp? (sub : Expr) : MetaM (Option Expr) := do
   unless sub.isApp do return none
   let fn := sub.appFn!
   unless fn.isAppOfArity ``Matrix.vecCons 4 do return none
@@ -222,13 +222,13 @@ private def reduceVecApp? (sub : Expr) : MetaM (Option Expr) := do
   return extractVecElem? fn j
 
 /-- Reduce `(![x₀, …, x_{k-1}] j)` applications on concrete `Fin` indices. -/
-private def reduceFinVecApps (e : Expr) : MetaM Expr :=
+def reduceFinVecApps (e : Expr) : MetaM Expr :=
   Meta.transform e (post := fun sub => do
     if let some elem ← reduceVecApp? sub then return .done elem
     return .continue)
 
 /-- The number of words of an encoding `α ↪ (Fin l → ℕ)`. -/
-private def encodingWidth (enc : Expr) : MetaM Nat := do
+def encodingWidth (enc : Expr) : MetaM Nat := do
   let ty ← instantiateMVars (← inferType enc)
   let some (_, tgt) := ty.app2? ``Function.Embedding
     | throwError "realize: expected an encoding `α ↪ (Fin l → ℕ)`, got{indentExpr ty}"
@@ -243,13 +243,13 @@ private def encodingWidth (enc : Expr) : MetaM Nat := do
   return l
 
 /-- The atoms of `enc x`, for `x` an expression in the environment variable. -/
-private def encodingAtoms (enc x : Expr) (l : Nat) : MetaM (Array Expr) :=
+def encodingAtoms (enc x : Expr) (l : Nat) : MetaM (Array Expr) :=
   (Array.range l).mapM fun j => do
     whnf (mkApp (← mkAppM ``DFunLike.coe #[enc, x]) (← finLit l j))
 
 /-- Locate an expression among the live words: syntactically after `whnf`, as the live words are
 themselves in weak-head normal form, and otherwise by definitional equality. -/
-private def findAtom (atoms : Array Expr) (e : Expr) : MetaM (Option Nat) := do
+def findAtom (atoms : Array Expr) (e : Expr) : MetaM (Option Nat) := do
   let e' ← whnf e
   if let some i := atoms.findIdx? (· == e') then return some i
   for h : i in [0:atoms.size] do
@@ -266,7 +266,7 @@ private def ctorField? (env : Environment) (ctorName : Name) (idx : Nat)
   some args[ci.numParams + idx]!
 
 /-- Reduce structure projections on constructors and literal `Matrix.vecCons` lookups everywhere. -/
-private def reduceProjections (e : Expr) : MetaM Expr := do
+def reduceProjections (e : Expr) : MetaM Expr := do
   let env ← getEnv
   Meta.transform e (post := fun sub => do
     if let .proj s i target := sub then
@@ -302,7 +302,7 @@ private def structProjBase? (env : Environment) (s : Name) (ctorName : Name)
 /-- Rewrite raw `Expr.proj` nodes into named projection functions and eta-contract
 `Ctor.mk params (proj₀ x) … (proj_{m-1} x)` back to `x` in one bottom-up pass so syntactic tactics
 such as `omega` see the same projection terms as user hypotheses. -/
-private def etaContractStructures (e : Expr) : MetaM Expr := do
+def etaContractStructures (e : Expr) : MetaM Expr := do
   let env ← getEnv
   Meta.transform e (post := fun sub => do
     if let .proj s idx base := sub then
@@ -393,7 +393,7 @@ private def GNode.user : GNode → Expr
   | .reg _ u | .const u _ | .bin _ u _ _ | .call u .. => u
 
 /-- `![x₀, …, xₙ]` over element type `elemTy` (default `ℕ`). -/
-private def vecOf (xs : List Expr) (elemTy : Expr := mkConst ``Nat) : MetaM Expr := do
+def vecOf (xs : List Expr) (elemTy : Expr := mkConst ``Nat) : MetaM Expr := do
   match xs with
   | [] => mkAppOptM ``Matrix.vecEmpty #[elemTy]
   | x :: xs => mkAppM ``Matrix.vecCons #[x, ← vecOf xs elemTy]
@@ -707,7 +707,7 @@ private def coordinates (enc a : Expr) (l : Nat) : MetaM (Array Expr) :=
 /-! ### Realization -/
 
 /-- The active combinator bundle, basis, and whether the basis is `.exact` or `.standard`. -/
-private structure Ctx where
+structure Ctx where
   /-- Proof combinators for the active realization judgment. -/
   comb : Combinators
   /-- The basis. -/
@@ -718,7 +718,7 @@ private structure Ctx where
   standard : Bool
 
 /-- Extract `a` from `pure a` in `Pure.pure`, `PFunctor.FreeM.pure`, or a projected `Pure` call. -/
-private def pureArg? (e : Expr) : Option Expr :=
+def pureArg? (e : Expr) : Option Expr :=
   if e.isAppOfArity ``Pure.pure 4 || e.isAppOfArity ``PFunctor.FreeM.pure 3 ||
       (e.getAppFn matches .proj ``Pure 0 _ && e.getAppNumArgs == 2) then
     some e.appArg!
@@ -726,7 +726,7 @@ private def pureArg? (e : Expr) : Option Expr :=
 
 /-- Extract `(β, x, k)` from `x >>= k` in `Bind.bind`, `PFunctor.FreeM.bind`, or a projected
 `Bind` call. -/
-private def bindArgs? (e : Expr) : Option (Expr × Expr × Expr) :=
+def bindArgs? (e : Expr) : Option (Expr × Expr × Expr) :=
   if e.isAppOfArity ``Bind.bind 6 then
     some (e.getArg! 2, e.getArg! 4, e.getArg! 5)
   else if e.isAppOfArity ``PFunctor.FreeM.bind 5 then
@@ -736,12 +736,12 @@ private def bindArgs? (e : Expr) : Option (Expr × Expr × Expr) :=
   else none
 
 /-- `fun _ _ => 0`. -/
-private def zeroWork (δ : Expr) : MetaM Expr :=
+def zeroWork (δ : Expr) : MetaM Expr :=
   withLocalDeclD `d δ fun d => withLocalDeclD `s (mkConst ``Memory.State) fun s =>
     mkLambdaFVars #[d, s] (mkNatLit 0)
 
 /-- Whether a grading is definitionally zero, without assigning its metavariables. -/
-private def isZeroWork (δ work : Expr) : MetaM Bool := do
+def isZeroWork (δ work : Expr) : MetaM Bool := do
   withNewMCtxDepth <| withReducible <| isDefEq work (← zeroWork δ)
 
 /-- The local-work grading of a completed certificate. -/
@@ -769,12 +769,12 @@ private def absorbControl (comb : Combinators) (proof work : Expr) (factor : Nat
   instantiateMVars result
 
 /-- `fun _ _ _ => True`. -/
-private def trueSafe (δ : Expr) : MetaM Expr :=
+def trueSafe (δ : Expr) : MetaM Expr :=
   withLocalDeclD `w (mkConst ``Nat) fun w => withLocalDeclD `d δ fun d =>
     withLocalDeclD `s (mkConst ``Memory.State) fun s => mkLambdaFVars #[w, d, s] (mkConst ``True)
 
 /-- The input encoding of the continuation of a bind. -/
-private def appendInput (env : Env) (answer : Expr) (l : Nat) : MetaM Expr := do
+def appendInput (env : Env) (answer : Expr) (l : Nat) : MetaM Expr := do
   let prod ← mkAppM ``Function.Embedding.prodMap #[env.input, answer]
   let app ← mkAppM ``Equiv.toEmbedding
     #[← mkAppOptM ``Fin.appendEquiv #[mkConst ``Nat, mkNatLit env.k, mkNatLit l]]
@@ -782,7 +782,7 @@ private def appendInput (env : Env) (answer : Expr) (l : Nat) : MetaM Expr := do
 
 /-- The environment of the continuation of a bind whose answer has type `α`. When `idNat` is true,
 `answer` is the canonical 1-word `ℕ` encoding and existing atoms are reused directly. -/
-private def extend (env : Env) (α answer : Expr) (l : Nat) (idNat : Bool := false) :
+def extend (env : Env) (α answer : Expr) (l : Nat) (idNat : Bool := false) :
     MetaM Env := do
   let ty ← mkAppM ``Prod #[env.ty, α]
   let input ← appendInput env answer l
@@ -796,7 +796,7 @@ private def extend (env : Env) (α answer : Expr) (l : Nat) (idNat : Bool := fal
   return { ty, k := env.k + l, input, atoms }
 
 /-- The reply and next memory of a client from memory `s`, in the client's terms. -/
-private def replyState (m s : Expr) : MetaM (Expr × Expr) := do
+def replyState (m s : Expr) : MetaM (Expr × Expr) := do
   let m' ← whnfR m
   if let some a := pureArg? m' then return (a, s)
   if m'.isAppOfArity ``PFunctor.FreeM.lift 2 then
@@ -817,14 +817,14 @@ private def replyState (m s : Expr) : MetaM (Expr × Expr) := do
     ← mkAppM ``StateTransitionSpec.clientState #[spec, s, m])
 
 /-- The result type of a memory client. -/
-private def resultType (body : Expr) : MetaM Expr := do
+def resultType (body : Expr) : MetaM Expr := do
   let ty ← whnfR (← inferType body)
   unless ty.isAppOfArity ``PFunctor.FreeM 2 do
     throwError "realize: expected a memory client, got{indentExpr body}\nof type{indentExpr ty}"
   whnf ty.appArg!
 
 /-- The encoding of an intermediate answer type. -/
-private def encodingOf (α : Expr) : MetaM Expr := do
+def encodingOf (α : Expr) : MetaM Expr := do
   let some inst ← synthInstance? (← mkAppM ``WordEncoding #[α])
     | throwError "realize: no `WordEncoding` instance for the answer type{indentExpr α}"
   let e ← mkAppOptM ``WordEncoding.encode #[α, inst]
@@ -839,7 +839,7 @@ private def bindPure (a cont : Expr) : MetaM Expr := do
 /-- Prove `∀ d i, output (f d) i = g i (input d)` for `i : Fin l` by `Fin.cases`, with one `rfl` per
 coordinate. Both sides are the same coordinate by construction of `g` (`coordinates`, `analyze`);
 the kernel checks each `rfl`. -/
-private def proveResult (ty : Expr) (l : Nat) : MetaM Expr :=
+def proveResult (ty : Expr) (l : Nat) : MetaM Expr :=
   forallBoundedTelescope ty (some 2) fun xs eq => do
     let #[d, i] := xs | throwError "realize: internal error in the result encoding"
     let P ← mkLambdaFVars #[i] eq
@@ -859,7 +859,7 @@ private def proveResult (ty : Expr) (l : Nat) : MetaM Expr :=
     mkLambdaFVars #[d] (← cover l pure)
 
 /-- Certify `pure a` with the result encoding `out`, for the environment variable `d`. -/
-private def realizePure (ctx : Ctx) (env : Env) (d : Expr) (atoms : Array Expr) (a out : Expr) :
+def realizePure (ctx : Ctx) (env : Env) (d : Expr) (atoms : Array Expr) (a out : Expr) :
     TermElabM Out := do
   let l ← encodingWidth out
   let coordsU ← coordinates out a l
@@ -936,7 +936,7 @@ private def checkOutput (comb : Combinators) (proof : Expr) (output? : Option Ex
   return out
 
 /-- The native comparison of a word condition, equality or `<`, with its operands. -/
-private def cond? (c : Expr) : MetaM (Option (Name × Expr × Expr)) := do
+def cond? (c : Expr) : MetaM (Option (Name × Expr × Expr)) := do
   if let some (ty, a, b) := c.eq? then
     if (← whnfR ty).isConstOf ``Nat then return some (``Cond.eq, a, b)
   if c.isAppOfArity ``LT.lt 4 && (c.getArg! 0).isConstOf ``Nat then
@@ -946,14 +946,14 @@ private def cond? (c : Expr) : MetaM (Option (Name × Expr × Expr)) := do
   return none
 
 /-- The comparison of a branch condition: equality or `<`, with its operands. -/
-private def parseCond (c : Expr) : MetaM (Name × Expr × Expr) := do
+def parseCond (c : Expr) : MetaM (Name × Expr × Expr) := do
   if let some r ← cond? c then return r
   throwError "realize: a branch condition must combine word comparisons \
     (`=`, `≠`, `<`, `≤`, `>` or `≥`) using `¬`, `∧` or `∨`, \
     got{indentExpr c}"
 
 /-- Expose named predicates throughout the logical guard while leaving word comparisons intact. -/
-private partial def unfoldGuard (c : Expr) (fuel : Nat := 64) : MetaM Expr := do
+partial def unfoldGuard (c : Expr) (fuel : Nat := 64) : MetaM Expr := do
   if let some name := c.getAppFn.constName? then
     if [``Eq, ``Ne, ``LT.lt, ``LE.le, ``GT.gt, ``GE.ge].contains name then
       return c
@@ -971,7 +971,7 @@ private partial def unfoldGuard (c : Expr) (fuel : Nat := 64) : MetaM Expr := do
 
 /-- Lower a compound word test to native comparisons. Leave word operands and alternatives
 untouched so their own rules retain live values, fit and selected-path safety. -/
-private def normalizeBranch? (body : Expr) : MetaM (Option Simp.Result) := do
+def normalizeBranch? (body : Expr) : MetaM (Option Simp.Result) := do
   let guard ← unfoldGuard (body.getArg! 1)
   let mut guardThms : SimpTheorems := {}
   guardThms ← guardThms.addConst ``ne_eq
@@ -1044,13 +1044,13 @@ private partial def parseGuard (g : Expr) (orig : Expr := g.headBeta) (fuel : Na
     got{indentExpr orig}"
 
 /-- Rebuild a branch condition with new operands. -/
-private def rebuildCond (c a b : Expr) : MetaM Expr := do
+def rebuildCond (c a b : Expr) : MetaM Expr := do
   if c.isEq then mkEq a b
   else if c.isAppOfArity ``LT.lt 4 then mkAppM ``LT.lt #[a, b]
   else mkAppM ``GT.gt #[b, a]
 
 /-- Both spellings of a result map on a memory program. -/
-private def isClientMap (e : Expr) : Bool :=
+def isClientMap (e : Expr) : Bool :=
   e.isAppOfArity ``Functor.map 6 || e.isAppOfArity ``PFunctor.FreeM.map 5
 
 /-- Primitive syntax forms on which local method certificates are never queried. A result map is
@@ -1194,11 +1194,11 @@ private def queryPayment? (body ty work : Expr) : MetaM (Option Expr) := do
     return none
 
 /-- Apply `funext` across `xs` in outer-to-inner order around a pointwise equality proof `eq`. -/
-private def mkFunextN (xs : Array Expr) (eq : Expr) : MetaM Expr :=
+def mkFunextN (xs : Array Expr) (eq : Expr) : MetaM Expr :=
   xs.foldrM (init := eq) fun x acc => do mkAppM ``funext #[← mkLambdaFVars #[x] acc]
 
 /-- Transport a certificate's domain or work along an equality of its functions. -/
-private def transportField (proof eq : Expr) (index : Nat) : MetaM Expr := do
+def transportField (proof eq : Expr) (index : Nat) : MetaM Expr := do
   let ty ← inferType proof
   let wrap ← withLocalDeclD `field (← inferType (ty.getArg! index)) fun field =>
     mkLambdaFVars #[field] (mkAppN ty.getAppFn (ty.getAppArgs.set! index field))
@@ -1212,7 +1212,7 @@ structure projections, and evaluating the live words, which were located as the 
 forms of `input d i`. The kernel checks the agreement locally at each form. Elaboration does not
 re-check it, because unfolding composed domains with nested interpreter runs grows with the
 client. -/
-private def certify (ctx : Ctx) (env : Env) (proof prog output safe work : Expr) : MetaM Expr := do
+def certify (ctx : Ctx) (env : Env) (proof prog output safe work : Expr) : MetaM Expr := do
   mkExpectedTypeHint proof
     (← mkAppM ctx.comb.cert #[ctx.basis, prog, env.input, output, safe, work])
 
@@ -1286,7 +1286,7 @@ private def adaptLoopWork (pairTy σ e₀ D bodyWork : Expr) : MetaM (Expr × Ex
 /-- Expose tuple and pure data-structure projections to unification when a certificate packages
 curried arguments. Structures carrying `Prop` proofs (such as `Fin` or `Subtype`) and other types
 remain whole metavariables: no runtime value or proof witness is guessed. -/
-private partial def callArgument (ty : Expr) : MetaM Expr := do
+partial def callArgument (ty : Expr) : MetaM Expr := do
   let ty ← whnfR ty
   if !(← isProp ty) && (← isClass? ty).isNone then
     if let .const s us := ty.getAppFn then
@@ -1309,7 +1309,7 @@ private partial def callArgument (ty : Expr) : MetaM Expr := do
   mkFreshExprMVar ty
 
 /-- Recognize `Fin k → ℕ` for a concrete positive width `k`. -/
-private def finVecWidth? (ty : Expr) : MetaM (Option Nat) := do
+def finVecWidth? (ty : Expr) : MetaM (Option Nat) := do
   let ty ← whnfR ty
   let .forallE _ dom body _ := ty | return none
   if body.hasLooseBVars then return none
@@ -1323,7 +1323,7 @@ private def finVecWidth? (ty : Expr) : MetaM (Option Nat) := do
 back to an explicit `![?x₀, …, ?x_{k-1}]` vector when the certificate's environment is
 `Fin k → ℕ`. Aligns `DataStructure.link` and `PFunctor.FreeM.liftM` heads without unfolding the
 layout inside `methods`. -/
-private def matchMethodCall (certArgs : Array Expr) (body : Expr) : MetaM (Option Expr) := do
+def matchMethodCall (certArgs : Array Expr) (body : Expr) : MetaM (Option Expr) := do
   let tryWithArg (arg : Expr) (reduceVec : Bool) : MetaM (Option Expr) := do
     let mut called := (mkApp certArgs[5]! arg).headBeta
     if reduceVec then called ← reduceFinVecApps called
@@ -1637,7 +1637,7 @@ private partial def stageValue (ctx : Ctx) (eEnv : Env) (eD : Expr) (eAtoms : Ar
   realizeBody ctx eEnv eD eAtoms body (some output)
 
 /-- Certify a client `prog : δ → Memory.Prog α` in the environment `env`. -/
-private partial def realizeProg (ctx : Ctx) (env : Env) (prog : Expr) (output? : Option Expr) :
+partial def realizeProg (ctx : Ctx) (env : Env) (prog : Expr) (output? : Option Expr) :
     TermElabM Out :=
   withLocalDeclD `d env.ty fun d => do
     let atoms := env.atoms.map (·.beta #[d])
@@ -2268,7 +2268,7 @@ private partial def realizeBind (ctx : Ctx) (env : Env) (d m f : Expr) (output? 
 end
 
 /-- Split the conjunctions and `if`s of a synthesized domain into separate goals. -/
-private partial def splitDomain (g : MVarId) : MetaM (List MVarId) := g.withContext do
+partial def splitDomain (g : MVarId) : MetaM (List MVarId) := g.withContext do
   let t ← instantiateMVars (← g.getType)
   if t.isConstOf ``True then
     g.assign (mkConst ``True.intro)
@@ -2291,7 +2291,7 @@ private partial def splitDomain (g : MVarId) : MetaM (List MVarId) := g.withCont
   return [g]
 
 /-- Present an entry obligation in the same source context as its domain and work budget. -/
-private def entryGoal (g : MVarId) (historyName? : Option Name) : MetaM MVarId := do
+def entryGoal (g : MVarId) (historyName? : Option Name) : MetaM MVarId := do
   let (xs, g) ← g.introN 7 [`w, `d, `s, `hwords, `hmem, historyName?.getD `hv, `h]
   let g ← if historyName?.isSome then pure g else g.clear xs[5]!
   g.withContext do
@@ -2363,7 +2363,12 @@ scoped syntax "realize" (" with " ident)? : tactic
 
 open Lean Elab Tactic Cslib.Tactic.Realize in
 elab_rules : tactic
-  | `(tactic| realize $[with $hv:ident]?) =>
+  | `(tactic| realize $[with $hv:ident]?) => withMainContext do
+    -- Other judgments (`RealizesBounded`, `RealizesRand`) extend this syntax.
+    let target ← instantiateMVars (← Meta.whnfR (← (← getMainGoal).getType))
+    if target.isAppOfArity ``Cslib.WordRAM.Realization.RealizesBounded 10 ||
+        target.isAppOfArity `Cslib.WordRAM.Realization.RealizesRand 11 then
+      throwUnsupportedSyntax
     elabRealize unboundedCombinators (hv.map (·.getId))
 
 /-- Supply method, scalar-glue or `1 ≤ memoryCost` facts before running `realize`. -/
