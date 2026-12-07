@@ -184,21 +184,9 @@ theorem realizes_coreRun :
             d.1.initMeta, d.1.initCache⟩))
     have hq0 := hq2 0
     have hq1 := hq2 1
-    generalize pathMax (randIterate coreStep d.1 x.length (0, d.1.replicas, d.1.replicas, 0))
-      _ _ = q0 at hq0 ⊢
-    generalize pathMax (randIterate coreStep d.1 x.length (0, d.1.replicas, d.1.replicas, 1))
-      _ _ = q1 at hq1 ⊢
-    generalize memoryCost (liveTable ⟨x.states, x.length, x.start.val, cols false, cols true,
-      d.1.live, d.2.2.2.2⟩) s = A at hc1 ⊢
-    generalize memoryCost (initBanks ⟨x.states, d.1.replicas, x.start.val, d.1.live,
-      d.1.initRates, d.1.initMeta, d.1.initCache⟩) _ = B at hc2 ⊢
     have hmono : x.length * (64 * (x.states + 1) ^ 2 * (d.1.replicas + d.1.gamma * d.1.gamma + 1))
         ≤ x.length * (64 * (x.states + 1) ^ 2 * (d.1.replicas + d.1.gamma * d.1.gamma + 1) + 1) :=
       Nat.mul_le_mul_left _ (Nat.le_succ _)
-    generalize x.length * (64 * (x.states + 1) ^ 2 * (d.1.replicas + d.1.gamma * d.1.gamma + 1) +
-      1) = L at hmono ⊢
-    generalize x.length * (64 * (x.states + 1) ^ 2 * (d.1.replicas + d.1.gamma * d.1.gamma + 1))
-      = L0 at hmono ⊢
     omega
 
 /-! ## One repetition -/
