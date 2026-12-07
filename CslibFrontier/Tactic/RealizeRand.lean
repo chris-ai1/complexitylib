@@ -63,15 +63,19 @@ leaves, combined by sums, `pathMax`, `Finset.sup` over coin ranges, `if`, and
 
 After composition, `realize` introduces `w d s hwords hmem hv h`: the width, the environment,
 the memory, the input fits, memory well-formedness, the client's admissibility
-(`DemonicValid`) and the goal's domain. It splits the generated domain into goals, stated with
-named projections of the environment, and presented with the same `realize.*` options as the
-deterministic entry (`realize.tidy`), then leaves
+(`DemonicValid`) and the goal's domain. It splits the generated domain into goals and leaves
 the comparison of the generated time and `rand` budget with the requested ones (closed when
-they agree definitionally).
+they agree definitionally, or by `omega`). Domain goals, `h` and the time and `rand` grades are
+stated in the normal form `Cslib.Tactic.Realize.projNf` (named projections, `e.replicas` rather
+than `e.2`), with the same `realize.*` options as the deterministic entry. Unlike there, the goal
+closers are on by default (`randOption`): conditions about numerals only, conjuncts of the
+requested domain `h` and support conditions `∀ a s', … → True` are closed; set
+`realize.closeNumerals` or `realize.closeFromDomain` to `false` to keep them.
 
 ## Main definitions
 
 * `Cslib.Tactic.RealizeRand.elabRealizeRand`: the elaborator for `RealizesRand` goals.
+* `Cslib.Tactic.RealizeRand.randOption`: the goal closers' options, on unless set to `false`.
 -/
 
 public meta section
@@ -80,6 +84,12 @@ namespace Cslib.Tactic.RealizeRand
 
 open Lean Meta Elab Tactic Cslib.DataStructure Cslib.WordRAM Cslib.WordRAM.Realization
 open Cslib.Tactic.Realize
+
+/-- A goal closer of the randomized entry: on unless the option is explicitly set to `false`
+(the deterministic entry keeps it off by default). -/
+def randOption (o : Lean.Option Bool) : CoreM Bool := do
+  let opts ← getOptions
+  return if opts.contains o.name then o.get opts || realize.tidy.get opts else true
 
 /-- A randomized certificate built by `realize`. -/
 structure ROut where
@@ -510,7 +520,7 @@ def elabRealizeRand : TacticM Unit := withMainContext do
     g.replaceTargetDefEq (← projNf (← g.getType))
   -- with `realize.closeNumerals`, a support-quantified condition `∀ a s', … → True` (a
   -- continuation without a domain) is closed
-  let closeTrivial ← realizeOption realize.closeNumerals
+  let closeTrivial ← randOption realize.closeNumerals
   let domain ← domain.filterM fun g => g.withContext do
     let t ← instantiateMVars (← g.getType)
     if closeTrivial && t.isForall && t.getForallBody.isConstOf ``True then
@@ -518,8 +528,12 @@ def elabRealizeRand : TacticM Unit := withMainContext do
       g.assign pf
       return false
     return true
+  let fromDomain ← randOption realize.closeFromDomain
   let domain ← domain.filterM fun g => do
-    return !(← liftMetaM (closeNumeral g)) && !(← liftMetaM (closeFromDomain g))
+    -- (a nested `←` would run the closers unconditionally)
+    if closeTrivial then if ← liftMetaM (closeNumeral g) then return false
+    if fromDomain then if ← liftMetaM (closeFromDomain g) then return false
+    return true
   let mut kept : Array MVarId := #[]
   for g in domain do
     let t ← instantiateMVars (← g.getType)

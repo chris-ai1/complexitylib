@@ -123,7 +123,6 @@ example (h : RealizesRand .exact callee WordEncoding.encode WordEncoding.encode
     (fun _ _ _ => True) (fun _ _ => 0) (fun _ _ => 1)) :
     RealizesRand .exact wideStep WordEncoding.encode WordEncoding.encode
       (fun w x _ => Fits w (x.1.1.a12 + x.1.2.2)) (fun _ _ => 0) (fun _ _ => 2) := by
-  set_option realize.closeNumerals true in realize [h]
-  exact h
+  realize [h]
 
 end CslibFrontierTests.WordRAMRealizeRandLoops

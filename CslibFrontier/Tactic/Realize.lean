@@ -2613,7 +2613,6 @@ def entryGoal (g : MVarId) (historyName? : Option Name) : MetaM MVarId := do
 
 /-- Close a goal that mentions no local hypothesis or variable by `decide`, when it reduces. -/
 def closeNumeral (g : MVarId) : MetaM Bool := do
-  unless ← realizeOption realize.closeNumerals do return false
   let t ← instantiateMVars (← g.getType)
   if t.hasFVar || t.hasMVar then return false
   let some inst ← synthInstance? (← mkAppM ``Decidable #[t]) | return false
@@ -2629,7 +2628,6 @@ def closeNumeral (g : MVarId) : MetaM Bool := do
 /-- Close a goal that is, up to reducible unfolding, a conjunct of a local hypothesis named
 `h` (the requested domain), unfolding definitions of `h` to expose its conjunctions. -/
 def closeFromDomain (g : MVarId) : MetaM Bool := g.withContext do
-  unless ← realizeOption realize.closeFromDomain do return false
   let some decl := (← getLCtx).findFromUserName? `h | return false
   let t ← instantiateMVars (← g.getType)
   let rec go (pf ty : Expr) : Nat → MetaM Bool
@@ -2715,8 +2713,13 @@ def elabRealize (comb : Combinators) (historyName? : Option Name := none) :
   let gs ← getGoals
   let hoist ← realizeOption realize.hoistBranchGoals
   let gs ← gs.flatMapM fun g => liftMetaM (splitDomain g hoist)
+  let numerals ← realizeOption realize.closeNumerals
+  let fromDomain ← realizeOption realize.closeFromDomain
   let gs ← gs.filterM fun g => do
-    return !(← liftMetaM (closeNumeral g)) && !(← liftMetaM (closeFromDomain g))
+    -- (a nested `←` would run the closers unconditionally)
+    if numerals then if ← liftMetaM (closeNumeral g) then return false
+    if fromDomain then if ← liftMetaM (closeFromDomain g) then return false
+    return true
   -- A condition repeated in the same local context is proved once.
   let mut kept : Array MVarId := #[]
   for g in gs do
