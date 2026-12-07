@@ -8,6 +8,7 @@ module
 -- upstream: candidate
 
 public import CslibFrontier.Computability.Complexity.Problems.SharpNFA.Client.Dest
+import CslibFrontier.Probability.PMF.Bind
 
 /-!
 # The law of a destination step
@@ -36,7 +37,8 @@ def destTagSpec (mem : ℕ → ℕ) (se : StageEnv) (R beta gamma : ℕ) (hbeta 
   let v ← (List.range R).mapM fun r =>
     normalize prior.value (tagCandidates mem se R r rates bankMeta)
   let u ← (List.range R).mapM fun r =>
-    normalize (destNext beta gamma hbeta prior v).value ((v.getD r []).map fun t => (t, prior.value))
+    normalize (destNext beta gamma hbeta prior v).value
+      ((v.getD r []).map fun t => (t, prior.value))
   Pure.pure (v, u)
 
 /-- The memory regions a destination step may change: the next banks of the destination, its
@@ -359,5 +361,88 @@ theorem destination_refines (w : ℕ) (s : Memory.State) (e : DestEnv) (j cnt to
       rw [Function.update_of_ne (by omega), Function.update_of_ne (by omega),
         hmodg.mem_eq_of_not_mem (by rw [htf]; exact ha) (by simp only [Set.mem_Ico]; omega),
         habove a (by dsimp only [se]; omega) (Or.inr (by omega))]
+
+/-! ## The decoded law -/
+
+theorem mapM_map_comm {α β γ : Type} (l : List α) (g : α → ProbComp β) (f : β → γ) :
+    l.mapM (fun a => f <$> g a) = List.map f <$> l.mapM g := by
+  induction l with
+  | nil => simp
+  | cons a l ih =>
+    simp only [List.mapM_cons, ih, map_bind, bind_map_left, List.map_cons, Functor.map_map,
+      bind_pure_comp]
+
+theorem mapM_eq_mapM_range {α β : Type} (l : List (List α)) (g : List α → ProbComp β) :
+    l.mapM g = (List.range l.length).mapM fun r => g (l.getD r []) := by
+  conv_lhs => rw [show l = (List.range l.length).map (fun r => l.getD r []) from
+    List.ext_getElem (by simp) fun i h₁ h₂ => by
+      simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem h₁]]
+  rw [List.mapM_map]
+  rfl
+
+theorem mapM_congr_mem {α β : Type} {l : List α} {f g : α → ProbComp β}
+    (h : ∀ a ∈ l, f a = g a) : l.mapM f = l.mapM g := by
+  induction l with
+  | nil => rfl
+  | cons a l ih =>
+    simp only [List.mapM_cons, h a List.mem_cons_self,
+      ih fun b hb => h b (List.mem_cons_of_mem a hb)]
+
+/-- **The law of a destination step.** Decoded through the witness rows, the tag-level
+specification is `sampleCachedState`. -/
+theorem eval_destTagSpec (x : Instance) (params : SamplerParameters) (hbatch : 0 < params.batchSize)
+    (rows : Array (StateSamples (Vector Bool x.states))) (depth : ℕ) (j : Fin x.states)
+    (mem : ℕ → ℕ) (se : StageEnv) (R rates bankMeta wit : ℕ) (prior : Rate)
+    (hR : R = params.batches * params.batchSize)
+    (hprior : prior = cachedPredecessorRate x rows depth j)
+    (hcands : ∀ r < R, (tagCandidates mem se R r rates bankMeta).map
+      (fun e => (tagRow x mem wit e.1, e.2)) = cachedStateCandidates x rows j r) :
+    (ProbComp.eval (destTagSpec mem se R params.batchSize params.batches hbatch rates bankMeta
+        prior)).map (fun vu => (⟨destNext params.batchSize params.batches hbatch prior vu.1,
+          (vu.2.map (List.map (tagRow x mem wit))).toArray⟩ :
+            StateSamples (Vector Bool x.states))) =
+      ProbComp.eval (sampleCachedState x params rows depth j) := by
+  set φ := tagRow x mem wit
+  have hstaged : (List.range (params.batchSize * params.batches)).mapM
+      (fun r => normalize prior.value (cachedStateCandidates x rows j r)) =
+      List.map (List.map φ) <$> (List.range R).mapM
+        (fun r => normalize prior.value (tagCandidates mem se R r rates bankMeta)) := by
+    rw [← mapM_map_comm, Nat.mul_comm, ← hR]
+    refine mapM_congr_mem fun r hr => ?_
+    rw [← hcands r (List.mem_range.mp hr), ← normalize_map]
+  rw [sampleCachedState_eq x params rows depth j hbatch, ← hprior]
+  dsimp only
+  rw [hstaged, bind_map_left, destTagSpec, ← ProbComp.eval_map]
+  simp only [map_bind, ProbComp.eval_bind]
+  refine Probability.PMF.bind_congr_on_support _ _ _ fun v hv => ?_
+  obtain ⟨hvlen, -⟩ := mem_support_mapM_range _ R hv
+  have hlen : ∀ r, ((v.map (List.map φ))[r]?.getD []).length = (v.getD r []).length := by
+    intro r
+    rw [List.getElem?_map, List.getD_eq_getElem?_getD]
+    cases v[r]? <;> simp
+  have hnext : prior.update params.batchSize
+      (((replicaBatchTotals params fun r => ((v.map (List.map φ))[r]?.getD []).length).mergeSort
+        fun a b => decide (a ≤ b))[(replicaBatchTotals params fun r =>
+          ((v.map (List.map φ))[r]?.getD []).length).length / 2]?.getD 0) hbatch =
+      destNext params.batchSize params.batches hbatch prior v := by
+    simp only [hlen]
+    rfl
+  rw [hnext, mapM_eq_mapM_range, List.length_map, hvlen]
+  have hgetD : ∀ r, (v.map (List.map φ)).getD r [] = (v.getD r []).map φ := by
+    intro r
+    rw [List.getD_eq_getElem?_getD, List.getD_eq_getElem?_getD, List.getElem?_map]
+    cases v[r]? <;> rfl
+  have hfin : (List.range R).mapM (fun r => normalize
+      (destNext params.batchSize params.batches hbatch prior v).value
+        (((v.map (List.map φ)).getD r []).map fun s => (s, prior.value))) =
+      List.map (List.map φ) <$> (List.range R).mapM (fun r => normalize
+        (destNext params.batchSize params.batches hbatch prior v).value
+          ((v.getD r []).map fun t => (t, prior.value))) := by
+    rw [← mapM_map_comm]
+    refine mapM_congr_mem fun r _ => ?_
+    rw [normalize_map, hgetD, List.map_map, List.map_map]
+    rfl
+  rw [hfin, ProbComp.eval_map, PMF.bind_map]
+  rfl
 
 end Cslib.Complexity.SharpNFA.Client
