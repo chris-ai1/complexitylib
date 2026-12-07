@@ -10,6 +10,7 @@ module
 public import CslibFrontier.Computability.Complexity.Problems.SharpNFA.Client.Basic
 public import CslibFrontier.DataStructure.StateTransition.Randomized
 public import CslibFrontier.Computability.WordRAM.Realization.RandomLoop
+public import CslibFrontier.Computability.WordRAM.Realization.Structure
 import CslibFrontier.Probability.PMF.Bool
 import CslibFrontier.Probability.UniformNat
 
@@ -213,7 +214,7 @@ theorem ThinLaw.thinTag (w : ℕ) (s : Memory.State) (base tag cursor : ℕ) (p 
     ← PMF.bind_pure_comp]
   congr 1 with u
   by_cases hu : u.val < p.num * q.den
-  · simp only [Function.comp_apply, hu, decide_true, ite_true, ↓reduceIte]
+  · simp only [Function.comp_apply, hu, decide_true, ↓reduceIte]
     rw [← runAt, runAt_bind, runAt_lift, PMF.pure_bind]
     rfl
   · simp only [Function.comp_apply, hu, decide_false, ↓reduceIte]
@@ -257,6 +258,17 @@ structure StageEnv where
   priorNum : ℕ
   /-- The denominator of the first-stage rate. -/
   priorDen : ℕ
+
+/-- Word encoding of `StageEnv`. -/
+word_enc_structure stageEnvWords : StageEnv where
+  states : wordWords,
+  dest : wordWords,
+  wit : wordWords,
+  stage : wordWords,
+  priorNum : wordWords,
+  priorDen : wordWords
+
+instance : WordEncoding StageEnv := ⟨6, stageEnvWords⟩
 
 /-- Test the tag against source `i`: it is a candidate when its witness entry for the
 destination is `i + 1`; a candidate is kept with probability `prior / q`. -/
