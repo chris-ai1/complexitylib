@@ -3779,6 +3779,7 @@ public import CslibFrontier.Computability.Communication.ViewProtocol.Discrepancy
 public import CslibFrontier.Computability.Machines.Turing.MultiTape.Internal.PolyTimePiPrimitives
 public import CslibFrontier.Computability.Circuit.Boolean.ElementDistinctness
 public import CslibFrontier.Computability.Complexity.Classes.AverageCase.SharpP
+public import CslibFrontier.Computability.Complexity.Problems.SharpNFA.Client.LayerRun
 public import CslibFrontier.Algorithms.WordRAM.ThreeSum.ChanHe.TraversalPackedBounds
 public import CslibFrontier.Foundations.Data.BitString.ZModSpace
 public import CslibFrontier.Computability.Complexity.Problems.NCL.Diagram.PlaneReachability
