@@ -65,25 +65,20 @@ structure DestEnv where
   /-- The rates of the next layer. -/
   newRates : ℕ
 
-/-- Word encoding of `DestEnv`. -/
-word_enc_structure destEnvWords : DestEnv where
-  states : wordWords,
-  replicas : wordWords,
-  beta : wordWords,
-  gamma : wordWords,
-  liveRow : wordWords,
-  colF : wordWords,
-  colT : wordWords,
-  oldMeta : wordWords,
-  oldRates : wordWords,
-  wit : wordWords,
-  stage : wordWords,
-  stageMeta : wordWords,
-  totals : wordWords,
-  finish : wordWords,
-  newCache : wordWords,
-  newMeta : wordWords,
-  newRates : wordWords
+-- Workaround (realize-friction R8): the structure encoding of `word_enc_structure` nests
+-- seventeen `appendWords`, and `realize` times out when it wires a call whose argument
+-- contains a whole `DestEnv`. A vector literal evaluates coordinate by coordinate.
+/-- Word encoding of `DestEnv`, its fields in order. -/
+def destEnvWords : DestEnv ↪ (Fin 17 → ℕ) where
+  toFun e := ![e.states, e.replicas, e.beta, e.gamma, e.liveRow, e.colF, e.colT, e.oldMeta,
+    e.oldRates, e.wit, e.stage, e.stageMeta, e.totals, e.finish, e.newCache, e.newMeta,
+    e.newRates]
+  inj' a b h := by
+    have h' := congrFun h
+    cases a; cases b
+    simp only [DestEnv.mk.injEq]
+    exact ⟨h' 0, h' 1, h' 2, h' 3, h' 4, h' 5, h' 6, h' 7, h' 8, h' 9, h' 10, h' 11, h' 12,
+      h' 13, h' 14, h' 15, h' 16⟩
 
 instance : WordEncoding DestEnv := ⟨17, destEnvWords⟩
 

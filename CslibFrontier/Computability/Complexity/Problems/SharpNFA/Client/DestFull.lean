@@ -307,7 +307,7 @@ abbrev layerSamples (mem : ℕ → ℕ) (e : DestEnv) : ℕ :=
   replicaTotal mem e.states e.replicas e.replicas e.oldMeta
 
 /-- The time budget of a destination step. -/
-def destTime (e : DestEnv) (mem : ℕ → ℕ) : ℕ :=
+@[irreducible] def destTime (e : DestEnv) (mem : ℕ → ℕ) : ℕ :=
   32 * (e.states + 1) * (layerSamples mem e + e.replicas + e.gamma * e.gamma + 1)
 
 /-- The first-stage rate of a destination step in the form its client computes it. -/
@@ -611,4 +611,102 @@ theorem realizes_destTail :
   · simp only [DestEnv.fin]
     rw [hrest]
 
+theorem destTime_bound (m R γ β T X : ℕ) (hR : R = γ * β) (hX : X ≤ 2 * T) :
+    5 * m + (R * (5 * m + 3) + m * (5 * T)) +
+      ((β + 1) * γ + (γ + 1) * γ + 2 + R * 5 + (3 * m + 6) * X) ≤
+      32 * (m + 1) * (T + R + γ * γ + 1) := by
+  subst hR
+  have h1 : (3 * m + 6) * X ≤ (3 * m + 6) * (2 * T) := Nat.mul_le_mul_left _ hX
+  have h2 : γ ≤ γ * γ := Nat.le_mul_self γ
+  have h3 : (m + 1) * γ ≤ (m + 1) * (γ * γ) := Nat.mul_le_mul_left _ h2
+  ring_nf
+  ring_nf at h1 h3
+  omega
+
+/-- The second half of a destination step costs at most its budget at every outcome of the
+staging loop. -/
+theorem pathMax_tail {w : ℕ} {e : DestEnv} {j cnt count B : ℕ} {s : Memory.State}
+    (h : DestPre w e j cnt count B s) :
+    pathMax (randIterate destStageStep (destStageEnv s.mem e j, e.replicas, e.oldRates,
+        e.oldMeta, e.stageMeta) e.replicas (0, 0)) (fun _ t => tailTime e t.mem) s ≤
+        (e.beta + 1) * e.gamma + (e.gamma + 1) * e.gamma + 2 + e.replicas * 5 +
+          (3 * e.states + 6) * (2 * layerSamples s.mem e) ∧
+      pathMax (randIterate destStageStep (destStageEnv s.mem e j, e.replicas, e.oldRates,
+        e.oldMeta, e.stageMeta) e.replicas (0, 0))
+        (fun _ t => restLen t.mem e.stageMeta 0 e.replicas) s ≤ 2 * layerSamples s.mem e := by
+  have hlen : ∀ a t, (a, t) ∈ (runAt w (randIterate destStageStep (destStageEnv s.mem e j,
+      e.replicas, e.oldRates, e.oldMeta, e.stageMeta) e.replicas (0, 0)) s).support →
+      restLen t.mem e.stageMeta 0 e.replicas ≤ 2 * layerSamples s.mem e := fun a t ha => by
+    obtain ⟨v, hvlen, hsum2, -, -, -, -, hstaged, -⟩ := destination_staged h ha
+    rw [restLen_eq_take hstaged _ hvlen.ge, List.take_of_length_le hvlen.le]
+    exact hsum2
+  refine ⟨(pathMax_le_iff (w := w)).mpr fun a t ha => ?_,
+    (pathMax_le_iff (w := w)).mpr fun a t ha => hlen a t ha⟩
+  unfold tailTime
+  have := Nat.mul_le_mul_left (3 * e.states + 6) (hlen a t ha)
+  omega
+
+theorem realizes_destination :
+    RealizesRand .exact destination WordEncoding.encode WordEncoding.encode
+      DestFits (fun d s => destTime d.1 s.mem) (fun d s => destTime d.1 s.mem) := by
+  realize [realizes_minimumRate, realizes_stageLoop, realizes_destTail]
+  all_goals
+    obtain ⟨e, j, cnt, tot⟩ := d
+    obtain ⟨count, B, hp, htot⟩ := h
+    dsimp only
+    obtain ⟨-, hcmin, -, hres, hst⟩ := framedTriple_iff_realization.mp
+      (minimumRate_spec hp.minFits hp.front)
+  · exact hp.front.of_le (by have := hp.minFits.2.1; omega)
+  · exact hp.front.of_le (by have := hp.minFits.2.2.1; omega)
+  · exact hp.minFits
+  · rw [hres, hst]
+    have h1 := hp.stage_le; have h2 := hp.stageMeta_le; have h3 := hp.totals_le
+    have h4 := hp.finish_lt; have h5 := hp.total
+    refine ⟨by omega, by dsimp only; omega, hp.front.of_le (by omega), fun r _ hr => ?_⟩
+    have hrd := hp.reads r hr
+    have hsum := sum_bankTotal_le (mem := s.mem) (m := e.states) (bankMeta := e.oldMeta) hr
+    refine ⟨hp.states_pos, hp.states_fit, hp.front.of_le (by dsimp only; omega), fun i hi => ?_,
+      hp.front.of_le (by dsimp only; omega), hp.front.of_le (by dsimp only; omega)⟩
+    obtain ⟨-, -, g1, g2, g3⟩ := hrd i hi
+    exact ⟨g1, g2, destPre_prod hp i hi, fun k hk => g3 k hk 1 (by omega)⟩
+  · rw [hres, hst]
+    intro a t1 ha
+    obtain ⟨v, hvlen, hsum2, hT, htf, -, -, hstaged, htags⟩ := destination_staged hp ha
+    exact ⟨count, B, v, destMin s.mem e j, rfl, rfl, ⟨htf ▸ hp.front, hp.states_pos,
+      hp.states_fit, hp.beta_pos, hp.replicas_eq, hp.bound_pos, destMin_le hp, hp.prod_fit,
+      hvlen, by omega, hstaged, htags, hp.wit_le, hp.stage_le, hp.stageMeta_le, hp.totals_le,
+      htf ▸ hp.finish_lt, hp.newCache_le, hp.newMeta_le, hp.newRates_le, hp.cnt_fit, htot⟩⟩
+  · rw [hres, hst]
+    have hpm := pathMax_tail (w := w) hp
+    have hrt : restTotal s.mem e.states e.replicas 0 e.oldMeta = layerSamples s.mem e := by
+      rw [restTotal, layerSamples, replicaTotal, Finset.range_eq_Ico]
+    have key : ∀ R', R' = e.replicas → ∀ A P, A ≤ 5 * e.states →
+        P ≤ (e.beta + 1) * e.gamma + (e.gamma + 1) * e.gamma + 2 + e.replicas * 5 +
+          (3 * e.states + 6) * (2 * layerSamples s.mem e) →
+        A + (R' * (5 * e.states + 3) +
+          e.states * (5 * restTotal s.mem e.states e.replicas 0 e.oldMeta) + P) ≤
+          destTime e s.mem := by
+      rintro R' rfl A P hA hP
+      rw [hrt]
+      unfold destTime
+      have := destTime_bound e.states e.replicas e.gamma e.beta (layerSamples s.mem e)
+        (2 * layerSamples s.mem e) hp.replicas_eq le_rfl
+      omega
+    exact key _ rfl _ _ hcmin hpm.1
+  · rw [hres, hst]
+    have hpm := pathMax_tail (w := w) hp
+    have hrt : restTotal s.mem e.states e.replicas 0 e.oldMeta = layerSamples s.mem e := by
+      rw [restTotal, layerSamples, replicaTotal, Finset.range_eq_Ico]
+    have key : ∀ P, P ≤ 2 * layerSamples s.mem e →
+        e.states * (2 * restTotal s.mem e.states e.replicas 0 e.oldMeta) + P ≤
+          destTime e s.mem := by
+      intro P hP
+      rw [hrt]
+      unfold destTime
+      have := destTime_bound e.states e.replicas e.gamma e.beta (layerSamples s.mem e)
+        (2 * layerSamples s.mem e) hp.replicas_eq le_rfl
+      nlinarith
+    exact key _ hpm.2
+
 end Cslib.Complexity.SharpNFA.Client
+
