@@ -39,12 +39,16 @@ environment, word-encoding and live-word conventions as the deterministic engine
 * `if` on a word comparison: `RealizesRand.branch`, located and staged as in the deterministic
   engine. Only the selected alternative's domain and grades are retained.
 * a call of a method with a local `RealizesRand` certificate, on live words:
-  `RealizesRand.reindex`. Arguments that are not live words are computed first.
+  `RealizesRand.reindex`. Arguments that are not live words are computed first; the staged
+  call is restated as the call by `pure_bind`, not by `rfl`, so that the kernel never unfolds
+  the method to compare them.
 * `randIterate step D n a`: `RealizesRand.iterateMax`, after computing the initial state and the
   fuel; the body runs over the whole environment and the loop state, and the domain (the body's
   domain at every state reached before the cutoff) and grades (`iterationMax`) are stated for the
   client's own loop `randIterate step D`. `randWhile G step D n a` is the iteration of its guarded
   body for the whole cutoff (`randWhile_eq_randIterate`), so its time counts the cutoff.
+* `realize … using I` proves the reached-state domain of a `randIterate` loop from an invariant
+  `I j b s'` indexed by the iterations done (`forall_reached_of_inv`, R1).
 * A recursive client with the iteration equations is first restated as `randIterate` with
   `realize [...] rewriting [h]`, `h` its equation with `randIterate` (proved by induction).
 
@@ -218,7 +222,7 @@ partial def realizeBodyR (ctx : Ctx) (env : Env) (d : Expr) (atoms : Array Expr)
       mkLambdaFVars #[r] (← mkAppM ``coinWord #[r])
     let pn ← mkAppOptM ``Pure.pure #[(← inferType body).appFn!, none, none, n]
     let rhs ← mkAppM ``Bind.bind #[pn, staged]
-    return ← realizeCongrR ctx env d rhs body output?
+    return ← realizeStagedR ctx env d rhs body output?
   -- a lifted deterministic client
   if let some m := liftRightArg? body then
     let out ← realizeProg (detCtx ctx) env (← mkLambdaFVars #[d] m) output?
@@ -264,11 +268,12 @@ partial def realizeBodyR (ctx : Ctx) (env : Env) (d : Expr) (atoms : Array Expr)
     Expected `bind`, `map`, `pure`, `OracleComp.liftRight` of a memory client, a coin\n\
     `coinWord n`, `if` on a word comparison, `randIterate` or `randWhile`."
 
-/-- Certify `rhs` and transport to `body`, which is definitionally equal to it. -/
-partial def realizeCongrR (ctx : Ctx) (env : Env) (d rhs body : Expr) (output? : Option Expr) :
+/-- Certify the staged client `rhs = pure a >>= f` and transport to `body = f a` by `pure_bind`
+(`pureBindEq`), not by `rfl`: the kernel would compare them by unfolding the callee (R15). -/
+partial def realizeStagedR (ctx : Ctx) (env : Env) (d rhs body : Expr) (output? : Option Expr) :
     TermElabM ROut := do
   let out ← realizeR ctx env (← mkLambdaFVars #[d] rhs) output?
-  let eq ← mkLambdaFVars #[d] (← mkExpectedTypeHint (← mkEqRefl rhs) (← mkEq rhs body))
+  let eq ← mkLambdaFVars #[d] (← pureBindEq rhs body)
   return { out with proof := ← mkAppM ``RealizesRand.congr #[out.proof, eq] }
 
 /-- Certify `bind m f`: the first client, then the continuation over the extended
@@ -339,7 +344,7 @@ partial def realizeIteR (ctx : Ctx) (env : Env) (d : Expr) (atoms : Array Expr) 
     let hc ← mkExpectedTypeHint (← mkEqRefl c) (← mkEq (canonical.getArg! 1) c)
     let eq ← mkAppOptM ``ite_cond_congr
       #[body.getArg! 0, canonical.getArg! 1, c, canonical.getArg! 2, inst, t, e, hc]
-    let eq ← mkExpectedTypeHint eq (← mkEq rhs body)
+    let eq ← mkEqTrans (← pureBindEq rhs canonical) eq
     let proof ← mkAppM ``RealizesRand.congr #[out.proof, ← mkLambdaFVars #[d] eq]
     return { out with proof }
   let out ← match output? with
@@ -467,7 +472,7 @@ partial def tryRandCall (ctx : Ctx) (env : Env) (d : Expr) (atoms : Array Expr) 
       mkLambdaFVars #[v] call
     let pv ← mkAppOptM ``Pure.pure #[M, none, none, arg]
     let rhs ← mkAppM ``Bind.bind #[pv, staged]
-    return some (← realizeCongrR ctx env d rhs body output?)
+    return some (← realizeStagedR ctx env d rhs body output?)
   return none
 
 end

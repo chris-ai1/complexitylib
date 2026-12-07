@@ -12,6 +12,8 @@ public import CslibFrontier.Computability.WordRAM.Realization.Reindex
 public import CslibFrontier.Computability.WordRAM.Realization.Consequence
 public import CslibFrontier.Computability.WordRAM.Realization.QueryPaid
 public meta import Mathlib.Tactic.FunProp.Theorems
+public import CslibFrontier.Tactic.ProductAtoms
+public import CslibFrontier.Computability.WordRAM.Realization.ProgFrame
 
 /-!
 # The `realize` tactic
@@ -38,7 +40,8 @@ unfolding definitions, with one rule per form:
   from the closure rules of `CslibFrontier.Computability.WordRAM.Glue`: projections, constants, and
   the exact- or standard-basis arithmetic and bitwise operations. Local `GlueComputable` facts
   and registered `fun_prop` certificates are reused before unfolding scalar functions, retaining
-  their domains and envelopes. Conditional values, natural minima/maxima and Boolean decisions
+  their domains and envelopes; other definitions in a value (`keys m`, `(Params.mk m r).keys`)
+  are unfolded to their bodies. Conditional values, natural minima/maxima and Boolean decisions
   are lifted to paid branches, including inside returned
   constructors; only the selected alternative contributes fit and definedness conditions.
 * the four memory queries: `Realizes.read`, `write`, `alloc` and `allocDirty`.
@@ -52,7 +55,9 @@ unfolding definitions, with one rule per form:
   before unfolding its implementation (across tuples, data structures, and finite word vectors).
   Non-live scalar coordinates inside composite arguments are staged individually by certified glue;
   other computed arguments fall back to whole-argument staging in the method's input encoding,
-  retaining the method's work. Definitions in a computed argument or returned value whose
+  retaining the method's work. A staged call `pure a >>= f` is restated as the call `f a` by
+  `pure_bind` (`pureBindEq`), so the kernel compares it with the client's call argument by
+  argument and never unfolds the method. Definitions in a computed argument or returned value whose
   bodies select by an `if` (`c.dest d`) are unfolded, and the selection is lifted to a paid
   branch (`unfoldSelections`, `liftArgumentIte?`).
 * `if` on natural `=`, `≠`, `<`, `≤`, `>` or `≥`, combined with `¬`, `∧` and `∨`:
@@ -71,6 +76,8 @@ unfolding definitions, with one rule per form:
   `a > b`, `a ≠ 0` (tested as `0 < a`), or `a + 1 ≤ b` (tested as `a < b`), with any decidability
   instance, over the live words and the state's words. An operand independent of the state is
   computed before the loop. The cutoff `n` is a ghost bound and is not computed.
+  A loop environment `D` that is not made of live words is computed once, before the loop
+  (`realize.stageLoopEnv`), as for `iterate`.
   The certificate is transported to the client's guard, step and `D` (`boundedWhile_congr`,
   `whileSafe_imp`), so the loop's domain is `whileSafe G step …` in the client's terms, under
   the loop's valid history (`Realizes.consequence_valid`), ready for `whileSafe_of_measure`.
@@ -79,10 +86,10 @@ Operands are located among the live words by definitional equality. An operand t
 live word is first computed by an inserted `pure`, preserving the program by a checked equality.
 
 Exact subtraction, division and remainder add their definedness conditions to the visible
-domain. The common glue envelope is the maximum of the primitive intermediates and the reused
-scalar certificates' envelopes; `realize` proves that it fits from the fit of the live words,
-from the domain, and from the fit of the values it
-cannot derive, which become the visible fit conditions. A value is derived when another fitting
+domain. The common glue envelope is the maximum (a balanced tree of `max`) of the primitive
+intermediates and the reused scalar certificates' envelopes; `realize` proves that it fits from
+the fit of the live words, from the domain, and from the fit of the values it cannot derive,
+which become the visible fit conditions. A value is derived when another fitting
 value dominates it, for example `a - b` and `b` by `a`, or the summands by a sum.
 
 Fixed glue and finite control work is absorbed (`Realizes.mono_mul`). Called methods retain
@@ -104,8 +111,11 @@ leaves the generated work's comparison with the requested budget under the same 
 Entry goals and `h` are stated in the normal form `projNf` (`realize.namedProjections`): `let`s
 and `match`es on tuples are reduced, projections of literals are reduced and the remaining ones
 are named projections (`d.1.2`, `e.replicas`), as user hypotheses are, so that `omega` sees the
-same atoms. `proj_nf at *` puts user hypotheses (such as those obtained by destructuring a domain
-defined with `let (a, b) := x`) in the same form.
+same atoms: unfolding a client's `match` yields raw projections, which print like the
+projection functions of user terms (`d.2.1`) but are different `omega` atoms (so are the costs
+`memoryCost (c (d.2.1, d.2.2)) s` of the randomized time grades built from them). `proj_nf at *`
+puts user hypotheses (such as those obtained by destructuring a domain defined with
+`let (a, b) := x`) in the same form.
 
 The refinements above are on by default; each is an option that can be switched off, for instance
 `set_option realize.clientLoopDomains false in`, to recover the earlier statement. Three further
@@ -129,6 +139,11 @@ Zero work and definitionally matching budgets close automatically. Local method 
 are tried in context order; the remaining rule selection follows the client syntax, without
 searching for bounds. An unsupported form is reported with its subterm.
 
+`realize [certificate₁, …] using I₁, …` then proves the loop domains, in order, from
+invariants `Iᵢ j a s` indexed by the number of iterations done (`realize_using`): an `iterate`
+domain by `iterationSafe_of_invariant`, a `randIterate` reached-state domain by
+`forall_reached_of_inv`, leaving the invariant at the start and its preservation.
+
 `realize [certificate₁, …]` first adds the supplied proof terms as local facts in list order,
 then runs the same tactic. Existing local certificates retain priority. Scalar theorem parameters
 are inferred from the call and must be fixed before the runtime inputs; varying scalar arguments
@@ -149,7 +164,11 @@ interpreter's run. The kernel checks, locally at each form, that the rule's stat
   `realize.queryPaidCalls`,
   `realize.namedProjections`, `realize.hoistBranchGoals`, `realize.closeNumerals`,
   `realize.closeFromDomain`.
-* `realize`: the tactic.
+* `realize`: the tactic; `realize_using`: loop domains from invariants.
+
+`omega_products` (`CslibFrontier.Tactic.ProductAtoms`, imported here) closes the fit and budget
+goals whose values are wide products of earlier words, on which `omega` alone exceeds the maximum
+recursion depth.
 -/
 
 public meta section
@@ -609,8 +628,20 @@ private partial def analyze (B : Expr) (atoms : Array Expr) (d e : Expr) : MetaM
     return .bin op e (← analyze B atoms d a) (← analyze B atoms d b)
   let e' ← whnfR e
   if e' != e then return ← analyze B atoms d e'
-  throwError "realize: cannot compute{indentExpr e}\nfrom the live words{indentD
-    (MessageData.joinSep (atoms.toList.map fun a => m!"{a}") ", ")}"
+  -- a definition (`keys m`, `(ArenaParams.mk …).keys`): its body (R16); recursive definitions
+  -- unfold to a recursor or `match`, which is reported below
+  let fail : MetaM GNode := throwError "realize: cannot compute{indentExpr e}\nfrom the live \
+    words{indentD (MessageData.joinSep (atoms.toList.map fun a => m!"{a}") ", ")}"
+  if let some c := e.getAppFn.constName? then
+    let env ← getEnv
+    unless isInstanceCore env c || env.isProjectionFn c do
+      if let some e' ← withTransparency .default (unfoldDefinition? e) then
+        let e' := e'.headBeta
+        if !(e'.find? fun s => s.isConstOf c).isSome then
+          -- an unsupported body is reported as the definition's application
+          if let some g ← tryBacktrack? (do return some (← analyze B atoms d e')) then
+            return g
+  fail
 
 /-- A glue node numbered in depth-first order, with its value over the word vector. -/
 private inductive ANode
@@ -785,22 +816,38 @@ private def natMax : MetaM Expr := do
   let nat := mkConst ``Nat
   mkAppOptM ``Max.max #[nat, ← mkAppOptM ``LinearOrder.toMax #[nat, none]]
 
-/-- `max n₀ (max n₁ … nₘ)` from position `i`. -/
-private partial def maxChain (maxFn : Expr) (vals : Array Expr) (i : Nat := 0) : Expr :=
-  if i + 1 ≥ vals.size then vals[i]! else mkApp2 maxFn vals[i]! (maxChain maxFn vals (i + 1))
+/-- The maximum of `vals[lo:hi]` (`lo < hi`) as a balanced tree of `max`: its depth is
+logarithmic in the number of values, so that the proofs about it stay within the recursion limit
+for wide glue (R16). -/
+private partial def maxTree (maxFn : Expr) (vals : Array Expr) (lo hi : Nat) : Expr :=
+  if hi ≤ lo + 1 then vals[lo]! else
+    let mid := (lo + hi) / 2
+    mkApp2 maxFn (maxTree maxFn vals lo mid) (maxTree maxFn vals mid hi)
 
-/-- `vals[pos] ≤ maxChain vals i`. -/
-private partial def memProof (maxFn : Expr) (vals : Array Expr) (pos : Nat) (i : Nat := 0) :
+/-- The maximum of all `vals` (nonempty). -/
+private def maxChain (maxFn : Expr) (vals : Array Expr) : Expr :=
+  maxTree maxFn vals 0 vals.size
+
+/-- `vals[pos] ≤ maxTree vals lo hi`, for `lo ≤ pos < hi`. -/
+private partial def memProof (maxFn : Expr) (vals : Array Expr) (pos : Nat) (lo : Nat := 0)
+    (hi : Nat := vals.size) : MetaM Expr := do
+  if hi ≤ lo + 1 then return ← mkAppM ``le_refl #[vals[lo]!]
+  let mid := (lo + hi) / 2
+  let left := maxTree maxFn vals lo mid
+  let right := maxTree maxFn vals mid hi
+  if pos < mid then
+    mkAppOptM ``le_max_of_le_left #[none, none, none, left, right,
+      ← memProof maxFn vals pos lo mid]
+  else
+    mkAppOptM ``le_max_of_le_right #[none, none, none, left, right,
+      ← memProof maxFn vals pos mid hi]
+
+/-- `Fits w (maxTree vals lo hi)` from the fit of every value. -/
+private partial def fitChain (fits : Array Expr) (lo : Nat := 0) (hi : Nat := fits.size) :
     MetaM Expr := do
-  if i + 1 ≥ vals.size then return ← mkAppM ``le_refl #[vals[i]!]
-  if pos == i then return ← mkAppM ``le_max_left #[vals[i]!, maxChain maxFn vals (i + 1)]
-  mkAppOptM ``le_max_of_le_right #[none, none, none, vals[i]!, none,
-    ← memProof maxFn vals pos (i + 1)]
-
-/-- `Fits w (maxChain vals i)` from the fit of every value. -/
-private partial def fitChain (fits : Array Expr) (i : Nat := 0) : MetaM Expr := do
-  if i + 1 ≥ fits.size then return fits[i]!
-  mkAppM ``max_lt #[fits[i]!, ← fitChain fits (i + 1)]
+  if hi ≤ lo + 1 then return fits[lo]!
+  let mid := (lo + hi) / 2
+  mkAppM ``max_lt #[← fitChain fits lo mid, ← fitChain fits mid hi]
 
 /-- `∀ i, GlueComputable B (fun v => ![f₀ v, …] i) P bound` from the coordinate certificates. -/
 private partial def vecCoords (B kE P bound v : Expr) (vals proofs : Array Expr) (j : Nat) :
@@ -995,6 +1042,43 @@ def bindPureAny (a cont : Expr) : MetaM Expr := do
   let prog := mkConst ``Memory.Prog
   let pa ← mkAppOptM ``Pure.pure #[prog, none, ← inferType a, a]
   mkAppOptM ``Bind.bind #[prog, none, none, none, pa, cont]
+
+/-- A proof of `lhs = rhs`, for `lhs` of the form `pure a >>= f` and `rhs` its reduct `f a`, by
+`pure_bind`. Unlike `rfl`, it does not let the kernel compare a staged call `pure a >>= f` with
+the call `f a` by unfolding the callee, whose definitional height is unbounded (R15). Falls back
+to `rfl` when the monad has no `LawfulMonad` instance. -/
+def pureBindEq (lhs rhs : Expr) : MetaM Expr := do
+  let fallback : MetaM Expr := do mkExpectedTypeHint (← mkEqRefl lhs) (← mkEq lhs rhs)
+  let c ← mkConstWithFreshMVarLevels ``pure_bind
+  let (xs, _, ty) ← forallMetaTelescope (← inferType c)
+  let some (_, l, _) := ty.eq? | return ← fallback
+  -- the monad and its instances first, then the left side only: the right side `?f ?x` is then
+  -- `f a`, not a higher-order unification problem
+  let lhsTy ← whnfR (← inferType lhs)
+  unless lhsTy.isApp && (← isDefEq xs[0]! lhsTy.appFn!) do return ← fallback
+  for x in xs do
+    if !(← x.mvarId!.isAssigned) then
+      let xTy ← instantiateMVars (← inferType x)
+      if (← isClass? xTy).isSome then
+        let some inst ← synthInstance? xTy | return ← fallback
+        x.mvarId!.assign inst
+  unless ← isDefEq l lhs do return ← fallback
+  mkExpectedTypeHint (← instantiateMVars (mkAppN c xs)) (← mkEq lhs rhs)
+
+/-- Restate a certificate for the staged client `fun d => pure v >>= f d` for the client
+`fun d => f d v`, by `pure_bind` (`congr` is the judgment's congruence rule). A certificate whose
+client is not of this form is returned unchanged. -/
+def contractStaged (congr : Name) (proof : Expr) : MetaM Expr := do
+  let ty ← instantiateMVars (← inferType proof)
+  let p := ty.getArg! 5
+  let .forallE _ δ _ _ ← whnf (← inferType p) | return proof
+  withLocalDeclD `d δ fun d => do
+    let lhs ← Core.betaReduce (p.beta #[d])
+    let some (_, m, f) := bindArgs? lhs | return proof
+    let some a := pureArg? m | return proof
+    let rhs ← Core.betaReduce (f.beta #[a])
+    let eq ← mkLambdaFVars #[d] (← pureBindEq lhs rhs)
+    mkAppM congr #[proof, eq]
 
 /-- A loop environment `D` some of whose encoded words are not live, together with
 `pure D >>= fun e => loop e`, which computes it once before the loop. `none` when every word of
@@ -1491,6 +1575,7 @@ private def bindPureOut (comb : Combinators) (d val : Expr) (hVal hCont : Out) :
       let pair ← mkAppM ``Prod.mk #[d, val]
       mkLambdaFVars #[w, d, s] (mkAnd (hVal.safe.beta #[w, d, s])
         (← reduceProjections (hCont.safe.beta #[w, pair, s])))
+  let proof ← contractStaged comb.congr proof
   return { proof, output := hCont.output, safe, work := ← certificateWork comb proof }
 
 /-- Contract `(p.1, p.2)` to `p`, innermost first, so that a tuple of projections of one value is
@@ -2181,7 +2266,8 @@ private partial def realizeBody (ctx : Ctx) (env : Env) (d : Expr) (atoms : Arra
       let hc ← mkExpectedTypeHint (← mkEqRefl c) (← mkEq (canonical.getArg! 1) c)
       let eq ← mkLambdaFVars #[d] (← mkAppOptM ``ite_cond_congr
         #[body.getArg! 0, canonical.getArg! 1, c, canonical.getArg! 2, inst, t, e, hc])
-      return { out with proof := ← mkAppM ctx.comb.congr #[out.proof, eq] }
+      let proof ← contractStaged ctx.comb.congr out.proof
+      return { out with proof := ← mkAppM ctx.comb.congr #[proof, eq] }
     let out ← output?.getDM (encodingOf (← resultType body))
     let hp ← realizeProg ctx env (← mkLambdaFVars #[d] t) (some out)
     let hn ← realizeProg ctx env (← mkLambdaFVars #[d] e) (some out)
@@ -2421,6 +2507,12 @@ private partial def realizeWhile (ctx : Ctx) (env : Env) (d : Expr) (atoms : Arr
   let args := body.getAppArgs
   let (Δ, σ, G, inst, step, D, n, a) :=
     (args[0]!, args[1]!, args[2]!, args[3]!, args[4]!, args[5]!, args[6]!, args[7]!)
+  -- As for `iterate`: a loop environment not made of live words is computed once, before the
+  -- loop, `boundedWhile G step D n a = pure D >>= fun e => boundedWhile G step e n a`.
+  if (← realizeOption realize.stageLoopEnv) && D != d && !D.hasLooseBVars then
+    if let some stage ← stageLoopEnv? atoms D fun e =>
+        pure (mkAppN body.getAppFn (args.set! 5 e)) then
+      return ← realizeBody ctx env d atoms stage output?
   let out ← output?.getDM (encodingOf σ)
   let l ← encodingWidth out
   let k := env.k
@@ -2805,6 +2897,55 @@ macro_rules
     for certificate in certificates.getElems.reverse do
       script ← `(tactic| (have hcert := $certificate; $script))
     return script
+
+/-- `realize_using I₁, …` proves loop domains left by `realize` from invariants indexed by the
+number of iterations done: for each `Iᵢ` in turn, the first remaining goal that is the domain of
+a `randIterate` loop (`∀ j < n, ∀ b s', (b, s') ∈ (run (randIterate …) s).support → P b s'`) or
+of an `iterate` loop (`iterationSafe body safe w d n a s`) is reduced by
+`forall_reached_of_inv Iᵢ` (respectively `iterationSafe_of_invariant Iᵢ`) to the invariant at the
+start, its preservation by the body, and (for `randIterate`) the domain from the invariant. -/
+scoped syntax "realize_using " term,+ : tactic
+
+open Lean Elab Tactic in
+elab_rules : tactic
+  | `(tactic| realize_using $invs,*) => do
+    for inv in invs.getElems do
+      let gs ← getGoals
+      let mut done := false
+      for g in gs do
+        let attempt (tac : TacticM Unit) : TacticM Bool := do
+          let saved ← saveState
+          try
+            setGoals [g]
+            withoutRecover tac
+            let new ← getGoals
+            setGoals (gs.flatMap fun g' => if g' == g then new else [g'])
+            return true
+          catch _ =>
+            saved.restore
+            return false
+        -- by name: `RandomValid` is imported by the randomized entry, not here
+        let reached := mkIdent `Cslib.WordRAM.Realization.forall_reached_of_inv
+        if ← attempt (evalTactic (← `(tactic| refine $reached $inv _ ?_ ?_ ?_))) then
+          done := true
+          break
+        if (← instantiateMVars (← g.getType)).isAppOf ``Cslib.WordRAM.Realization.iterationSafe then
+          if ← attempt (evalTactic (← `(tactic|
+              refine Cslib.WordRAM.Realization.iterationSafe_of_invariant $inv ?_ ?_))) then
+            done := true
+            break
+      unless done do
+        throwError "realize: no loop domain left that the invariant{indentD inv} proves"
+
+/-- `realize [c₁, …] using I₁, …` runs `realize [c₁, …]`, then `realize_using I₁, …`: the loop
+domains, in order, from the invariants `Iᵢ : ℕ → σ → Memory.State → Prop` (iterations done,
+state, memory), which may mention the entry variables `w d s`. -/
+scoped syntax "realize" (" [" term,* "]")? " using " term,+ : tactic
+
+macro_rules
+  | `(tactic| realize $[[$certificates,*]]? using $invs,*) => do
+    let certificates := certificates.map (·.getElems) |>.getD #[]
+    `(tactic| (realize [$certificates,*]; realize_using $invs,*))
 
 /-- `realize [c₁, …] rewriting [r₁, …]` first rewrites the client, under its environment binder,
 with `simp only [r₁, …]`, and then runs `realize [c₁, …]`; the certificate list may be omitted.
