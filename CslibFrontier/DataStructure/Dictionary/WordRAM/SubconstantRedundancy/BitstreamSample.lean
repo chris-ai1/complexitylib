@@ -33,8 +33,8 @@ and 5.5, `arXiv:2310.20536v1`). Builds two composable layers directly over `Bits
    (`extractBits_congr_mem`, `extractBits_writeBitsAt_of_disjoint`).
 2. **Uniform bitstream sampler**: compiles `sampleBitsLoopGenProg` to parameter-free
    (`¬ReadsWidth`) randomized Word-RAM code certified via `RealizesRand .exact`
-   (`realizesRand_sampleBitsLoopGen` certified by the randomized `realize`), proving that drawing `B`
-   independent uniform bits into `[bitOff, bitOff + B)` induces
+   (`realizesRand_sampleBitsLoopGen`, certified by the randomized `realize`), proving that
+   drawing `B` independent uniform bits into `[bitOff, bitOff + B)` induces
    `PMF.uniformOfFintype (Fin B → Fin 2)` on `extractBits` (`sampleBitsLoop_law`) while preserving
    every word outside the bitstream and every bit outside `[bitOff, bitOff + B)`
    (`sampleBitsLoop_support`, `sampleBitsLoop_extractBits_of_disjoint`).
