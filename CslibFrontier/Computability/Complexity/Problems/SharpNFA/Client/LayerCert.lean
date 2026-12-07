@@ -234,23 +234,6 @@ def coreStepBranch : CoreEnv × (ℕ × ℕ × ℕ × ℕ) → Rand (ℕ × ℕ 
           (count, tot, ok))
     Pure.pure (d + 1, r.1, r.2.1, r.2.2)
 
-theorem coreStepBranch_eq (x : CoreEnv × (ℕ × ℕ × ℕ × ℕ)) : coreStepBranch x = coreStep x := by
-  obtain ⟨c, d, count, tot, ok⟩ := x
-  simp only [coreStepBranch, coreStep, CoreEnv.dest, CoreEnv.destAt, CoreEnv.oldCopy,
-    CoreEnv.newCopy]
-  rcases Nat.eq_zero_or_pos d with rfl | hd
-  · simp
-  · rcases Nat.mod_two_eq_zero_or_one d with h | h
-    · have h' : (d - 1) % 2 = 1 := by omega
-      simp [hd.ne', h, h']
-    · have h' : (d - 1) % 2 = 0 := by omega
-      simp [hd.ne', h, h']
-
-/-- The domain of a step of the core loop: the layer's, and room for the depth. -/
-def CoreStepFits (w : ℕ) (x : CoreEnv × (ℕ × ℕ × ℕ × ℕ)) (s : Memory.State) : Prop :=
-  Fits w (x.2.1 + 1) ∧ Fits w (x.1.live + x.1.states * x.2.1) ∧
-    LayerFits w ((x.1.dest x.2.1, (x.1.oldCopy x.2.1).1, x.1.cap), x.2.2) s
-
 theorem coreEnv_dest_cases (c : CoreEnv) (d : ℕ) :
     (d = 0 ∧ c.dest d = c.destAt d c.initMeta c.initRates c.cacheA c.metaA c.ratesA ∧
         (c.oldCopy d).1 = c.initCache) ∨
@@ -266,6 +249,16 @@ theorem coreEnv_dest_cases (c : CoreEnv) (d : ℕ) :
       simp [hd.ne', h, h']
     · have h' : (d - 1) % 2 = 0 := by omega
       simp [hd.ne', h, h']
+
+theorem coreStepBranch_eq (x : CoreEnv × (ℕ × ℕ × ℕ × ℕ)) : coreStepBranch x = coreStep x := by
+  obtain ⟨c, d, count, tot, ok⟩ := x
+  rcases coreEnv_dest_cases c d with ⟨h1, h2, h3⟩ | ⟨h1, h1', h2, h3⟩ | ⟨h1, h1', h2, h3⟩ <;>
+    simp only [coreStepBranch, coreStep, h2, h3] <;> simp [*]
+
+/-- The domain of a step of the core loop: the layer's, and room for the depth. -/
+def CoreStepFits (w : ℕ) (x : CoreEnv × (ℕ × ℕ × ℕ × ℕ)) (s : Memory.State) : Prop :=
+  Fits w (x.2.1 + 1) ∧ Fits w (x.1.live + x.1.states * x.2.1) ∧
+    LayerFits w ((x.1.dest x.2.1, (x.1.oldCopy x.2.1).1, x.1.cap), x.2.2) s
 
 theorem layerFits_of_dest {w : ℕ} {c : CoreEnv} {d O : ℕ} {D : DestEnv} {y : ℕ × ℕ × ℕ}
     {s : Memory.State} (h : LayerFits w ((c.dest d, (c.oldCopy d).1, c.cap), y) s)
