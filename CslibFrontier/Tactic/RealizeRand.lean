@@ -63,8 +63,9 @@ leaves, combined by sums, `pathMax`, `Finset.sup` over coin ranges, `if`, and
 
 After composition, `realize` introduces `w d s hwords hmem hv h`: the width, the environment,
 the memory, the input fits, memory well-formedness, the client's admissibility
-(`DemonicValid`) and the goal's domain. It splits the generated domain into goals, presented with
-the same `realize.*` options as the deterministic entry (`realize.tidy`), then leaves
+(`DemonicValid`) and the goal's domain. It splits the generated domain into goals, stated with
+named projections of the environment, and presented with the same `realize.*` options as the
+deterministic entry (`realize.tidy`), then leaves
 the comparison of the generated time and `rand` budget with the requested ones (closed when
 they agree definitionally).
 
@@ -500,10 +501,9 @@ def elabRealizeRand : TacticM Unit := withMainContext do
   -- `if` once, named projections, and conditions closed by numerals or by the domain `h`
   let hoist ← realizeOption realize.hoistBranchGoals
   let domain ← (← getGoals).flatMapM fun g => liftMetaM (splitDomain g hoist)
-  let domain ← if ← realizeOption realize.namedProjections then
-      domain.mapM fun g => g.withContext do
-        g.replaceTargetDefEq (← etaContractStructures (← instantiateMVars (← g.getType)))
-    else pure domain
+  -- named projections are always on here, as in the first version of this entry
+  let domain ← domain.mapM fun g => g.withContext do
+    g.replaceTargetDefEq (← etaContractStructures (← instantiateMVars (← g.getType)))
   -- with `realize.closeNumerals`, a support-quantified condition `∀ a s', … → True` (a
   -- continuation without a domain) is closed
   let closeTrivial ← realizeOption realize.closeNumerals
