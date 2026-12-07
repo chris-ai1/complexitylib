@@ -330,6 +330,18 @@ def encodingWidth (enc : Expr) : MetaM Nat := do
     | throwError "realize: the encoding width is not a numeral in{indentExpr ty}"
   return l
 
+/-- State structure projections as raw projections (`Prod.fst x` as `x.1`), so that live words
+and operands compare syntactically whichever way their projections were built. -/
+def projNormal (e : Expr) : MetaM Expr := do
+  let env ← getEnv
+  Meta.transform e (post := fun sub => do
+    if let some fn := sub.getAppFn.constName? then
+      if let some info := env.getProjectionFnInfo? fn then
+        if !info.fromClass && sub.getAppNumArgs == info.numParams + 1 then
+          if let some (.ctorInfo ci) := env.find? info.ctorName then
+            return .done (.proj ci.induct info.i sub.appArg!)
+    return .continue)
+
 /-- The atoms of `enc x`, for `x` an expression in the environment variable. -/
 partial def encodingAtoms (enc x : Expr) (l : Nat) : MetaM (Array Expr) := do
   -- A pair encoding `(e₁.prodMap e₂).trans (Fin.appendEquiv l₁ l₂).toEmbedding` (the pair
@@ -356,8 +368,8 @@ partial def encodingAtoms (enc x : Expr) (l : Nat) : MetaM (Array Expr) := do
           let l₁ ← encodingWidth e₁
           let l₂ ← encodingWidth e₂
           unless l₁ + l₂ == l do return none
-          let a₁ ← encodingAtoms e₁ (← mkAppM ``Prod.fst #[x]) l₁
-          let a₂ ← encodingAtoms e₂ (← mkAppM ``Prod.snd #[x]) l₂
+          let a₁ ← encodingAtoms e₁ (← whnf (← mkAppM ``Prod.fst #[x])) l₁
+          let a₂ ← encodingAtoms e₂ (← whnf (← mkAppM ``Prod.snd #[x])) l₂
           return some (a₁ ++ a₂)) then
         return r
   (Array.range l).mapM fun j => do
@@ -368,18 +380,16 @@ themselves in weak-head normal form, and otherwise by definitional equality. -/
 def findAtom (atoms : Array Expr) (e : Expr) : MetaM (Option Nat) := do
   let e' ← whnf e
   if let some i := atoms.findIdx? (· == e') then return some i
-  -- Only atoms of the same shape are compared by unification: a projection with projections of
-  -- the same field, an application with applications of the same head. Failed unifications
-  -- against every word of a wide environment are what is expensive.
-  let sameShape (a : Expr) : Bool :=
-    match e', a with
-    | .proj s i _, .proj s' i' _ => s == s' && i == i'
-    | .proj .., _ | _, .proj .. => false
-    | _, _ => e'.getAppFn.constName? == a.getAppFn.constName? || e'.getAppFn.isFVar ||
-        a.getAppFn.isFVar || e'.getAppFn.isMVar
+  -- A projection is first compared with the projections of the same field only, whose bases are
+  -- unified under reducible transparency: failed unifications against every word of a wide
+  -- environment are what is expensive. Everything else falls back to unification.
+  if let .proj s i b := e' then
+    for h : j in [0:atoms.size] do
+      if let .proj s' i' b' := atoms[j] then
+        if s == s' && i == i' then
+          if ← withNewMCtxDepth (withReducible (isDefEq b b')) then return some j
   for h : i in [0:atoms.size] do
-    if sameShape atoms[i] then
-      if ← withNewMCtxDepth (isDefEq e' atoms[i]) then return some i
+    if ← withNewMCtxDepth (isDefEq e' atoms[i]) then return some i
   return none
 
 /-- Extract field `idx` when `target` is a full application of constructor `ctorName`. -/
