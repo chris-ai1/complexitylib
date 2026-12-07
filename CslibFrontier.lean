@@ -11202,6 +11202,7 @@ public import CslibFrontier.Computability.CostedIR.Core
 public import CslibFrontier.Foundations.Data.Nat.Log
 public import CslibFrontier.Computability.BlumComplexity.Cancellation
 public import CslibFrontier.Algorithms.WordRAM.OddCycleTransversal.CompressProg
+public import CslibFrontier.Computability.Complexity.Problems.SharpNFA.Client.Key
 public import CslibFrontier.Computability.Circuit.Frontier.TensorNetwork.TruncatedEntry
 public import CslibFrontier.Computability.Complexity.Classes.LogSpace.LayeredReachability
 public import CslibFrontier.Algorithms.WordRAM.ThreeSum.ChanHe.TraversalEmission
