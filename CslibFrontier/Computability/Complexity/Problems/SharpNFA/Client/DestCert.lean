@@ -47,7 +47,6 @@ theorem realizes_destStageStep :
     obtain ⟨⟨e, R, rates, bankMeta, sm⟩, ⟨r, c⟩⟩ := d
     obtain ⟨h1, h2, h3⟩ := h
     dsimp only at *
-  · exact h1
   · intro a s' hs
     have happ := appended_stageReplica (fun i hi => (h1.2.2.2.1 i hi).2.1) hs
     exact ⟨h2.of_le (by omega), ⟨h2, happ.1⟩, h3⟩
@@ -152,9 +151,7 @@ theorem realizes_destFinishStep :
     obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9⟩ := h
     dsimp only at *
   · exact h1.of_le (by omega)
-  · exact h1
   · exact h2.2.2.2.2.of_le (by have := h2.1; omega)
-  · exact h2
   · intro a s' hs
     obtain ⟨hle, hcf⟩ := copyFits_of_finishSlice h' hs
     exact ⟨hcf, ⟨h8.of_le (by omega), h8.of_le (by omega)⟩, ⟨h8, h8.of_le (by omega)⟩, h9,
