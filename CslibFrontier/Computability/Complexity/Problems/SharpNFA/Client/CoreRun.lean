@@ -298,6 +298,8 @@ theorem coreRun_refines (x : Instance) (params : SamplerParameters) (w : ℕ) (s
     (hprod : Fits w ((c.beta + 2 * c.cap) ^ (2 * x.length))) (hcapf : Fits w (3 * c.cap + 1)) :
     Refines w (coreRun (c, x.length, x.start.val, x.accept.val, scratch)) s
       (runCachedCoreRate x params) fun o out => decodeCoreRate out.1 = o ∧
+        (out.1.1 ≠ 0 → 0 < out.1.2.1 ∧ out.1.2.1 ≤ out.1.2.2 ∧
+          out.1.2.2 ≤ (c.beta + 2 * c.cap) ^ x.length) ∧
         out.2.frontier = s.frontier ∧ ∀ a < c.live, out.2.mem a = s.mem a := by
   have hpos : 0 < x.states := x.start.pos
   have hRm : x.states ≤ x.states * (x.length + 1) := Nat.le_mul_of_pos_right _ (by omega)
@@ -400,7 +402,8 @@ theorem coreRun_refines (x : Instance) (params : SamplerParameters) (w : ℕ) (s
     | none =>
       obtain ⟨-, rfl, htf3, hlow⟩ := hrel
       simp only [ite_true, Function.comp_apply]
-      exact Refines.pure ⟨rfl, htf3.trans hf2', fun a ha => (hlow a ha).trans (h21 a ha)⟩
+      exact Refines.pure ⟨rfl, fun h => absurd rfl h, htf3.trans hf2',
+        fun a ha => (hlow a ha).trans (h21 a ha)⟩
     | some cur =>
       obtain ⟨-, rfl, -, -, htf3, hlow, hbank⟩ := hrel
       simp only [one_ne_zero, ite_false, Function.comp_apply]
@@ -413,13 +416,14 @@ theorem coreRun_refines (x : Instance) (params : SamplerParameters) (w : ℕ) (s
         ⟨(by rw [htf3, hf2']; omega :
           (c.oldCopy x.length).2.2 + 2 * x.accept.val + 1 < t3.frontier), trivial⟩ ?_
       rw [clientResult_read, clientState_read]
-      refine Refines.pure ⟨?_, htf3.trans hf2', fun a ha => (hlow a ha).trans (h21 a ha)⟩
+      refine Refines.pure ⟨?_, fun _ => hbank.rates _ ha, htf3.trans hf2',
+        fun a ha => (hlow a ha).trans (h21 a ha)⟩
       simp only [decodeCoreRate, one_ne_zero, ite_false, Option.map_some]
       rw [← hbank.decode, decodeBanks_rate x _ _ _ _ x.accept.isLt, storedRate]
   · have h0 : t1.mem (c.live + x.states * x.length + x.accept.val) = 0 := by
       by_contra h
       exact hreach (by rw [← hacc]; simpa using h)
     rw [ite_eq_left h0, runCachedCoreRate_of_not_live x params (by simpa using hreach)]
-    exact Refines.pure ⟨rfl, hf1, h1s⟩
+    exact Refines.pure ⟨rfl, fun h => absurd rfl h, hf1, h1s⟩
 
 end Cslib.Complexity.SharpNFA.Client
