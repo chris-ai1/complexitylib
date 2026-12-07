@@ -451,13 +451,13 @@ theorem inputFits_init {x : Instance} {p t w : ℕ} (hw : countNFAWidth x p t �
 theorem iterationSafe_clog {w X : ℕ} {δ : Type} {d : δ} {body : δ × (ℕ × ℕ) → Memory.Prog (ℕ × ℕ)}
     {safe : ℕ → δ × (ℕ × ℕ) → Memory.State → Prop}
     (hbody : ∀ a, body (d, a) = clogStep (X, a)) (s : Memory.State) (hX : Fits w (2 * X + 1))
-    (hs : ∀ a t, (Fits w X ∧ if a.2 < X then Fits w (a.1 + 1) ∧ Fits w (2 * a.2) else True) →
+    (hs : ∀ a t, (if a.2 < X then Fits w (a.1 + 1) ∧ Fits w (2 * a.2) else True) →
       safe w (d, a) t) :
     iterationSafe body safe w d X (0, 1) s := by
   refine iterationSafe_of_invariant (fun j a t => a = (clogF X)^[j] (0, 1) ∧ t = s) ⟨rfl, rfl⟩
     fun j hj a t ⟨ha, ht⟩ => ?_
   rw [hbody, clogStep_eq]
-  refine ⟨hs _ _ ⟨hX.of_le (by omega), ?_⟩, ?_, ?_⟩
+  refine ⟨hs _ _ ?_, ?_, ?_⟩
   · rw [ha, clogF_iterate]
     dsimp only
     split_ifs with h
@@ -611,7 +611,7 @@ theorem realizes_countNFAClient :
   all_goals
     try first
       | (refine iterationSafe_clog (X := 16 * (1 + x.length * x.states)) (fun _ => ?_) _
-            (F _ hX) fun _ _ h => ⟨⟨h.1, F _ hX1⟩, h.2⟩
+            (F _ hX) fun _ _ h => h
          rfl)
       | exact ⟨x, p, t, by simp only [keyWords, hB, hG, hC], rfl, hn, hw⟩
       | (simp only [topTime, topWords, iterationWork_zero, e1, e2, e3, e4, e5, e6]; omega)
