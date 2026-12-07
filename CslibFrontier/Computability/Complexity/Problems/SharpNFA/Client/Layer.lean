@@ -158,7 +158,7 @@ theorem stageReplica_law (x : Instance) (w : ℕ) (s : Memory.State) (prior : Ra
     (hbanks : ∀ i < x.states,
       s.mem (bankMeta + 2 * (R * i + r)) + s.mem (bankMeta + 2 * (R * i + r) + 1) ≤ count)
     (hstage : wit + x.states * (2 * count) ≤ stage) :
-    (runAt w (stageReplica ⟨x.states, j.val, wit, stage, pn, pd⟩ R r rates bankMeta c) s).map
+    (runAt w (stageReplica (⟨x.states, j.val, wit, stage, pn, pd⟩, R, r, rates, bankMeta, c)) s).map
         (stagedRows x wit stage c) =
       ProbComp.eval (normalize prior.value
         (cachedStateCandidates x (decodeBanks x R s.mem cache bankMeta rates) j r)) := by
@@ -180,7 +180,7 @@ theorem finishSlice_law (x : Instance) (w : ℕ) (s : Memory.State) (next prior 
     {src len out wit count c : ℕ} (hsrc : src + len ≤ out)
     (hslice : ∀ k < len, s.mem (src + k) < 2 * count)
     (hout : wit + x.states * (2 * count) ≤ out) :
-    (runAt w (finishSlice src len out next.num next.den prior.num prior.den c) s).map
+    (runAt w (finishSlice (src, len, out, next.num, next.den, prior.num, prior.den, c)) s).map
         (stagedRows x wit out c) =
       ProbComp.eval (normalize next.value
         (((List.range len).map fun k => tagRow x s.mem wit (s.mem (src + k))).map
