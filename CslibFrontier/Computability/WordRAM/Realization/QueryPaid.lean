@@ -22,7 +22,6 @@ local `1 ≤ memoryCost` facts for certified sub-calls.
 
 * `one_le_memoryCost_lift`, `one_le_memoryCost_bind_left`, `one_le_memoryCost_bind_right`,
   `one_le_memoryCost_ite`, `one_le_memoryCost_map`: the structural rules.
-* `memoryCost_ite`: the memory charge of a conditional is that of the selected branch.
 
 The rules are original infrastructure over `memoryCost`.
 -/
@@ -65,11 +64,5 @@ theorem one_le_memoryCost_ite {c : Prop} [Decidable c] {p q : Memory.Prog α} {s
 theorem one_le_memoryCost_map {f : α → β} {p : Memory.Prog α} {s : Memory.State}
     (h : 1 ≤ memoryCost p s) : 1 ≤ memoryCost (f <$> p) s := by
   rwa [memoryCost_map]
-
-/-- The memory charge of a conditional is that of the selected branch. -/
-@[client_simps] theorem memoryCost_ite {c : Prop} [Decidable c] (p q : Memory.Prog α)
-    (s : Memory.State) :
-    memoryCost (if c then p else q) s = if c then memoryCost p s else memoryCost q s := by
-  split <;> rfl
 
 end Cslib.WordRAM.Realization
