@@ -6194,6 +6194,7 @@ public import CslibFrontier.Foundations.Quantum.POVM.DirectSum
 public import CslibFrontier.Computability.Complexity.Classes.BQP.Counting
 public import CslibFrontier.Crypto.Computational.Encryption.IdentityBased.Concrete
 public import CslibFrontier.DataStructure.AdjacencyList.Spec
+public import CslibFrontier.Computability.Complexity.Problems.SharpNFA.Client.CoreRun
 public import CslibFrontier.Computability.Machines.Turing.MultiTape.Complexity.LogSpace.NondeterministicQueryMachine.CountingView
 public import CslibFrontier.Algorithms.Lean.Query.MinimumSpanningForest.Certificate.Instance
 public import CslibFrontier.Crypto.Computational.DiffieHellman.ListCDH
