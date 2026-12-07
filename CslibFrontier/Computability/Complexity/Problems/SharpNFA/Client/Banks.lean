@@ -637,8 +637,8 @@ def copyRetained : (ℕ × ℕ × ℕ × ℕ × ℕ) × ℕ → Memory.Prog ℕ
 this order, and the tag names a witness row. -/
 def CopyStepFits (w : ℕ) : (ℕ × ℕ × ℕ × ℕ × ℕ) × ℕ → Memory.State → Prop
   | ((m, wit, src, cache, first), k), s =>
-    wit + m * s.mem (src + k) + m ≤ src ∧ src + k < cache ∧
-      cache + m * (first + k + 1) ≤ s.frontier ∧ Fits w s.frontier ∧ Fits w (first + k + 1)
+    cache + m * (first + k + 1) ≤ wit ∧ wit + m * s.mem (src + k) + m ≤ src ∧
+      src + k < s.frontier ∧ Fits w s.frontier ∧ Fits w (first + k + 1)
 
 theorem realizes_copyStep :
     Realizes .exact copyStep WordEncoding.encode WordEncoding.encode CopyStepFits
@@ -659,8 +659,8 @@ theorem realizes_copyStep :
 /-- The precondition of `copyRetained`. -/
 def CopyFits (w : ℕ) : (ℕ × ℕ × ℕ × ℕ × ℕ) × ℕ → Memory.State → Prop
   | ((m, wit, src, cache, first), len), s =>
-    (∀ k < len, wit + m * s.mem (src + k) + m ≤ src) ∧ src + len ≤ cache ∧
-      cache + m * (first + len) ≤ s.frontier ∧ Fits w (first + len)
+    cache + m * (first + len) ≤ wit ∧ (∀ k < len, wit + m * s.mem (src + k) + m ≤ src) ∧
+      src + len ≤ s.frontier ∧ Fits w (first + len)
 
 /-- Copying costs `3 * m + 1` operations per retained tag and changes only the new rows. -/
 theorem copyRetained_spec {w m wit src cache first len : ℕ} {s : Memory.State}
@@ -671,7 +671,7 @@ theorem copyRetained_spec {w m wit src cache first len : ℕ} {s : Memory.State}
         r = len ∧ t.frontier = s.frontier ∧ ∀ k < len, ∀ j < m,
           t.mem (cache + m * (first + k) + j) =
             if s.mem (wit + m * s.mem (src + k) + j) = 0 then 0 else 1 := by
-  obtain ⟨h1, h2, h3, h4⟩ := h
+  obtain ⟨h2, h1, h3, h4⟩ := h
   refine Memory.FramedTriple.iterate (a₀ := 0) (fun k (a : ℕ) t => k ≤ len ∧ a = k ∧
       t.frontier = s.frontier ∧ ∀ k' < k, ∀ j < m, t.mem (cache + m * (first + k') + j) =
         if s.mem (wit + m * s.mem (src + k') + j) = 0 then 0 else 1)
@@ -681,11 +681,12 @@ theorem copyRetained_spec {w m wit src cache first len : ℕ} {s : Memory.State}
   have hfa : m * (first + a + 1) ≤ m * (first + len) := Nat.mul_le_mul_left _ (by omega)
   have hfa1 : m * (first + a + 1) = m * (first + a) + m := by ring
   have hfirst : m * first ≤ m * (first + a) := Nat.mul_le_mul_left _ (by omega)
-  have hsame : ∀ c < cache + m * first, t.mem c = s.mem c := fun c hc =>
-    hmod.mem_eq_of_not_mem (by omega) (by simp only [Set.mem_Ico]; omega)
-  have htag : t.mem (src + a) = s.mem (src + a) := hsame _ (by omega)
+  have hsame : ∀ c, cache + m * (first + len) ≤ c → c < s.frontier → t.mem c = s.mem c :=
+    fun c hc hc' => hmod.mem_eq_of_not_mem hc' (by simp only [Set.mem_Ico]; omega)
   have hw := h1 a hk
-  refine ⟨⟨by rw [htag]; exact hw, by omega, by omega, htf ▸ hfront, h4.of_le (by omega)⟩, ?_⟩
+  have htag : t.mem (src + a) = s.mem (src + a) := hsame _ (by omega) (by omega)
+  have hmf : cache + m * (first + len) ≤ s.frontier := by omega
+  refine ⟨⟨by omega, by rw [htag]; exact hw, by omega, htf ▸ hfront, h4.of_le (by omega)⟩, ?_⟩
   refine (?_ : Memory.FramedTriple w t _ (3 * m + 0 + 1)
     (Set.Ico (cache + m * first) (cache + m * (first + len))) _).mono (by omega) fun _ _ h => h
   dsimp only [copyStep]
@@ -705,7 +706,7 @@ theorem copyRetained_spec {w m wit src cache first len : ℕ} {s : Memory.State}
     have hk1 : m * (first + k' + 1) = m * (first + k') + m := by ring
     rw [hm.mem_eq_of_not_mem (by omega) (by simp only [Set.mem_Ico]; omega)]
     exact hset k' hk' j hj
-  · rw [hw' j hj, hsame _ (by have := h1 k' hk; omega)]
+  · rw [hw' j hj, hsame _ (by omega) (by have := h1 k' hk; omega)]
     exact if_congr and_self_iff rfl rfl
 
 theorem realizes_copyRetained :
