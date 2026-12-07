@@ -135,4 +135,20 @@ example : ∃ r C : ℕ, ∃ prog : Program .standard r, ¬prog.ReadsWidth ∧ �
     (safe := fun _ _ _ => True) (time := fun _ _ => 0) (calls := fun _ _ => 1)
     (by realize) 0
 
+/-- Two branches drawing the same coin. -/
+def coinBranches : ℕ × ℕ → ProbOracleComp Memory.Op.Result ℕ
+  | (a, b) => if a = 0 then do let c ← coinWord b; pure (c + 1)
+    else do let c ← coinWord b; pure (c + 1)
+
+/-- R11: the same condition in both branches stays one goal per branch, so that destructuring
+the environment in each does not leave the other branch's hypothesis in the proof (a kernel
+error about free variables). -/
+example : RealizesRand .exact coinBranches WordEncoding.encode WordEncoding.encode
+    (fun w _ _ => Fits w 1 ∧ ∀ c, Fits w (c + 1)) (fun _ _ => 0) (fun _ _ => 1) := by
+  realize
+  all_goals
+    obtain ⟨a, b⟩ := d
+    dsimp only at *
+    exact fun i _ => h.2 i
+
 end CslibFrontierTests.WordRAMRealizeRand

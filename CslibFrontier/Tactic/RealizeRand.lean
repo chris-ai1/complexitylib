@@ -539,10 +539,15 @@ def elabRealizeRand : TacticM Unit := withMainContext do
     if closeTrivial then if ← liftMetaM (closeNumeral g) then return false
     if fromDomain then if ← liftMetaM (closeFromDomain g) then return false
     return true
+  -- A condition repeated in the same local context is proved once. Only in the same context: a
+  -- proof in another branch may use that branch's hypothesis (a kernel error on free variables).
   let mut kept : Array MVarId := #[]
   for g in domain do
     let t ← instantiateMVars (← g.getType)
-    let dup? ← kept.findM? fun g' => do return (← instantiateMVars (← g'.getType)) == t
+    let lctx := (← g.getDecl).lctx
+    let dup? ← kept.findM? fun g' => do
+      return (← g'.getDecl).lctx.getFVarIds == lctx.getFVarIds &&
+        (← instantiateMVars (← g'.getType)) == t
     match dup? with
     | some g' => g.assign (mkMVar g')
     | none => kept := kept.push g
