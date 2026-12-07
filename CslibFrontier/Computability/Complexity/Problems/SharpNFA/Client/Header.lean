@@ -151,8 +151,8 @@ theorem iterate_powStep (P n : ℕ) : iterate powStep P n 1 = pure (P ^ n) := by
 
 /-- Allocate the arena and run the estimator. The words are
 `m, n, start, accept, R, β, γ, cap, base, reps, passes`. -/
-def arenaRun : (ℕ × ℕ × ℕ × ℕ) × (ℕ × ℕ × ℕ × ℕ) × (ℕ × ℕ × ℕ) → Rand ℕ
-  | ((m, n, start, accept), (R, β, γ, cap), (base, reps, passes)) => do
+def arenaRun : ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ → Rand ℕ
+  | (m, n, start, accept, R, β, γ, cap, base, reps, passes) => do
     let keys ← Pure.pure (7 + 2 * (m * m))
     let live ← Pure.pure (keys + reps)
     let scratch ← Pure.pure (live + m * (n + 1))
@@ -176,39 +176,56 @@ def arenaRun : (ℕ × ℕ × ℕ × ℕ) × (ℕ × ℕ × ℕ × ℕ) × (ℕ 
       ratesA, cacheB, metaB, ratesB, wit, stage, stageMeta, totals, finish⟩, n, start, accept,
       scratch, keys, base, recs, reps, passes)
 
-/-- The arena of the words `((m, n, start, accept), (R, β, γ, cap), (base, reps, passes))`. -/
-abbrev arenaOfWords (d : (ℕ × ℕ × ℕ × ℕ) × (ℕ × ℕ × ℕ × ℕ) × (ℕ × ℕ × ℕ)) : ArenaParams :=
-  ⟨d.1.1, d.1.2.1, d.2.1.1, d.2.1.2.1, d.2.1.2.2.1, d.2.1.2.2.2, d.2.2.2.1⟩
+/-- The arena of the words `(m, n, start, accept, R, β, γ, cap, base, reps, passes)`. -/
+abbrev arenaOfWords (d : ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ) : ArenaParams :=
+  ⟨d.1, d.2.1, d.2.2.2.2.1, d.2.2.2.2.2.1, d.2.2.2.2.2.2.1, d.2.2.2.2.2.2.2.1,
+    d.2.2.2.2.2.2.2.2.2.1⟩
 
 /-- The arguments of `outerRun` in the arena. -/
-abbrev outerArgs (d : (ℕ × ℕ × ℕ × ℕ) × (ℕ × ℕ × ℕ × ℕ) × (ℕ × ℕ × ℕ)) :
+abbrev outerArgs (d : ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ) :
     CoreEnv × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ :=
-  ((arenaOfWords d).env, d.1.2.1, d.1.2.2.1, d.1.2.2.2, (arenaOfWords d).scratch,
-    (arenaOfWords d).keys, d.2.2.1, (arenaOfWords d).recs, d.2.2.2.1, d.2.2.2.2)
+  ((arenaOfWords d).env, d.2.1, d.2.2.1, d.2.2.2.1, (arenaOfWords d).scratch,
+    (arenaOfWords d).keys, d.2.2.2.2.2.2.2.2.1, (arenaOfWords d).recs, d.2.2.2.2.2.2.2.2.2.1,
+    d.2.2.2.2.2.2.2.2.2.2)
 
 /-- The domain of `arenaRun`: the input ends below the arena, the arena fits, and the estimator's
 domain holds once it is allocated. -/
-def ArenaFits (w : ℕ) (d : (ℕ × ℕ × ℕ × ℕ) × (ℕ × ℕ × ℕ × ℕ) × (ℕ × ℕ × ℕ))
+@[irreducible] def ArenaFits (w : ℕ) (d : ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ)
     (s : Memory.State) : Prop :=
-  0 < d.1.1 ∧ s.frontier = 7 + 2 * (d.1.1 * d.1.1) ∧ Fits w (arenaOfWords d).size ∧
+  0 < d.1 ∧ s.frontier = 7 + 2 * (d.1 * d.1) ∧ Fits w (arenaOfWords d).size ∧
     OuterFits w (outerArgs d) ⟨s.mem, (arenaOfWords d).size⟩
+
+theorem arenaFits_iff {w : ℕ} {d : ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ}
+    {s : Memory.State} : ArenaFits w d s ↔
+      0 < d.1 ∧ s.frontier = 7 + 2 * (d.1 * d.1) ∧ Fits w (arenaOfWords d).size ∧
+        OuterFits w (outerArgs d) ⟨s.mem, (arenaOfWords d).size⟩ := by
+  unfold ArenaFits; rfl
+
+/-- The time budget of `arenaRun`. -/
+@[irreducible] def arenaTime (d : ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ) : ℕ :=
+  outerTime (arenaOfWords d).env d.2.1 d.2.2.2.2.2.2.2.2.2.1 d.2.2.2.2.2.2.2.2.2.2 + 1
+
+theorem arenaTime_eq (d : ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ) :
+    arenaTime d = outerTime (arenaOfWords d).env d.2.1 d.2.2.2.2.2.2.2.2.2.1 d.2.2.2.2.2.2.2.2.2.2 + 1 := by
+  unfold arenaTime; rfl
 
 theorem realizes_arenaRun :
     RealizesRand .exact arenaRun WordEncoding.encode WordEncoding.encode ArenaFits
-      (fun d _ => outerTime (arenaOfWords d).env d.1.2.1 d.2.2.2.1 d.2.2.2.2 + 1)
-      (fun d _ => outerTime (arenaOfWords d).env d.1.2.1 d.2.2.2.1 d.2.2.2.2 + 1) := by
+      (fun d _ => arenaTime d) (fun d _ => arenaTime d) := by
   realize [realizes_outerRun]
   all_goals
-    obtain ⟨hm, hfr, hS, hO⟩ := h
+    try rw [arenaTime_eq]
+    obtain ⟨hm, hfr, hS, hO⟩ := arenaFits_iff.mp h
+    obtain ⟨m, n, start, accept, R, β, γ, cap, base, reps, passes⟩ := d
+    dsimp only at *
     simp only [ArenaParams.size, ArenaParams.recs, ArenaParams.finish, ArenaParams.totals,
       ArenaParams.stageMeta, ArenaParams.stage, ArenaParams.wit, ArenaParams.ratesB,
       ArenaParams.metaB, ArenaParams.cacheB, ArenaParams.ratesA, ArenaParams.metaA,
       ArenaParams.cacheA, ArenaParams.initCache, ArenaParams.initMeta, ArenaParams.initRates,
       ArenaParams.scratch, ArenaParams.live, ArenaParams.keys] at hS
-    have h1 : d.1.2.1 + 1 ≤ d.1.1 * (d.1.2.1 + 1) := Nat.le_mul_of_pos_left _ hm
-    have h2 : 3 * d.2.1.2.2.2 + d.2.1.1 ≤ d.1.1 * (3 * d.2.1.2.2.2 + d.2.1.1) :=
-      Nat.le_mul_of_pos_left _ hm
-    have h3 : d.1.1 ≤ d.1.1 * d.1.1 := Nat.le_mul_of_pos_left _ hm
+    have h1 : n + 1 ≤ m * (n + 1) := Nat.le_mul_of_pos_left _ hm
+    have h2 : 3 * cap + R ≤ m * (3 * cap + R) := Nat.le_mul_of_pos_left _ hm
+    have h3 : m ≤ m * m := Nat.le_mul_of_pos_left _ hm
   all_goals
     first
       | exact hS.of_le (by omega)
@@ -243,12 +260,11 @@ def keyLog (x : Instance) (p : ℕ) : ℕ :=
 def keyBase (x : Instance) (p : ℕ) : ℕ := (2 ^ keyLog x p) ^ x.length
 
 /-- The words `arenaRun` is called with on the input of `x`, `p`, `t`. -/
-def clientWords (x : Instance) (p t : ℕ) : (ℕ × ℕ × ℕ × ℕ) × (ℕ × ℕ × ℕ × ℕ) × (ℕ × ℕ × ℕ) :=
-  ((x.states, x.length, x.start.val, x.accept.val),
-    ((cubicParameters x p).batches * (cubicParameters x p).batchSize,
-      (cubicParameters x p).batchSize, (cubicParameters x p).batches,
-      (cubicParameters x p).sampleCap),
-    (keyBase x p, 8 * t + 1, 5 * (x.length * keyLog x p)))
+def clientWords (x : Instance) (p t : ℕ) : ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ :=
+  (x.states, x.length, x.start.val, x.accept.val,
+    (cubicParameters x p).batches * (cubicParameters x p).batchSize,
+    (cubicParameters x p).batchSize, (cubicParameters x p).batches,
+    (cubicParameters x p).sampleCap, keyBase x p, 8 * t + 1, 5 * (x.length * keyLog x p))
 
 /-- The largest small word: the arena with the space of the radix passes. -/
 def outerBound (x : Instance) (p t : ℕ) : ℕ :=
@@ -289,6 +305,7 @@ theorem one_le_keyBase (x : Instance) (p : ℕ) : 1 ≤ keyBase x p :=
 theorem arenaFits_init (x : Instance) (p t w : ℕ) (hn : 0 < x.length)
     (hw : countNFAWidth x p t ≤ w) :
     ArenaFits w (clientWords x p t) (Memory.State.init (countNFAInput x p t)) := by
+  rw [arenaFits_iff]
   have hm : 0 < x.states := x.start.pos
   have hβ : 0 < (cubicParameters x p).batchSize := by simp only [cubicParameters]; positivity
   have hS := ArenaParams.size_eq (arenaOfWords (clientWords x p t))
@@ -318,5 +335,119 @@ theorem arenaFits_init (x : Instance) (p t w : ℕ) (hn : 0 < x.length)
     omega
   · change 7 + x.states * x.states + x.states * x.states ≤ 7 + 2 * (x.states * x.states)
     omega
+
+/-! ## The whole sampler -/
+
+/-- The key logarithm and base from the parameters, then the arena and the estimator. The words
+are `(m, n, start, accept, R, β, γ, cap, t)`. -/
+def keyRun : ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ → Rand ℕ
+  | (m, n, start, accept, R, β, γ, cap, t) => do
+    let lw ← OracleComp.liftRight (iterate clogStep (β + 2 * cap + 1) (β + 2 * cap + 1) (0, 1))
+    let base ← OracleComp.liftRight (iterate powStep lw.2 n 1)
+    let a ← Pure.pure (m, n, start, accept, R, β, γ, cap, base, 8 * t + 1, 5 * (n * lw.1))
+    arenaRun a
+
+/-- The words of `keyRun` on an instance. -/
+def keyWords (x : Instance) (p t : ℕ) : ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ :=
+  (x.states, x.length, x.start.val, x.accept.val,
+    (cubicParameters x p).batches * (cubicParameters x p).batchSize,
+    (cubicParameters x p).batchSize, (cubicParameters x p).batches,
+    (cubicParameters x p).sampleCap, t)
+
+/-- The domain of `keyRun`: the words of an instance on its input. -/
+def KeyFits (w : ℕ) (d : ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ) (s : Memory.State) : Prop :=
+  ∃ (x : Instance) (p t : ℕ), d = keyWords x p t ∧
+    s = Memory.State.init (countNFAInput x p t) ∧ 0 < x.length ∧ countNFAWidth x p t ≤ w
+
+theorem two_rate_le_outerBound (x : Instance) (p t : ℕ) :
+    2 * ((cubicParameters x p).batchSize + 2 * (cubicParameters x p).sampleCap + 1) +
+      (8 * t + 1) + 5 * (x.length * keyLog x p) + 1 ≤ outerBound x p t := by
+  have hS := ArenaParams.size_eq (arenaOfWords (clientWords x p t))
+  have hm : 0 < x.states := x.start.pos
+  have hγ : 0 < (cubicParameters x p).batches := by simp only [cubicParameters]; omega
+  have hR : (cubicParameters x p).batchSize ≤
+      (cubicParameters x p).batches * (cubicParameters x p).batchSize :=
+    Nat.le_mul_of_pos_left _ hγ
+  have hP : 5 * (x.length * keyLog x p) ≤ 5 * (x.length * keyLog x p) * (3 + 3 * (8 * t + 1)) :=
+    Nat.le_mul_of_pos_right _ (by omega)
+  unfold outerBound
+  simp only [arenaOfWords, clientWords] at hS ⊢
+  omega
+
+/-- The logarithm loop stays below twice its argument. -/
+theorem iterationSafe_clog {w X : ℕ} {δ : Type} {d : δ} {body : δ × (ℕ × ℕ) → Memory.Prog (ℕ × ℕ)}
+    {safe : ℕ → δ × (ℕ × ℕ) → Memory.State → Prop}
+    (hbody : ∀ a, body (d, a) = clogStep (X, a)) (s : Memory.State) (hX : Fits w (2 * X + 1))
+    (hs : ∀ a t, (Fits w X ∧ if a.2 < X then Fits w (a.1 + 1) ∧ Fits w (2 * a.2) else True) →
+      safe w (d, a) t) :
+    iterationSafe body safe w d X (0, 1) s := by
+  refine iterationSafe_of_invariant (fun j a t => a = (clogF X)^[j] (0, 1) ∧ t = s) ⟨rfl, rfl⟩
+    fun j hj a t ⟨ha, ht⟩ => ?_
+  rw [hbody, clogStep_eq]
+  refine ⟨hs _ _ ⟨hX.of_le (by omega), ?_⟩, ?_, ?_⟩
+  · rw [ha, clogF_iterate]
+    dsimp only
+    split_ifs with h
+    exact ⟨hX.of_le (by omega), hX.of_le (by omega)⟩
+  · simp only [client_simps]
+    rw [ha, Function.iterate_succ_apply']
+  · simp only [client_simps]
+    exact ht
+
+/-- The power loop stays below its final value. -/
+theorem iterationSafe_pow {w P n : ℕ} {δ : Type} {d : δ} {body : δ × ℕ → Memory.Prog ℕ}
+    {safe : ℕ → δ × ℕ → Memory.State → Prop}
+    (hbody : ∀ a, body (d, a) = powStep (P, a)) (s : Memory.State) (hP : Fits w (P ^ n))
+    (hs : ∀ a t, Fits w (a * P) → safe w (d, a) t) :
+    iterationSafe body safe w d n 1 s := by
+  refine iterationSafe_of_invariant (fun j a t => a = P ^ j ∧ t = s) ⟨(pow_zero P).symm, rfl⟩
+    fun j hj a t ⟨ha, ht⟩ => ?_
+  rw [hbody, powStep_eq]
+  refine ⟨hs _ _ ?_, ?_, ?_⟩
+  · rw [ha, ← pow_succ]
+    rcases Nat.eq_zero_or_pos P with h0 | h0
+    · subst h0; rw [zero_pow (by omega)]; exact hP.of_le (Nat.zero_le _)
+    · exact hP.of_le (Nat.pow_le_pow_right h0 hj)
+  · simp only [client_simps]
+    rw [ha, pow_succ]
+  · simp only [client_simps]
+    exact ht
+
+/-- The words of `arenaRun` from the words of `keyRun`. -/
+abbrev arenaWords (d : ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ) :
+    ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ :=
+  (d.1, d.2.1, d.2.2.1, d.2.2.2.1, d.2.2.2.2.1, d.2.2.2.2.2.1, d.2.2.2.2.2.2.1,
+    d.2.2.2.2.2.2.2.1,
+    (2 ^ Nat.clog 2 (d.2.2.2.2.2.1 + 2 * d.2.2.2.2.2.2.2.1 + 1)) ^ d.2.1,
+    8 * d.2.2.2.2.2.2.2.2 + 1,
+    5 * (d.2.1 * Nat.clog 2 (d.2.2.2.2.2.1 + 2 * d.2.2.2.2.2.2.2.1 + 1)))
+
+/-- The time budget of `keyRun`: the two loops and the arena. -/
+def keyTime (d : ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ) : ℕ :=
+  d.2.2.2.2.2.1 + 2 * d.2.2.2.2.2.2.2.1 + 1 + d.2.1 + arenaTime (arenaWords d)
+
+theorem realizes_keyRun :
+    RealizesRand .exact keyRun WordEncoding.encode WordEncoding.encode KeyFits
+      (fun d _ => keyTime d) (fun d _ => keyTime d) := by
+  realize [realizes_arenaRun]
+  all_goals
+    obtain ⟨x, p, t, rfl, rfl, hn, hw⟩ := h
+    simp only [keyWords, iterate_clogStep, iterate_powStep, client_simps] at *
+  all_goals
+    have hb := two_rate_le_outerBound x p t
+    have F := fun v (hv : v ≤ outerBound x p t) => fits_of_le_outerBound hw hv
+    simp only [keyLog] at hb
+  all_goals
+    first
+      | exact F _ (by omega)
+      | exact arenaFits_init x p t w hn hw
+      | (refine iterationSafe_clog (X := (cubicParameters x p).batchSize +
+            2 * (cubicParameters x p).sampleCap + 1) (fun _ => ?_) _ (F _ (by omega))
+            fun _ _ h => h
+         rfl)
+      | (refine iterationSafe_pow (n := x.length) (P := 2 ^ keyLog x p) (fun _ => ?_) _
+            ((fits_keyBase hw).of_le (Nat.le_self_pow (by norm_num) _)) fun _ _ h => h
+         rfl)
+      | (simp only [iterationWork_zero, keyTime, arenaWords]; omega)
 
 end Cslib.Complexity.SharpNFA.Client
