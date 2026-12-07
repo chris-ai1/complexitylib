@@ -172,6 +172,19 @@ theorem map_spec {R' : γ → α × Memory.State → Prop} (h : Refines w p s P 
     obtain ⟨y, hy, rfl⟩ := hx
     exact hR _ _ (h₃ y hy)
 
+/-- The related outcomes may be taken among the reached ones. -/
+theorem with_support (h : Refines w p s P R) :
+    Refines w p s P fun b o => R b o ∧ o ∈ (runAt w p s).support := by
+  obtain ⟨hv, μ, h₁, h₂, h₃⟩ := h
+  refine ⟨hv, μ, h₁, h₂, fun x hx => ⟨h₃ x hx, ?_⟩⟩
+  rw [← h₂, PMF.mem_support_map_iff]
+  exact ⟨x, hx, rfl⟩
+
+/-- Word fit of the initial memory holds at the related outcomes. -/
+theorem wellFormed (h : Refines w p s P R) (hwf : Memory.WellFormed w s) :
+    Refines w p s P fun b o => R b o ∧ Memory.WellFormed w o.2 :=
+  h.with_support.mono fun _ _ ⟨hr, hs⟩ => ⟨hr, wellFormed_of_mem_support h.1 hwf hs⟩
+
 /-- A return is coupled with a return. -/
 theorem pure {a : α} {b : β} (h : R b (a, s)) :
     Refines w (Pure.pure a) s (Pure.pure b) R :=
