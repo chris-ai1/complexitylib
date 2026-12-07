@@ -236,4 +236,27 @@ theorem Refines.iterate {δ : Type} {body : δ × σ → Rand σ} {d : δ} (step
           fun _ _ h => by rwa [Nat.add_right_comm, Nat.add_assoc] at h
     exact this
 
+theorem loopSpec_append_mapM {τ : Type} (f : ℕ → ProbComp τ) :
+    ∀ n k (v : List τ), loopSpec (fun k v => (fun t => v ++ [t]) <$> f k) k n v =
+      (fun l => v ++ l) <$> (List.range' k n).mapM f
+  | 0, k, v => by simp [loopSpec]
+  | n + 1, k, v => by
+    rw [loopSpec, List.range'_succ, List.mapM_cons]
+    simp only [map_bind, bind_map_left, loopSpec_append_mapM f n (k + 1), Functor.map_map,
+      List.append_assoc, List.singleton_append, bind_pure_comp]
+
+/-- **Loops building a list.** If iteration `k < N` is coupled with `f k`, appending its value,
+the loop is coupled with `(List.range N).mapM f`. -/
+theorem Refines.iterate_mapM {δ τ : Type} {body : δ × σ → Rand σ} {d : δ}
+    (f : ℕ → ProbComp τ) (Rel : ℕ → List τ → σ × Memory.State → Prop) (N : ℕ)
+    (h : ∀ k < N, ∀ v a s, Rel k v (a, s) →
+      Refines w (body (d, a)) s (f k) fun t o => Rel (k + 1) (v ++ [t]) o)
+    {a : σ} {s : Memory.State} (h₀ : Rel 0 [] (a, s)) :
+    Refines w (randIterate body d N a) s ((List.range N).mapM f) (Rel N) := by
+  have := Refines.iterate (fun k v => (fun t => v ++ [t]) <$> f k) Rel N
+    (fun k hk v a s hR => (h k hk v a s hR).map_spec _ fun _ _ h => h) N 0 [] a s
+    (by omega) h₀
+  rw [loopSpec_append_mapM, Nat.zero_add] at this
+  simpa [List.range_eq_range'] using this
+
 end Cslib.Complexity.SharpNFA.Client
