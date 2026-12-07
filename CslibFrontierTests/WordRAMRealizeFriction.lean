@@ -60,10 +60,28 @@ example : Realizes .exact rankCount WordEncoding.encode WordEncoding.encode
     (fun w d s => Fits w 2 ∧
       iterationSafe countStep CountStepFits w (d.1, d.2 / 2) d.2 (0, 0, 0) s)
     (fun _ _ => 0) := by
+  set_option realize.stageLoopEnv true in
+  set_option realize.clientLoopDomains true in
   realize [realizes_countStep]
   · decide
   · exact h.1
   · exact h.2
+
+/-- With `realize.tidy`, the numeral condition and the conjuncts of the domain are closed too. -/
+example : Realizes .exact rankCount WordEncoding.encode WordEncoding.encode
+    (fun w d s => Fits w 2 ∧
+      iterationSafe countStep CountStepFits w (d.1, d.2 / 2) d.2 (0, 0, 0) s)
+    (fun _ _ => 0) := by
+  set_option realize.tidy true in realize [realizes_countStep]
+
+/-- Without the options, the domain is stated for the adapted body over the whole environment,
+with the division's glue in every iteration. -/
+example : Realizes .exact rankCount WordEncoding.encode WordEncoding.encode
+    (fun w d s => Fits w 2 ∧
+      iterationSafe countStep CountStepFits w (d.1, d.2 / 2) d.2 (0, 0, 0) s)
+    (fun _ _ => 0) := by
+  realize [realizes_countStep]
+  exact iterationSafe_imp h.2 (fun _ => rfl) fun _ _ hs => ⟨⟨by decide, h.1⟩, hs⟩
 
 /-- F10: discarded results do not enter later loop environments. -/
 def twoLoops : ℕ × ℕ → Memory.Prog ℕ
@@ -75,9 +93,8 @@ def twoLoops : ℕ × ℕ → Memory.Prog ℕ
 example (hspec : ∀ w c s, iterationSafe countStep CountStepFits w c 0 (0, 0, 0) s) :
     Realizes .exact (fun d : ℕ × ℕ => twoLoops (d.1, 0)) WordEncoding.encode
       WordEncoding.encode (fun w _ _ => Fits w 1) (fun _ _ => 0) := by
-  realize [realizes_countStep]
+  set_option realize.tidy true in realize [realizes_countStep]
   · exact hspec w _ s
-  · exact h
   · exact hspec w _ _
 
 /-- F4: the loop body begins with a loop and writes afterwards: it pays for its own control. -/
@@ -91,7 +108,7 @@ example (h : Realizes .exact countThenWrite WordEncoding.encode WordEncoding.enc
       (fun _ _ _ => True) (fun _ _ => 0)) :
     Realizes .exact (fun d : (ℕ × ℕ) × ℕ => iterate countThenWrite d.1 d.2 0)
       WordEncoding.encode WordEncoding.encode (fun _ _ _ => True) (fun _ _ => 0) := by
-  realize [h]
+  set_option realize.queryPaidCalls true in realize [h]
 
 /-- The same loop without the structural query detection leaves the loop's control work. -/
 example (h : Realizes .exact countThenWrite WordEncoding.encode WordEncoding.encode
@@ -99,7 +116,7 @@ example (h : Realizes .exact countThenWrite WordEncoding.encode WordEncoding.enc
     Realizes .exact (fun d : (ℕ × ℕ) × ℕ => iterate countThenWrite d.1 d.2 0)
       WordEncoding.encode WordEncoding.encode (fun _ _ _ => True)
       (fun d _ => d.2) := by
-  set_option realize.queryPaidCalls false in realize [h]
+  realize [h]
   simp
 
 /-! ## Frontier-keeping clients (F5) -/

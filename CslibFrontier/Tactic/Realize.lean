@@ -60,10 +60,11 @@ unfolding definitions, with one rule per form:
   (`Realizes.congr`, proved by cases).
 * `iterate step D n a`: `Realizes.iterateRuntime`, after adapting `D` and any captured live words
   to the whole environment. A loop environment `D` that is not made of live words (such as
-  `(totals, n / 2)`) is first computed once, before the loop (`realize.stageLoopEnv`), so its glue
+  `(totals, n / 2)`) can be computed once, before the loop (`realize.stageLoopEnv`), so its glue
   and domain are stated once. The reached-state domain and `iterationWork` are transported back to
-  the client's loop: `iterationSafe step safe w D n a s` with `safe` the domain of `step` itself
-  when `step` has a certificate (`realize.clientLoopDomains`), ready for the step's own spec.
+  the client's loop; with `realize.clientLoopDomains` it is `iterationSafe step safe w D n a s`
+  with `safe` the domain of `step` itself when `step` has a certificate, ready for the step's own
+  spec, also when `D` is not the whole environment.
 * `boundedWhile G step D n a`: `Realizes.whileBounded`. The guard `G D r` may be `a = b`, `a < b`,
   `a > b`, `a ≠ 0` (tested as `0 < a`), or `a + 1 ≤ b` (tested as `a < b`), with any decidability
   instance, over the live words and the state's words. An operand independent of the state is
@@ -98,18 +99,20 @@ memory, input fits, memory well-formedness and the goal's domain. Nonzero genera
 adds the client's valid history as `hv`; `realize with <name>` retains the client's valid history
 under `<name>` for zero-work goals as well. It splits conjunctions and `if`s of the domain, then
 leaves the generated work's comparison with the requested budget under the same entry assumptions.
-Goals and `h` use named projections (`d.1.2`), as user hypotheses do, so that `omega` sees the
-same atoms (`realize.namedProjections`, on by default). Three further presentation steps are
-options, off by default because existing proofs handle the goals they remove, and on in
-`realize … cases pat`:
+The refinements below are options, off by default because existing proofs handle the goals they
+change; `set_option realize.tidy true` turns all of them on, and so does `realize … cases pat`:
 
+* `realize.stageLoopEnv`, `realize.clientLoopDomains`, `realize.queryPaidCalls`: the loop
+  refinements described above.
+* `realize.namedProjections`: goals and `h` use named projections (`d.1.2`), as user hypotheses
+  do, so that `omega` sees the same atoms.
 * `realize.hoistBranchGoals`: a condition required identically by both alternatives of an `if`
   is one goal, without the branch hypothesis.
 * `realize.closeNumerals`: conditions about numerals only (`2 ≠ 0`) are closed by `decide`.
 * `realize.closeFromDomain`: a condition that is a conjunct of the requested domain `h` (after
   unfolding its definitions) is closed.
 
-`realize … cases pat` turns these three on, then destructures the environment `d` by the `rcases`
+`realize … cases pat` then destructures the environment `d` by the `rcases`
 pattern `pat` in every remaining goal, reduces the tuple projections and closes the conditions
 that are now conjuncts of `h`, so goals name the environment's components as
 the client's `match` does. Domains written as definitions by pattern matching
@@ -133,7 +136,7 @@ interpreter's run. The kernel checks, locally at each form, that the rule's stat
 
 * `Cslib.Tactic.Realize.Combinators`: proof-combinator bundle for a realization judgment.
 * `Cslib.Tactic.Realize.elabRealize`: judgment-parametric elaboration entry point.
-* the options `realize.stageLoopEnv`, `realize.clientLoopDomains`, `realize.queryPaidCalls`,
+* the options `realize.tidy`, `realize.stageLoopEnv`, `realize.clientLoopDomains`, `realize.queryPaidCalls`,
   `realize.namedProjections`, `realize.hoistBranchGoals`, `realize.closeNumerals`,
   `realize.closeFromDomain`.
 * `realize`: the tactic.
@@ -167,27 +170,38 @@ structure Combinators where
 Each refinement of the presentation of goals can be switched off, for instance with
 `set_option realize.hoistBranchGoals false in`, to recover the earlier statement. -/
 
+/-- Turn on every refinement below. -/
+register_option realize.tidy : Bool := {
+  defValue := false
+  descr := "realize: turn on every refinement of loops and goals (the `realize.*` options)"
+}
+
+/-- Whether the refinement `o` is on, by itself or through `realize.tidy`. -/
+def realizeOption (o : Lean.Option Bool) : CoreM Bool := do
+  let opts ← getOptions
+  return o.get opts || realize.tidy.get opts
+
 /-- Compute a loop environment that is not made of live words once, before the loop. -/
 register_option realize.stageLoopEnv : Bool := {
-  defValue := true
+  defValue := false
   descr := "realize: compute a loop's environment once, before the loop"
 }
 
 /-- State loop domains and grades for the client's own loop step and environment. -/
 register_option realize.clientLoopDomains : Bool := {
-  defValue := true
+  defValue := false
   descr := "realize: state loop domains and grades for the client's own step and environment"
 }
 
 /-- Derive query-paid loop control from the body's syntax, through certified calls. -/
 register_option realize.queryPaidCalls : Bool := {
-  defValue := true
+  defValue := false
   descr := "realize: prove that a loop body queries on every path from its syntax"
 }
 
 /-- State entry goals with named projections, as user hypotheses are. -/
 register_option realize.namedProjections : Bool := {
-  defValue := true
+  defValue := false
   descr := "realize: state entry goals with named projections instead of raw ones"
 }
 
@@ -1339,7 +1353,7 @@ private def queryPayment? (body ty work : Expr) : MetaM (Option Expr) := do
         return some pf
     if let some pf ← matchLocalMemoryCost prog.headBeta s goal then
       return some (← mkLambdaFVars #[x, s] pf)
-    unless realize.queryPaidCalls.get (← getOptions) do return none
+    unless ← realizeOption realize.queryPaidCalls do return none
     if let some pf ← tryBacktrack? (queryPaidProof? prog.headBeta s) then
       return some (← mkLambdaFVars #[x, s] (← mkExpectedTypeHint pf goal))
     return none
@@ -1432,7 +1446,7 @@ the client's environment `D` (the value of the loop environment at `e₀`) becom
 the result agrees with `F (e₀, ·)` at `(D, ·)` definitionally and is stated as the client's own
 predicate on its loop's pairs whenever the body's is. -/
 private def abstractLoopEnv (x D e : Expr) : MetaM Expr := do
-  unless realize.clientLoopDomains.get (← getOptions) do return ← reduceProjections e
+  unless ← realizeOption realize.clientLoopDomains do return ← reduceProjections e
   let e ← etaContractProd (← reduceProjections e)
   let x1 ← mkAppM ``Prod.fst #[x]
   let D ← etaContractProd (← reduceProjections D)
@@ -1448,7 +1462,8 @@ private def adaptLoopSafe (pairTy e₀ D bodySafe : Expr) : MetaM Expr :=
       withLocalDeclD `s (mkConst ``Memory.State) fun s => do
         let y ← mkAppM ``Prod.mk #[e₀, ← mkAppM ``Prod.snd #[x]]
         let b ← abstractLoopEnv x D (bodySafe.beta #[w, y, s])
-        return (← mkLambdaFVars #[w, x, s] b).eta
+        let f ← mkLambdaFVars #[w, x, s] b
+        return if ← realizeOption realize.clientLoopDomains then f.eta else f
 
 /-- State a loop body's local work in the client's loop environment `(Δ × σ)` at fixed `e₀`,
 with the pointwise `rfl` agreement proof `∀ x s, bodyWork (e₀, x) s = clientWork (D, x) s`. -/
@@ -1458,7 +1473,8 @@ private def adaptLoopWork (pairTy σ e₀ D bodyWork : Expr) : MetaM (Expr × Ex
     withLocalDeclD `s state fun s => do
       let y ← mkAppM ``Prod.mk #[e₀, ← mkAppM ``Prod.snd #[x]]
       let b ← abstractLoopEnv x D (bodyWork.beta #[y, s])
-      return (← mkLambdaFVars #[x, s] b).eta
+      let f ← mkLambdaFVars #[x, s] b
+      return if ← realizeOption realize.clientLoopDomains then f.eta else f
   let hw ← withLocalDeclD `x σ fun x => withLocalDeclD `s state fun s => do
     let lhs := bodyWork.beta #[← mkAppM ``Prod.mk #[e₀, x], s]
     let rhs := clientWork.beta #[← mkAppM ``Prod.mk #[D, x], s]
@@ -2200,7 +2216,7 @@ private partial def realizeIterate (ctx : Ctx) (env : Env) (d : Expr) (atoms : A
   unless ctx.exact do throwError "realize: loops are certified in the exact basis"
   -- A loop environment that is not made of live words is computed once, before the loop, so its
   -- glue and domain are stated once: `iterate step D n a = pure D >>= fun e => iterate step e n a`.
-  if realize.stageLoopEnv.get (← getOptions) && D != d && !D.hasLooseBVars then
+  if (← realizeOption realize.stageLoopEnv) && D != d && !D.hasLooseBVars then
     if let some stage ← stageLoopEnv? atoms D fun e => mkAppM ``iterate #[step, e, n, a] then
       return ← realizeBody ctx env d atoms stage output?
   let out ← output?.getDM (encodingOf σ)
@@ -2257,7 +2273,7 @@ private partial def realizeIterate (ctx : Ctx) (env : Env) (d : Expr) (atoms : A
         #[env.ty, σ, ← inferType D, body, step, hB.work, clientWork, d, D, hbody, hw, n, a, s]
       mkFunextN #[d, s] (← mkExpectedTypeHint h (← mkEq (work.beta #[d, s]) (work'.beta #[d, s])))
     pure (← transportField proof workEq 9, work')
-  if !captured && !realize.clientLoopDomains.get (← getOptions) then
+  if !captured && !(← realizeOption realize.clientLoopDomains) then
     return { proof, output := out, safe, work }
   -- State the reached-state domain in the original loop's terms, as in `realizeWhile`.
   let clientSafe ← adaptLoopSafe pairTy d D hB.safe
@@ -2508,7 +2524,7 @@ def entryGoal (g : MVarId) (historyName? : Option Name) : MetaM MVarId := do
   let (xs, g) ← g.introN 7 [`w, `d, `s, `hwords, `hmem, historyName?.getD `hv, `h]
   let g ← if historyName?.isSome then pure g else g.clear xs[5]!
   g.withContext do
-    let named := realize.namedProjections.get (← getOptions)
+    let named ← realizeOption realize.namedProjections
     let norm (e : Expr) : MetaM Expr := do
       let e ← Core.betaReduce e
       if named then etaContractStructures (← reduceProjections e) else pure e
@@ -2518,7 +2534,7 @@ def entryGoal (g : MVarId) (historyName? : Option Name) : MetaM MVarId := do
 
 /-- Close a goal that mentions no local hypothesis or variable by `decide`, when it reduces. -/
 def closeNumeral (g : MVarId) : MetaM Bool := do
-  unless realize.closeNumerals.get (← getOptions) do return false
+  unless ← realizeOption realize.closeNumerals do return false
   let t ← instantiateMVars (← g.getType)
   if t.hasFVar || t.hasMVar then return false
   let some inst ← synthInstance? (← mkAppM ``Decidable #[t]) | return false
@@ -2534,7 +2550,7 @@ def closeNumeral (g : MVarId) : MetaM Bool := do
 /-- Close a goal that is, up to reducible unfolding, a conjunct of a local hypothesis named
 `h` (the requested domain), unfolding definitions of `h` to expose its conjunctions. -/
 def closeFromDomain (g : MVarId) : MetaM Bool := g.withContext do
-  unless realize.closeFromDomain.get (← getOptions) do return false
+  unless ← realizeOption realize.closeFromDomain do return false
   let some decl := (← getLCtx).findFromUserName? `h | return false
   let t ← instantiateMVars (← g.getType)
   let rec go (pf ty : Expr) : Nat → MetaM Bool
@@ -2595,7 +2611,7 @@ def elabRealize (comb : Combinators) (historyName? : Option Name := none) :
   evalTactic (← `(tactic|
     try simp only [true_and, and_true, and_self, Nat.add_zero, iterationSafe_true]))
   let gs ← getGoals
-  let hoist := realize.hoistBranchGoals.get (← getOptions)
+  let hoist ← realizeOption realize.hoistBranchGoals
   let gs ← gs.flatMapM fun g => liftMetaM (splitDomain g hoist)
   let gs ← gs.filterM fun g => do
     return !(← liftMetaM (closeNumeral g)) && !(← liftMetaM (closeFromDomain g))
@@ -2655,13 +2671,13 @@ macro_rules
     `(tactic| (conv => arg 2; ext d; simp only [$rules,*]);
       realize [$certificates,*] $[with $hv:ident]?)
 
-/-- `realize [c₁, …] rewriting [r₁, …] cases pat` runs `realize` (both lists are optional), then
-destructures the environment `d` by the `rcases` pattern `pat` in every remaining goal and
+/-- `realize [c₁, …] rewriting [r₁, …] cases pat` runs `realize` with `realize.tidy` (both lists
+are optional), then destructures the environment `d` by the `rcases` pattern `pat` in every remaining goal and
 reduces the projections of the resulting tuples, so that goals and the domain hypothesis `h`
 name the environment's components as the client's own `match` does. -/
-scoped syntax (name := realizeAs) "realize" (" [" term,* "]")?
-    (" rewriting " "[" Lean.Parser.Tactic.simpLemma,* "]")? " cases " Lean.Parser.Tactic.rcasesPatMed :
-    tactic
+scoped syntax (name := realizeCases) "realize" (" [" term,* "]")?
+    (" rewriting " "[" Lean.Parser.Tactic.simpLemma,* "]")? " cases "
+    Lean.Parser.Tactic.rcasesPatMed : tactic
 
 macro_rules
   | `(tactic| realize $[[$certificates,*]]? $[rewriting [$rules,*]]? cases $pat) => do
@@ -2669,10 +2685,10 @@ macro_rules
     let base ← match rules with
       | some rules => `(tactic| realize [$certificates,*] rewriting [$rules,*])
       | none => `(tactic| realize [$certificates,*])
-    `(tactic| (set_option realize.hoistBranchGoals true in
-      set_option realize.closeNumerals true in
-      set_option realize.closeFromDomain true in $base;
-      all_goals (obtain $pat := $(Lean.mkIdent `d); try dsimp only at *)
-      all_goals try realize_close_domain))
+    let dId := Lean.mkIdent `d
+    let destruct ← `(tactic| obtain $pat:rcasesPatMed := $dId:ident)
+    let reduce ← `(tactic| try dsimp only at *)
+    `(tactic| set_option realize.tidy true in
+      ($base; all_goals ($destruct; $reduce); all_goals try realize_close_domain))
 
 end Cslib.WordRAM
