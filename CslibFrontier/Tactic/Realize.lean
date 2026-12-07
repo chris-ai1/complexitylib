@@ -76,6 +76,8 @@ unfolding definitions, with one rule per form:
   `a > b`, `a ≠ 0` (tested as `0 < a`), or `a + 1 ≤ b` (tested as `a < b`), with any decidability
   instance, over the live words and the state's words. An operand independent of the state is
   computed before the loop. The cutoff `n` is a ghost bound and is not computed.
+  A loop environment `D` that is not made of live words is computed once, before the loop
+  (`realize.stageLoopEnv`), as for `iterate`.
   The certificate is transported to the client's guard, step and `D` (`boundedWhile_congr`,
   `whileSafe_imp`), so the loop's domain is `whileSafe G step …` in the client's terms, under
   the loop's valid history (`Realizes.consequence_valid`), ready for `whileSafe_of_measure`.
@@ -2505,6 +2507,12 @@ private partial def realizeWhile (ctx : Ctx) (env : Env) (d : Expr) (atoms : Arr
   let args := body.getAppArgs
   let (Δ, σ, G, inst, step, D, n, a) :=
     (args[0]!, args[1]!, args[2]!, args[3]!, args[4]!, args[5]!, args[6]!, args[7]!)
+  -- As for `iterate`: a loop environment not made of live words is computed once, before the
+  -- loop, `boundedWhile G step D n a = pure D >>= fun e => boundedWhile G step e n a`.
+  if (← realizeOption realize.stageLoopEnv) && D != d && !D.hasLooseBVars then
+    if let some stage ← stageLoopEnv? atoms D fun e =>
+        pure (mkAppN body.getAppFn (args.set! 5 e)) then
+      return ← realizeBody ctx env d atoms stage output?
   let out ← output?.getDM (encodingOf σ)
   let l ← encodingWidth out
   let k := env.k

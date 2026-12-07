@@ -9,8 +9,8 @@ import CslibFrontier.Tactic.RealizeRand
 /-! `realize` on the shapes reported in the last rounds of the #NFA sampler port: calls whose
 staged arguments the kernel compared by unfolding the callee (R15), computed words given by
 definitions or long `abbrev` chains (R16), equal-printing atoms in time goals (R13), and wide
-products and loop lemmas after `realize` (R17), and loop domains from invariants
-(`realize … using I`). -/
+products and loop lemmas after `realize` (R17), loop domains from invariants
+(`realize … using I`), and `boundedWhile` environments computed before the loop. -/
 
 namespace CslibFrontierTests.WordRAMRealizePort
 
@@ -258,5 +258,26 @@ example : Realizes .exact (fun d : ℕ × ℕ => iterate dblStep d.1 d.2 1) Word
       exact Nat.pow_le_pow_right (by omega) (by omega)
     · simp only [dblStep, client_simps, Nat.pow_succ']
     · simp only [dblStep, client_simps]
+
+/-! ## A `boundedWhile` environment computed once (`realize.stageLoopEnv`) -/
+
+/-- Read the cell `c`, count down. -/
+def readDown : ℕ × ℕ → Memory.Prog ℕ
+  | (c, r) => do
+    let _ ← Memory.read c
+    pure (r - 1)
+
+/-- The loop environment `d.1 + 1` is computed before the loop: its fit is one goal, and the
+loop's domain is the body's own (`1 ≤ r`), without the environment's glue in every iteration. -/
+example : Realizes .exact
+    (fun d : ℕ × ℕ => boundedWhile (fun _ r => 0 < r) readDown (d.1 + 1) d.2 d.2)
+    WordEncoding.encode WordEncoding.encode (fun w d _ => Fits w (d.1 + 1)) (fun _ _ => 0) := by
+  realize
+  · exact h
+  intro hv
+  refine whileSafe_of_measure _ _ _ w _ (fun _ _ => True) (fun r _ => r)
+    (fun r _ _ hr hg => by omega) (fun r t _ hg _ => ⟨hg, trivial, ?_⟩) trivial le_rfl hv
+  change r - 1 < r
+  omega
 
 end CslibFrontierTests.WordRAMRealizePort
