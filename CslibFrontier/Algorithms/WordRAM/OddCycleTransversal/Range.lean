@@ -16,23 +16,20 @@ import Mathlib.Tactic.Linarith
 /-!
 # Range fill/copy routines, memory-readiness framing, and adjacency-matrix predicate
 
-This module certifies the low-level `fillRange` and `copyRange` `Memory.Prog` routines along with
+This module certifies the low-level `copyRange` `Memory.Prog` routine along with
 their frame, admissibility (`MemReady`), cost, and functional specs, plus the `MatrixLoaded`
 predicate linking `encodeInput G k` to linear memory.
 
 ## Main definitions
 
-* `Cslib.Algorithms.WordRAM.OddCycleTransversal.fillRange`,
-  `Cslib.Algorithms.WordRAM.OddCycleTransversal.copyRange`: contiguous slice fill and copy.
+* `Cslib.Algorithms.WordRAM.OddCycleTransversal.copyRange`: contiguous slice copy.
 * `Cslib.Algorithms.WordRAM.OddCycleTransversal.MemReady`: well-formed memory frontier invariant.
 * `Cslib.Algorithms.WordRAM.OddCycleTransversal.MatrixLoaded`: adjacency-matrix memory invariant.
 
 ## Main results
 
-* `Cslib.Algorithms.WordRAM.OddCycleTransversal.fillRange_realizes`,
-  `Cslib.Algorithms.WordRAM.OddCycleTransversal.copyRange_realizes`: exact-basis realization.
-* `Cslib.Algorithms.WordRAM.OddCycleTransversal.fillRange_spec`,
-  `Cslib.Algorithms.WordRAM.OddCycleTransversal.copyRange_spec`: functional specifications.
+* `Cslib.Algorithms.WordRAM.OddCycleTransversal.copyRange_realizes`: exact-basis realization.
+* `Cslib.Algorithms.WordRAM.OddCycleTransversal.copyRange_spec`: functional specification.
 * `Cslib.Algorithms.WordRAM.OddCycleTransversal.matrixLoaded_init`: initial-memory invariant.
 -/
 
@@ -66,66 +63,13 @@ theorem preservesAt_iterate_fst {a : ℕ} {δ β : Type}
     {m : ℕ} (b₀ : β) (hstep : ∀ i < m, ∀ b, PreservesAt a (body (d, (i, b))) ∧
       ∀ s, ((Memory.spec 0).clientResult s (body (d, (i, b)))).1 = i + 1) :
     PreservesAt a (iterate body d m (0, b₀)) := fun s =>
-  (iterate_invariant_of body d (fun rem (ib : ℕ × β) t => ib.1 + rem = m ∧ t.mem a = s.mem a)
-    (fun rem ib t ⟨hsum, hmem⟩ => by
-      obtain ⟨hp, hr⟩ := hstep ib.1 (by omega) ib.2
-      exact ⟨by rw [hr]; omega, (hp t).trans hmem⟩)
-    ⟨Nat.zero_add _, rfl⟩).2
+  (iterate_fst_inv body d m (fun _ _ t => t.mem a = s.mem a)
+    (fun i hi b t hmem =>
+      let ⟨hp, hr⟩ := hstep i hi b
+      ⟨hr t, (hp t).trans hmem⟩)
+    b₀ s rfl).2
 
 /-! ### Array fill and copy helpers -/
-
-/-- Single step of `fillRange`: write `val` to `base + i` and increment `i`. -/
-private def fillStep : (ℕ × ℕ) × ℕ → Memory.Prog ℕ
-  | ((base, val), idx) => do
-    Memory.write (base + idx) val
-    pure (idx + 1)
-
-/-- Fill `len` contiguous memory cells starting at `base` with `val`
-for `d = ((base, val), len)`. -/
-@[expose] def fillRange (d : (ℕ × ℕ) × ℕ) : Memory.Prog Unit := do
-  let _ ← iterate (fun ((base, val), idx) => do
-    Memory.write (base + idx) val
-    pure (idx + 1)) d.1 d.2 0
-  pure ()
-
-private theorem fillStep_realizes :
-    Realizes .exact fillStep (WordEncoding.encode (α := (ℕ × ℕ) × ℕ))
-      (WordEncoding.encode (α := ℕ))
-      (fun w d _ => Fits w (d.1.1 + d.2) ∧ Fits w (d.2 + 1)) (fun _ _ => 0) := by
-  unfold fillStep
-  realize
-  · exact h.1
-  · exact h.2
-
-/-- Exact-basis realization certificate for `fillRange`. -/
-theorem fillRange_realizes :
-    Realizes .exact fillRange (WordEncoding.encode (α := (ℕ × ℕ) × ℕ))
-      (WordEncoding.encode (α := Unit))
-      (fun w d _ => let ((base, _), len) := d; Fits w (base + len)) (fun _ _ => 0) := by
-  change Realizes .exact (fun d : (ℕ × ℕ) × ℕ => do let _ ← iterate fillStep d.1 d.2 0; pure ())
-    _ _ _ _
-  realize [fillStep_realizes]
-  refine iterationSafe_of_stepInv _ _ w d
-    (fun rem (idx : ℕ) _ => idx + rem = d.2 ∧ Fits w (d.1.1 + d.2)) ?_ ⟨Nat.zero_add _, h⟩
-  intro rem idx t ⟨hsum, hfit⟩
-  dsimp only [fillStep]
-  simp only [client_simps]
-  exact ⟨⟨by apply hfit.of_le; omega, by apply hfit.of_le; omega⟩, by omega, hfit⟩
-
-/-- `fillRange` preserves addresses outside `[base, base + len)`. -/
-theorem preservesAt_fillRange {a : ℕ} {d : (ℕ × ℕ) × ℕ}
-    (hout : let ((base, _), len) := d; a < base ∨ base + len ≤ a) :
-    PreservesAt a (fillRange d) := fun s => by
-  rcases d with ⟨⟨base, val⟩, len⟩
-  unfold fillRange
-  rw [StateTransitionSpec.clientState_bind]
-  change ((Memory.spec 0).clientState s (iterate fillStep (base, val) len 0)).mem a = s.mem a
-  refine iterate_invariant_of fillStep (base, val)
-    (fun rem (idx : ℕ) t => idx + rem = len ∧ t.mem a = s.mem a)
-    (fun rem idx t ⟨hsum, hmem⟩ => ?_) ⟨Nat.zero_add _, rfl⟩ |>.2
-  unfold fillStep
-  simp only [client_simps]
-  exact ⟨by omega, (Function.update_of_ne (by omega) _ t.mem).trans hmem⟩
 
 /-- Single step of `copyRange`: copy `src + i` to `dst + i` and increment `i`. -/
 private def copyStep : (ℕ × ℕ) × ℕ → Memory.Prog ℕ
@@ -177,14 +121,6 @@ theorem copyRange_realizes :
 abbrev MemReady (w n : ℕ) (s : Memory.State) : Prop :=
   Memory.WellFormed w s ∧ octWorkspace n ≤ s.frontier
 
-theorem validHistory_bind_ready {α β : Type} {w n : ℕ} {s : Memory.State}
-    (hs : MemReady w n s) {p : Memory.Prog α} {q : α → Memory.Prog β}
-    (hp : (Memory.spec w).ValidHistory s ((Memory.spec w).clientHistory s p))
-    (hq : ∀ x t, MemReady w n t →
-      (Memory.spec w).ValidHistory t ((Memory.spec w).clientHistory t (q x))) :
-    (Memory.spec w).ValidHistory s ((Memory.spec w).clientHistory s (p >>= q)) :=
-  validHistory_bind_step hp (hq _ _ (MonotoneMemInv.pres hs hp))
-
 theorem memReady_write {w n : ℕ} {s : Memory.State} (hs : MemReady w n s) (a v : ℕ)
     (hv : Fits w v) : MemReady w n ⟨Function.update s.mem a v, s.frontier⟩ := by
   refine ⟨⟨hs.1.frontier_fits, fun b => ?_⟩, hs.2⟩
@@ -213,21 +149,6 @@ theorem memoryCost_boundedWhile_le_of {δ σ : Type}
     · rw [ite_eq_right hg]
       simp
 
-theorem validHistory_fillRange {w n : ℕ} {d : (ℕ × ℕ) × ℕ} {s : Memory.State}
-    (hs : MemReady w n s) (hend : let ((base, _), len) := d; base + len ≤ octWorkspace n)
-    (hval : let ((_, val), _) := d; Fits w val) :
-    (Memory.spec w).ValidHistory s ((Memory.spec w).clientHistory s (fillRange d)) := by
-  rcases d with ⟨⟨base, val⟩, len⟩
-  change (Memory.spec w).ValidHistory s
-    ((Memory.spec w).clientHistory s (do let _ ← iterate fillStep (base, val) len 0; pure ()))
-  refine validHistory_bind_step
-    (validHistory_iterate_nat (Inv := MemReady w n) len 0 (fun idx hidx t ht => ⟨?_, ?_⟩) hs)
-    (validHistory_pure _ _ _)
-  · unfold fillStep
-    dsimp only at hend ⊢
-    exact validHistory_write_bind (by have := ht.2; omega) hval (validHistory_pure _ _ _)
-  · unfold fillStep; simp only [client_simps]
-
 theorem validHistory_copyRange {w n : ℕ} {d : (ℕ × ℕ) × ℕ} {s : Memory.State}
     (hs : MemReady w n s) (hsrc : let ((src, _), len) := d; src + len ≤ octWorkspace n)
     (hdst : let ((_, dst), len) := d; dst + len ≤ octWorkspace n) :
@@ -235,22 +156,13 @@ theorem validHistory_copyRange {w n : ℕ} {d : (ℕ × ℕ) × ℕ} {s : Memory
   rcases d with ⟨⟨srcB, dstB⟩, len⟩
   change (Memory.spec w).ValidHistory s
     ((Memory.spec w).clientHistory s (do let _ ← iterate copyStep (srcB, dstB) len 0; pure ()))
-  refine validHistory_bind_step
-    (validHistory_iterate_nat (Inv := MemReady w n) len 0 (fun idx hidx t ht => ⟨?_, ?_⟩) hs)
-    (validHistory_pure _ _ _)
-  · unfold copyStep
-    dsimp only at hsrc hdst ⊢
-    exact validHistory_read_bind (by have := ht.2; omega)
-      (validHistory_write_bind (by have := ht.2; omega) (ht.1.mem_fits _)
-        (validHistory_pure _ _ _))
-  · unfold copyStep; simp only [client_simps]
-
-theorem memoryCost_fillRange_le (d : (ℕ × ℕ) × ℕ) (s : Memory.State) :
-    memoryCost (fillRange d) s ≤ d.2 := by
-  change memoryCost (do let _ ← iterate fillStep d.1 d.2 0; pure ()) s ≤ d.2
-  have hit := memoryCost_iterate_le_of fillStep 1 d.1
-    (fun idx t => by unfold fillStep; exact (le_refl 1)) d.2 0 s
-  exact le_trans (memoryCost_bind_le hit fun _ t => (memoryCost_pure () t).le) (by omega)
+  refine validHistory_iterate_nat_bind hs (fun idx hidx t ht => ⟨?_, rfl⟩)
+    fun _ _ _ => validHistory_pure _ _ _
+  unfold copyStep
+  dsimp only at hsrc hdst ⊢
+  exact validHistory_read_bind (by have := ht.2; omega)
+    (validHistory_write_bind (by have := ht.2; omega) (ht.1.mem_fits _)
+      (validHistory_pure _ _ _))
 
 theorem memoryCost_copyRange_le (d : (ℕ × ℕ) × ℕ) (s : Memory.State) :
     memoryCost (copyRange d) s ≤ 2 * d.2 := by
@@ -262,80 +174,46 @@ theorem memoryCost_copyRange_le (d : (ℕ × ℕ) × ℕ) (s : Memory.State) :
         (le_refl 1 : memoryCost _ t' ≤ 1)) d.2 0 s
   exact le_trans (memoryCost_bind_le hit fun _ t => (memoryCost_pure () t).le) (by omega)
 
-theorem fillRange_spec (base val len : ℕ) (s : Memory.State) :
-    let s' := (Memory.spec 0).clientState s (fillRange ((base, val), len))
-    (∀ i < len, s'.mem (base + i) = val) ∧
-      (∀ a, (a < base ∨ base + len ≤ a) → s'.mem a = s.mem a) := by
-  intro s'
-  refine ⟨?_, fun a ha => preservesAt_fillRange ha s⟩
-  unfold s' fillRange
-  rw [StateTransitionSpec.clientState_bind]
-  change ∀ i < len, ((Memory.spec 0).clientState s (iterate fillStep (base, val) len 0)).mem
-    (base + i) = val
-  have hinv := iterate_invariant_of fillStep (base, val)
-    (fun rem (idx : ℕ) t => idx + rem = len ∧ ∀ i < idx, t.mem (base + i) = val)
-    (fun rem idx t ⟨hsum, hprev⟩ => by
-      unfold fillStep
-      rw [clientResult_bind_write, clientState_bind_write, clientResult_pure, clientState_pure]
-      dsimp only
-      refine ⟨by omega, fun i hi => ?_⟩
-      by_cases h : i = idx
-      · subst h; simp
-      · rw [Function.update_of_ne (by omega)]; exact hprev i (by omega))
-    (n := len) (a := 0) (s := s) ⟨Nat.zero_add _, fun _ h => absurd h (Nat.not_lt_zero _)⟩
-  intro i hi
-  exact hinv.2 i (by omega)
-
 theorem preservesAt_copyRange {a : ℕ} {d : (ℕ × ℕ) × ℕ}
     (hout : let ((_, dst), len) := d; a < dst ∨ dst + len ≤ a) :
-    PreservesAt a (copyRange d) := fun s => by
+    PreservesAt a (copyRange d) := by
   rcases d with ⟨⟨src, dst⟩, len⟩
-  unfold copyRange
-  rw [StateTransitionSpec.clientState_bind]
-  change ((Memory.spec 0).clientState s (iterate copyStep (src, dst) len 0)).mem a = s.mem a
-  refine (iterate_invariant_of copyStep (src, dst)
-    (fun rem (idx : ℕ) t => idx + rem = len ∧ t.mem a = s.mem a)
-    (fun rem idx t ⟨hsum, hmem⟩ => ?_) ⟨Nat.zero_add _, rfl⟩).2
-  unfold copyStep
-  simp only [client_simps]
-  exact ⟨by omega, (Function.update_of_ne (by omega) _ t.mem).trans hmem⟩
+  refine preservesAt_bind (preservesAt_iterate_nat fun idx hidx => ⟨?_, fun _ => rfl⟩)
+    fun _ => preservesAt_pure _ _
+  exact preservesAt_bind (preservesAt_read _ _) fun _ =>
+    preservesAt_bind (preservesAt_write _ (by omega)) fun _ => preservesAt_pure _ _
 
 theorem copyRange_spec {srcB dstB len : ℕ} (hdisj : srcB + len ≤ dstB) (s : Memory.State) :
     let s' := (Memory.spec 0).clientState s (copyRange ((srcB, dstB), len))
     (∀ i < len, s'.mem (dstB + i) = s.mem (srcB + i)) ∧
       (∀ a, (a < dstB ∨ dstB + len ≤ a) → s'.mem a = s.mem a) := by
-  intro s'
   refine ⟨?_, fun a ha => preservesAt_copyRange ha s⟩
-  unfold s' copyRange
+  unfold copyRange
   rw [StateTransitionSpec.clientState_bind]
-  change ∀ i < len, ((Memory.spec 0).clientState s (iterate copyStep (srcB, dstB) len 0)).mem
-    (dstB + i) = s.mem (srcB + i)
-  have hinv := iterate_invariant_of copyStep (srcB, dstB)
-    (fun rem (idx : ℕ) t => idx + rem = len ∧
-      (∀ i < len, t.mem (srcB + i) = s.mem (srcB + i)) ∧
+  refine (iterate_nat_inv copyStep (srcB, dstB) len
+    (fun idx t => (∀ i < len, t.mem (srcB + i) = s.mem (srcB + i)) ∧
       (∀ i < idx, t.mem (dstB + i) = s.mem (srcB + i)))
-    (fun rem idx t ⟨hsum, hsrc, hdst⟩ => by
+    (fun idx hidx t ⟨hsrc, hdst⟩ => by
       unfold copyStep
       rw [clientResult_bind_read, clientState_bind_read, clientResult_bind_write,
         clientState_bind_write, clientResult_pure, clientState_pure]
-      dsimp only
-      refine ⟨by omega, fun i hi => ?_, fun i hi => ?_⟩
-      · rw [Function.update_of_ne (by omega)]
-        exact hsrc i hi
-      · by_cases h : i = idx
-        · subst h
-          simpa using hsrc i (by omega)
-        · rw [Function.update_of_ne (by omega)]
-          exact hdst i (by omega))
-    (n := len) (a := 0) (s := s)
-    ⟨Nat.zero_add _, fun _ _ => rfl, fun _ h => absurd h (Nat.not_lt_zero _)⟩
-  intro i hi
-  exact hinv.2.2 i (by omega)
+      refine ⟨rfl, fun i hi => (Function.update_of_ne (by omega) _ _).trans (hsrc i hi),
+        fun i hi => ?_⟩
+      by_cases h : i = idx
+      · subst h; simpa using hsrc i hidx
+      · exact (Function.update_of_ne (by omega) _ _).trans (hdst i (by omega)))
+    s ⟨fun _ _ => rfl, fun _ h => absurd h (Nat.not_lt_zero _)⟩).2.2
 
 /-- Invariant asserting that row-major adjacency matrix of `G` resides at memory offset `3`. -/
 @[expose] def MatrixLoaded {n : ℕ} (G : SimpleGraph (Fin n)) [DecidableRel G.Adj]
     (s : Memory.State) : Prop :=
   ∀ u v : Fin n, s.mem (3 + u.val * n + v.val) = if G.Adj u v then 1 else 0
+
+/-- `MatrixLoaded` depends only on addresses below `sepBase n`. -/
+theorem MatrixLoaded.congr {n : ℕ} {G : SimpleGraph (Fin n)} [DecidableRel G.Adj]
+    {s₁ s₂ : Memory.State} (hG : MatrixLoaded G s₁)
+    (heq : ∀ a < sepBase n, s₂.mem a = s₁.mem a) : MatrixLoaded G s₂ :=
+  fun u v => (heq _ (by dsimp only [sepBase]; nlinarith [u.isLt, v.isLt])).trans (hG u v)
 
 theorem matrixLoaded_init {n : ℕ} (G : SimpleGraph (Fin n)) [DecidableRel G.Adj] (k : ℕ) :
     MatrixLoaded G (Memory.State.init (encodeInput G k)) := by

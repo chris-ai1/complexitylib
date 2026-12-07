@@ -7,7 +7,7 @@ import argparse
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import sys
@@ -49,12 +49,21 @@ DATA_CHECKS = {
 # files under these roots (its default selection), the ratchets the modules under `RATCHET_ROOT`.
 # Each takes seconds; the post-build audits need whole-library outputs that quick mode does not
 # build, so they stay in the full check.
-HYGIENE_ROOTS = ("CslibFrontier/", "CslibFrontierTests/")
+HYGIENE_ROOTS = ("CslibFrontier/", "CslibFrontierTests/", "CslibFrontierKiCadTests/")
 RATCHET_ROOT = "CslibFrontier/"
 
 
 # `lake lint` runs this driver; quick mode passes it flags that only Batteries' runLinter accepts.
 LINT_DRIVER = "batteries/runLinter"
+
+# Non-Lean paths under `scripts/` or `.github/` that `batteries/runLinter` reads directly;
+# changes to them must still fall back to whole-library `lake lint`.
+# Verified against `.lake/packages/batteries/scripts/runLinter.lean` (`scripts/nolints.json`) and
+# all `@[env_linter]` declarations in Batteries, Mathlib and Cslib (`scripts/nolints-style.txt` is
+# read only by `lake exe lint-style`, not by `lake lint`).
+LINT_READ_PATHS = frozenset({
+    "scripts/nolints.json",
+})
 
 # Default thresholds for `--lint-only`: each scoped target runs its own `runLinter` process, so
 # wide/high-fan-out plans fall back to a single whole-library `lake lint` when scoped linting would
@@ -128,6 +137,64 @@ def imports_from_lean(root: Path, paths: list[str]) -> dict[str, list[str]]:
         raise FullCheck(f"invalid native header-parser response: {error}") from error
 
 
+# A Lake target name; `needs` refers to a target of this package as `@/name`.
+TARGET_NAME = r"[A-Za-z_][A-Za-z_0-9]*"
+
+
+def library_inputs(root: Path) -> dict[str, list[str]]:
+    """The files each library `needs` as `[[input_file]]` targets, as checkout-relative paths.
+
+    A library's `needs` makes every one of its modules depend on the listed targets, so Lake
+    rebuilds all of them when such a file changes (as for a file read with `include_str`, which
+    Lake does not track by itself). Only `needs` entries naming a declared input file of this
+    package are in quick-check scope; any other need, or an input file outside the checkout, falls
+    back to the full check, and so does a `.lean` file declared as an input file.
+    """
+    try:
+        config = tomllib.loads((root / "lakefile.toml").read_text())
+    except (OSError, ValueError) as error:
+        raise FullCheck(f"cannot read Lake configuration: {error}") from error
+    declared = config.get("input_file", [])
+    if not isinstance(declared, list):
+        raise FullCheck("invalid input file configuration")
+    files: dict[str, str] = {}
+    for entry in declared:
+        if not isinstance(entry, dict) or set(entry) - {"name", "path", "text"}:
+            raise FullCheck("custom Lake input file options need full checks")
+        name, path = entry.get("name"), entry.get("path")
+        if not isinstance(name, str) or not re.fullmatch(TARGET_NAME, name) or name in files:
+            raise FullCheck("unsupported or duplicate input file name")
+        # A normalized checkout-relative path, so that it equals Git's name for the file.
+        if (not isinstance(path, str) or Path(path).as_posix() != path or Path(path).is_absolute()
+                or ".." in Path(path).parts):
+            raise FullCheck(f"unsupported input file path {path!r}")
+        # A Lean source is a module too: as an input file it would leave the module selection,
+        # the hygiene checks and the reverse-import traversal below, so it needs full checks.
+        if path.endswith(".lean"):
+            raise FullCheck(f"Lean source declared as an input file: {path}")
+        # Resolving changes the path if any component is a symlink.
+        if not (root / path).is_file() or (root / path).resolve() != root.resolve() / path:
+            raise FullCheck(f"missing or symlinked input file {path}")
+        files[name] = path
+    libraries = config.get("lean_lib", [])
+    needs: dict[str, list[str]] = {}
+    for library in libraries if isinstance(libraries, list) else []:
+        if not isinstance(library, dict) or "needs" not in library:
+            continue
+        targets = library["needs"]
+        if not isinstance(targets, list) or not targets:
+            raise FullCheck("invalid Lake library needs")
+        paths = []
+        for target in targets:
+            match = re.fullmatch(f"@/({TARGET_NAME})", target) if isinstance(target, str) else None
+            if not match or match[1] not in files:
+                raise FullCheck(f"Lake library needs {target!r}, which is not a declared input "
+                                "file; other needs need full checks")
+            paths.append(files[match[1]])
+        needs[library.get("name", "")] = paths
+    return needs
+
+
 SLICE_GLOB = re.compile(r"([A-Za-z_][A-Za-z_0-9]*(?:\.[A-Za-z_][A-Za-z_0-9]*)+)\.([+*])\Z")
 
 
@@ -187,7 +254,9 @@ def source_modules(root: Path) -> tuple[dict[str, str], set[str], set[str]]:
     aggregates: set[str] = set()
     roots: set[str] = set()
     default_plain_roots: set[str] = set()
-    allowed = {"name", "srcDir", "leanOptions", "allowNonModules", "roots", "globs"}
+    # `needs` is supported only on declared input files; `library_inputs` checks it.
+    allowed = {"name", "srcDir", "leanOptions", "allowNonModules", "roots", "globs", "needs"}
+    library_inputs(root)
     for library in libraries:
         if not isinstance(library, dict) or set(library) - allowed:
             raise FullCheck("custom Lake library options need full checks")
@@ -314,6 +383,20 @@ def mixed_prose(path: str) -> bool:
                 and path != "manual/programs-crypto-and-probability/assumptions.md"))
 
 
+def lint_unaffected_path(path: str) -> bool:
+    """Whether `path` is a non-Lean workflow or script file that `lake lint` does not read.
+
+    Used only by `--lint-only` (`run_lint_only`). Local `quick_check.py` still falls back on
+    these paths so the full check validates script and workflow changes.
+    """
+    posix = PurePosixPath(path)
+    if posix.as_posix() != path or posix.is_absolute() or ".." in posix.parts:
+        return False
+    if path.lower().endswith(".lean") or path.lower() in LINT_READ_PATHS:
+        return False
+    return path.startswith((".github/", "scripts/"))
+
+
 def _recorded_head_parents(root: Path) -> set[str]:
     """Commit SHAs recorded in `HEAD`'s `parent` headers (ignoring `.git/shallow` grafts)."""
     parents: set[str] = set()
@@ -326,7 +409,7 @@ def _recorded_head_parents(root: Path) -> set[str]:
 
 
 def make_plan(root: Path, base_ref: str = "origin/main", parser=None, *,
-              focused: bool = False, allow_prose_only: bool = False) -> Plan:
+              focused: bool = False, lint_only: bool = False) -> Plan:
     if git(root, "ls-files", "--unmerged", "-z"):
         raise FullCheck("unresolved merge entries")
     reference = git(root, "rev-parse", "--verify", "--end-of-options", f"{base_ref}^{{commit}}").strip()
@@ -354,19 +437,32 @@ def make_plan(root: Path, base_ref: str = "origin/main", parser=None, *,
         raise FullCheck("unexpected Git change-list format")
     changes = list(zip(fields[::2], fields[1::2]))
     changes += [("A", p) for p in git(root, "ls-files", "--others", "--exclude-standard", "-z").split("\0") if p]
-    mixed = allow_prose_only or any(path.endswith(".lean") for _, path in changes)
+    # An input file a library needs rebuilds all of that library's modules (`library_inputs`).
+    needed_inputs: dict[str, set[str]] = defaultdict(set)
+    for library, paths in library_inputs(root).items():
+        for path in paths:
+            needed_inputs[path].add(library)
+    mixed = lint_only or any(path.endswith(".lean") for _, path in changes)
     prose = {path for _, path in changes if mixed_prose(path)} if mixed else set()
+    lint_ignored = ({path for _, path in changes
+                     if lint_unaffected_path(path) and path not in needed_inputs}
+                    if lint_only else set())
     for status, path in changes:
+        if status == "D" and path in lint_ignored:
+            continue
         if status not in {"A", "M"}:
             raise FullCheck(f"deleted, renamed or unusual change: {path}")
         source = root / path
         if path in prose and (source.resolve() != root.resolve() / path or not source.is_file()):
             raise FullCheck(f"symlinked or missing prose input: {path}")
-        if not path.endswith(".lean") and path not in DATA_CHECKS and path not in prose:
+        if path in lint_ignored and (source.resolve() != root.resolve() / path or not source.is_file()):
+            raise FullCheck(f"symlinked or missing non-Lean input: {path}")
+        if (not path.endswith(".lean") and path not in DATA_CHECKS and path not in prose
+                and path not in lint_ignored and path not in needed_inputs):
             raise FullCheck(f"non-Lean change: {path}")
     checks = [(label, [base if part == "{base}" else part for part in command])
               for path, (label, command) in DATA_CHECKS.items() if path in {p for _, p in changes}]
-    if "references.bib" in prose and not allow_prose_only:
+    if "references.bib" in prose and not lint_only:
         # Removed or edited entries can break existing compiled inventories. Limit the local
         # route to inserting lines, the common case when a paper is cited for the first time.
         new_lines = iter((root / "references.bib").read_text().splitlines())
@@ -374,7 +470,10 @@ def make_plan(root: Path, base_ref: str = "origin/main", parser=None, *,
             raise FullCheck("existing bibliography entries changed")
         checks.append(("documentation configuration and bibliography",
                        [sys.executable, "-B", "scripts/check_docs.py", "--config-only"]))
-    changes = [(status, path) for status, path in changes if path not in DATA_CHECKS and path not in prose]
+    changed_inputs = {path for _, path in changes if path in needed_inputs}
+    changes = [(status, path) for status, path in changes
+               if path not in DATA_CHECKS and path not in prose
+               and path not in lint_ignored and path not in changed_inputs]
     hygiene = sorted(path for _, path in changes if path.startswith(HYGIENE_ROOTS))
     metadata = any(p in {"references.bib", "ROADMAP.md"} or p.startswith("roadmap/") for p in prose)
     if hygiene or metadata:
@@ -384,11 +483,14 @@ def make_plan(root: Path, base_ref: str = "origin/main", parser=None, *,
                            *(["--check-metadata"] if metadata else []), "--", *hygiene]))
     if hygiene:
         # CI's changed-file lints that read only sources: a section-level `@[expose]` with no
-        # definition, and new tests that only restate signatures. The module-doc name lint reads
+        # definition, new tests that only restate signatures, and newly orphaned private
+        # declarations or unused single-tactic imports. The module-doc name lint reads
         # whole-library build outputs, so it stays in the full check.
         checks.insert(1, ("changed-file source lints (doc-name lint skipped)",
                           [sys.executable, "-B", "scripts/check_changed_files.py", "--base", base,
                            "--source-only"]))
+        checks.insert(2, ("dead code (changed files)",
+                          [sys.executable, "-B", "scripts/check_dead_code.py", "--base", base]))
     if any(path.startswith(RATCHET_ROOT) for _, path in changes):
         for label, command in RATCHETS:
             ratchet = (label, [base if part == "{base}" else part for part in command])
@@ -399,6 +501,8 @@ def make_plan(root: Path, base_ref: str = "origin/main", parser=None, *,
     by_path = {path: module for module, path in modules.items()}
     if set(by_path) - visible:
         raise FullCheck("ignored local Lean source has no reliable Git change record")
+    if set(needed_inputs) - visible:
+        raise FullCheck("ignored input file has no reliable Git change record")
     changed: set[str] = set()
     for _, path in changes:
         if path not in by_path:
@@ -415,7 +519,12 @@ def make_plan(root: Path, base_ref: str = "origin/main", parser=None, *,
                                  (root / modules[aggregate]).read_text(), added - aggregates):
             raise FullCheck(f"library import aggregate {aggregate} changed beyond imports of "
                             "modules this change adds")
-    if allow_prose_only and not changed:
+    # The modules to rebuild: the changed ones and every module of a library needing a changed
+    # input file. Only `changed` holds edited sources, for the aggregate and linter checks above.
+    rebuilt = changed | {module for path in changed_inputs for library in needed_inputs[path]
+                         for module in modules
+                         if module == library or module.startswith(library + ".")}
+    if lint_only and not rebuilt:
         lint = lint_scope(root, aggregates, set(), defaultdict(set))
         return Plan(base, [], checks, lint)
     executables = executable_sources(root)
@@ -431,8 +540,8 @@ def make_plan(root: Path, base_ref: str = "origin/main", parser=None, *,
                 if dependency not in modules:
                     raise FullCheck(f"missing local import {dependency} in {path}")
                 reverse[dependency].add(consumer)
-    affected = set(changed)
-    queue = deque(sorted(changed))
+    affected = set(rebuilt)
+    queue = deque(sorted(rebuilt))
     while queue:
         for consumer in sorted(reverse[queue.popleft()]):
             if consumer not in affected:
@@ -450,14 +559,14 @@ def make_plan(root: Path, base_ref: str = "origin/main", parser=None, *,
                 executable_local_imports.add(dependency)
                 if dependency in affected:
                     exe_affected = True
-            elif changed and any(
+            elif rebuilt and any(
                     (directory / Path(*dependency.split(".")).with_suffix(".lean")).exists()
                     for directory in (exe.source, root)):
                 # A helper outside the library graph may import a changed module indirectly.
                 # Build its executable conservatively instead of silently omitting that client.
                 unindexed_executable_helper = True
                 exe_affected = True
-        if changed and exe_affected:
+        if rebuilt and exe_affected:
             executable_targets.add(exe.target)
     # Only named whole-library tests with no importing client may be deferred. Keep directly
     # edited tests and every ordinary client, including clients that import the aggregate.
@@ -465,8 +574,8 @@ def make_plan(root: Path, base_ref: str = "origin/main", parser=None, *,
     # Unindexed executable helpers can import further local modules outside this graph; indexed
     # library imports of executables are checked explicitly via `executable_local_imports`.
     if focused and not unindexed_executable_helper:
-        global_tests = {"CslibFrontierTests.Axioms", "CslibFrontierTests.Smoke"}
-        deferred = {test for test in (affected & global_tests) - changed - executable_local_imports
+        global_tests = {"CslibFrontierTests.Axioms"}
+        deferred = {test for test in (affected & global_tests) - rebuilt - executable_local_imports
                     if not reverse[test]}
         affected -= deferred
     # Traverse aggregates above: a real client importing one must never disappear from the plan.
@@ -523,7 +632,7 @@ def run_lint_only(root: Path, base_ref: str, *,
                   parser=None) -> int:
     """Run declaration linting scoped to affected library modules, falling back to `lake lint`."""
     try:
-        plan = make_plan(root, base_ref, parser=parser, allow_prose_only=True)
+        plan = make_plan(root, base_ref, parser=parser, lint_only=True)
     except (FullCheck, OSError, ValueError, TypeError) as error:
         if no_full_fallback:
             print(f"Scoped lint cannot plan this change: {error}.", flush=True)

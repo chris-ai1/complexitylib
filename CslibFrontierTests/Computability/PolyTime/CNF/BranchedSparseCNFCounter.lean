@@ -21,10 +21,11 @@ open Cslib.Complexity.SparseCNFLeafCounter Cslib.Complexity.SubexponentialSAT
 open Cslib.Complexity.SubexponentialSAT.SparsePolyCounter Cslib.GenericRAM.ExhaustiveCountFallback
 open Cslib.Logic.PL Cslib.Logic.PL.CNF Cslib.Logic.PL.ClauseSet.Sparsification Turing.MultiTapeTM
 
-local notation "encLeafIn" => encPair (encPair encUnit encUnary) encCNF
+local notation "encLeafIn" => encProd (encProd encUnit encUnary) encCNF
 
 /-- Concrete branch evaluator executing streaming `countSystemExhaustive` on `(n', eqs')`. -/
-abbrev exhBranchEval (inp : BranchEvalInput) : ℕ := countSystemExhaustive (inp.1.1, inp.2.2.2)
+abbrev exhBranchEval (inp : BranchEvalInput) : ℕ :=
+  countSystemExhaustive (inp.numVars, inp.equations)
 private abbrev declExh (k a b c : ℕ) := branchedSparseCNFDeclaredCounter k a b c exhBranchEval
 private abbrev leafExh (k a b c : ℕ) := branchedSparseCNFLeafCounter k a b c exhBranchEval
 
@@ -105,12 +106,9 @@ example (x : (Unit × ℕ) × CNF ℕ) :
 
 -- 5. Concrete `NativeCertificate`, `.isComputable`, and `PolyBounded` workspace checks.
 private theorem computableInPolyTime_exhBranchProj :
-    ComputableInPolyTime (fun inp : BranchEvalInput => (inp.1.1, inp.2.2.2))
-      encBranchEvalInput (encPair encUnary (encList (encList (encList encNat)))) := by
-  unfold encBranchEvalInput
-  exact ((ComputableInPolyTime.fst _ _).comp (ComputableInPolyTime.fst _ _)).prod
-    ((ComputableInPolyTime.snd _ _).comp
-      ((ComputableInPolyTime.snd _ _).comp (ComputableInPolyTime.snd _ _)))
+    ComputableInPolyTime (fun inp : BranchEvalInput => (inp.numVars, inp.equations))
+      encBranchEvalInput (encProd encUnary (encList (encList (encList encNat)))) := by
+  fun_prop
 private noncomputable def exhBranchCert :
     NativeCertificate exhBranchEval encBranchEvalInput encNat :=
   countSystemExhaustiveCertificate.comp (.ofPolyTime computableInPolyTime_exhBranchProj)
@@ -129,7 +127,7 @@ private noncomputable abbrev cDeclTest :=
 private noncomputable abbrev cLeafTest :=
   branchedSparseCNFLeafCertificate 3 2 2 2 exhBranchCert exhBranchEval_le
 example : ComputableInPolyTime (fun p : Unit × ℕ => leafDensityRatio 3 p.2)
-      (encPair encUnit encUnary) encUnary ∧
+      (encProd encUnit encUnary) encUnary ∧
     IsComputable (declExh 3 2 2 2) encLeafIn encNat ∧
     IsComputable (leafExh 3 2 2 2) encLeafIn encNat ∧
     PolyBounded (fun x => (encLeafIn x).length) cDeclTest.space ∧

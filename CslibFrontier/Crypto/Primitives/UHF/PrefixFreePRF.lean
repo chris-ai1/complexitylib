@@ -130,17 +130,17 @@ private theorem isOraclePPT_prefixFreeCollisionReduction {width outLen : ℕ →
     {cap : ℕ → List Bool → ℕ}
     {valid : ℕ → List Bool → Bool} {guessPair : ℕ × ℕ → ProbComp (CollisionGuess (List Bool))}
     (hwidth : ComputableInPolyTime width encUnary encUnary)
-    (hcap : ComputableInPolyTime (fun p => cap p.1 p.2) (encPair encUnary encBits) encUnary)
+    (hcap : ComputableInPolyTime (fun p => cap p.1 p.2) (encProd encUnary encBits) encUnary)
     (hcapEq : ∀ {n word block}, valid n word = true → block.length = width n →
       cap n (word ++ block) = outLen n)
-    (hvalid : ComputableInPolyTime (fun p => valid p.1 p.2) (encPair encUnary encBits) encBool)
-    (hguess : IsPPTOn (encPair encUnary encUnary) (encCollisionGuess encBits) guessPair) :
+    (hvalid : ComputableInPolyTime (fun p => valid p.1 p.2) (encProd encUnary encBits) encBool)
+    (hguess : IsPPTOn (encProd encUnary encUnary) (encCollisionGuess encBits) guessPair) :
     IsOraclePPT encBool (prefixFreeCollisionReduction width outLen valid guessPair) := by
   have hcert : IsOraclePPT encBool
       (prefixFreeCollisionReductionWithCap width cap valid guessPair) := by
     let encGuess := encCollisionGuess encBits
-    let encInput := encPair encUnary encBits
-    let encStage := encPair encInput encGuess
+    let encInput := encProd encUnary encBits
+    let encStage := encProd encInput encGuess
     have hn := ComputableInPolyTime.fst encUnary encBits
     have hrun := hguess.preprocess (hn.prod hn)
     have hn' := hn.comp (ComputableInPolyTime.fst encInput encGuess)
@@ -160,8 +160,8 @@ private theorem isOraclePPT_prefixFreeCollisionReduction {width outLen : ℕ →
     have hstage := ComputableInPolyTime.fst encStage encBits
     have hcompare := ComputableInPolyTime.decide_eq'
       ((ComputableInPolyTime.snd encStage encBits).comp
-        (ComputableInPolyTime.fst (encPair encStage encBits) encBits))
-      (ComputableInPolyTime.snd (encPair encStage encBits) encBits)
+        (ComputableInPolyTime.fst (encProd encStage encBits) encBits))
+      (ComputableInPolyTime.snd (encProd encStage encBits) encBits)
     refine hrun.isOraclePPTOn.bind_with
       (IsOraclePPTOn.cond hguard ?_ (ComputableInPolyTime.const false).isOraclePPTOn)
     apply hleft.bind_with
@@ -222,9 +222,9 @@ theorem isPrefixFreeOraclePPT_prefixFreeCollisionReduction {width outLen : ℕ �
     {guessPair : ℕ × ℕ → ProbComp (CollisionGuess (List Bool))}
     (hwidth : ComputableInPolyTime width encUnary encUnary)
     (hout : ComputableInPolyTime outLen encUnary encUnary)
-    (hvalid : ComputableInPolyTime (fun p => valid p.1 p.2) (encPair encUnary encBits) encBool)
+    (hvalid : ComputableInPolyTime (fun p => valid p.1 p.2) (encProd encUnary encBits) encBool)
     (haligned : ∀ n w, valid n w = true → 0 < width n ∧ width n ∣ w.length)
-    (hguess : IsPPTOn (encPair encUnary encUnary) (encCollisionGuess encBits) guessPair) :
+    (hguess : IsPPTOn (encProd encUnary encUnary) (encCollisionGuess encBits) guessPair) :
     IsPrefixFreeOraclePPT oracleValid outLen
       (prefixFreeCollisionReduction width outLen valid guessPair) :=
   ⟨isOraclePPT_prefixFreeCollisionReduction
@@ -389,7 +389,7 @@ theorem isComputationalUHF_of_extendable_prefixFreePRF
     {family : List Bool → List Bool → List Bool}
     (hPRF : PrefixFreePseudorandomFunctionOn oracleValid outLen family)
     (hwidth : ComputableInPolyTime width encUnary encUnary)
-    (hvalid : ComputableInPolyTime (fun p => valid p.1 p.2) (encPair encUnary encBits) encBool)
+    (hvalid : ComputableInPolyTime (fun p => valid p.1 p.2) (encProd encUnary encBits) encBool)
     (haligned : ∀ n word, valid n word = true → 0 < width n ∧ width n ∣ word.length)
     (hDomain : ∀ {n word block}, valid n word = true → block.length = width n →
       oracleValid n (word ++ block) = true)
@@ -403,7 +403,7 @@ theorem isComputationalUHF_of_extendable_prefixFreePRF
   apply Game.Indistinguishable.of_negligible_succProbability
   intro guessPair hguess
   let cap (n : ℕ) (query : List Bool) := (family (List.replicate n false) query).length
-  have hcap : ComputableInPolyTime (fun p => cap p.1 p.2) (encPair encUnary encBits) encUnary :=
+  have hcap : ComputableInPolyTime (fun p => cap p.1 p.2) (encProd encUnary encBits) encUnary :=
     (hPRF.polyTime.comp
       (((ComputableInPolyTime.bitsReplicate false).comp
         (ComputableInPolyTime.fst encUnary encBits)).prod
@@ -444,7 +444,7 @@ private theorem isPrefixFree_prefixFreeBatchQueries {width count : ℕ}
       {word | word ∈ prefixFreeBatchQueries width count valid guesses} := by
   let messages := ((guesses.take count).filter valid).eraseDupsBy fun a b => decide (a = b)
   have hvalid (word : List Bool) (hm : word ∈ messages) : valid word = true :=
-    (List.mem_filter.mp ((List.eraseDupsBy_sublist _).subset hm)).2
+    (List.mem_filter.mp (List.eraseDupsBy_sublist.subset hm)).2
   change InformationTheory.IsPrefixFree {word | word ∈
     if (PRF.freshBatchWordBlock width messages).isSome then
       messages.map (fun msg => msg ++ (PRF.freshBatchWordBlock width messages).getD []) else []}
@@ -474,7 +474,7 @@ private theorem length_prefixFreeBatchQueries_le (width count : ℕ) (valid : Li
       count := by
   dsimp only [prefixFreeBatchQueries]
   split
-  · exact (List.length_map _).le.trans (((List.eraseDupsBy_sublist _).length_le.trans
+  · exact (List.length_map _).le.trans ((List.eraseDupsBy_sublist.length_le.trans
       (List.length_filter_le _ _)).trans (List.length_take_le _ _))
   · exact Nat.zero_le _
 
@@ -499,7 +499,7 @@ private theorem computableInPolyTime_prefixFreeBatchQueries {α : Type}
     {guesses : α → List (List Bool)}
     (hwidth : ComputableInPolyTime width input encUnary)
     (hcount : ComputableInPolyTime count input encUnary)
-    (hvalid : ComputableInPolyTime (fun p => valid p.1 p.2) (encPair input encBits) encBool)
+    (hvalid : ComputableInPolyTime (fun p => valid p.1 p.2) (encProd input encBits) encBool)
     (hguesses : ComputableInPolyTime guesses input (encList encBits)) :
     ComputableInPolyTime (fun a => prefixFreeBatchQueries (width a) (count a) (valid a) (guesses a))
       input (encList encBits) := by
@@ -508,7 +508,7 @@ private theorem computableInPolyTime_prefixFreeBatchQueries {α : Type}
     (decide_eq' (fst _ _).snd' (snd _ _))
   let block (a : α) := PRF.freshBatchWordBlock (width a)
     ((((guesses a).take (count a)).filter (valid a)).eraseDupsBy fun u v => decide (u = v))
-  have hchoice : ComputableInPolyTime block input (encOption encBits) :=
+  have hchoice : ComputableInPolyTime block input (encSilentOption encBits) :=
     PRF.computableInPolyTime_freshBatchWordBlock.comp (hwidth.prod hmessages)
   have hblock := hchoice.optionGetDWithInput (const [])
   have hqueries := mapWithInput (f := fun a word => word ++ (block a).getD []) hmessages
@@ -524,12 +524,12 @@ theorem isOraclePPT_prefixFreeBatchReduction {width outLen Q : ℕ → ℕ}
     (hwidth : ComputableInPolyTime width encUnary encUnary)
     (hout : ComputableInPolyTime outLen encUnary encUnary)
     (hQ : ComputableInPolyTime Q encUnary encUnary)
-    (hvalid : ComputableInPolyTime (fun p => valid p.1 p.2) (encPair encUnary encBits) encBool)
-    (hguess : IsPPTOn (encPair encUnary encUnary) (encList encBits) guessBatch) :
+    (hvalid : ComputableInPolyTime (fun p => valid p.1 p.2) (encProd encUnary encBits) encBool)
+    (hguess : IsPPTOn (encProd encUnary encUnary) (encList encBits) guessBatch) :
     IsOraclePPT encBool (prefixFreeBatchReduction width outLen Q valid guessBatch) := by
-  let encInput := encPair encUnary encBits
+  let encInput := encProd encUnary encBits
   let encWords := encList encBits
-  let encStage := encPair encInput encWords
+  let encStage := encProd encInput encWords
   have hn := fst encUnary encBits
   have hrun := hguess.preprocess (hn.prod hn)
   have hn' := hn.comp (fst encInput encWords)
@@ -567,9 +567,9 @@ theorem isPrefixFreeOraclePPT_prefixFreeBatchReduction {width outLen Q : ℕ →
     (hwidth : ComputableInPolyTime width encUnary encUnary)
     (hout : ComputableInPolyTime outLen encUnary encUnary)
     (hQ : ComputableInPolyTime Q encUnary encUnary)
-    (hvalid : ComputableInPolyTime (fun p => valid p.1 p.2) (encPair encUnary encBits) encBool)
+    (hvalid : ComputableInPolyTime (fun p => valid p.1 p.2) (encProd encUnary encBits) encBool)
     (haligned : ∀ n word, valid n word = true → 0 < width n ∧ width n ∣ word.length)
-    (hguess : IsPPTOn (encPair encUnary encUnary) (encList encBits) guessBatch) :
+    (hguess : IsPPTOn (encProd encUnary encUnary) (encList encBits) guessBatch) :
     IsPrefixFreeOraclePPT oracleValid outLen (prefixFreeBatchReduction width outLen Q valid
       guessBatch) :=
   ⟨isOraclePPT_prefixFreeBatchReduction hwidth hout hQ hvalid hguess,
@@ -617,9 +617,9 @@ theorem succProbability_multiQueryGame_le_real_prefixFreeBatchReduction
       valid n v = true ∧ family (List.ofFn key) u = family (List.ofFn key) v
   · let messages := (guesses.filter (valid n)).eraseDupsBy fun a b => decide (a = b)
     have hvalid (word : List Bool) (hm : word ∈ messages) : valid n word = true :=
-      (List.mem_filter.mp ((List.eraseDupsBy_sublist _).subset hm)).2
+      (List.mem_filter.mp (List.eraseDupsBy_sublist.subset hm)).2
     have hlen : messages.length ≤ Q n :=
-      ((List.eraseDupsBy_sublist _).length_le.trans (List.length_filter_le _ _)).trans
+      (List.eraseDupsBy_sublist.length_le.trans (List.length_filter_le _ _)).trans
         (hBudget guesses hguesses)
     have hcount : (messages.map fun word => word.length / width n).sum ≤
         messages.length * maxBlocks := by
@@ -718,7 +718,7 @@ theorem eval_prfIdealGameOn_prefixFreeBatchReduction_le
     | some block =>
       simp only [hBlock, Option.isSome_some, Option.getD_some, ↓reduceIte] at hw
       obtain ⟨w, hm, rfl⟩ := List.mem_map.mp hw
-      exact hDomain (List.mem_filter.mp ((List.eraseDupsBy_sublist _).subset hm)).2
+      exact hDomain (List.mem_filter.mp (List.eraseDupsBy_sublist.subset hm)).2
         (PRF.length_freshBatchWordBlock_of_eq_some hBlock)
   have hCalls : program.QueriesSatisfy (fun word => oracleValid n word = true) :=
     OracleComp.QueriesSatisfy.mapM fun word hw =>
@@ -806,14 +806,14 @@ theorem succProbability_multiQueryGame_le_prefixFreeBatchReduction
 cap on the length of every supported list of guesses. -/
 theorem exists_computableInPolyTime_batchQueryCap
     {guessBatch : ℕ × ℕ → ProbComp (List (List Bool))}
-    (hGuess : IsPPTOn (encPair encUnary encUnary) (encList encBits) guessBatch) :
+    (hGuess : IsPPTOn (encProd encUnary encUnary) (encList encBits) guessBatch) :
     ∃ Q : ℕ → ℕ, ComputableInPolyTime Q encUnary encUnary ∧
       ∀ n guesses, guesses ∈ (ProbComp.eval (guessBatch (n, n))).support →
         guesses.length ≤ Q n := by
   obtain ⟨c, d, hLength⟩ := hGuess.length_le
   refine ⟨fun n => c * (2 * n + 1 + n + 1) ^ d, by fun_prop, fun n guesses hGuesses =>
     (length_le_length_encList encBits guesses).trans ?_⟩
-  simpa only [length_encPair, encUnary_apply, List.length_replicate] using
+  simpa only [length_encProd, encUnary_apply, List.length_replicate] using
     hLength (n, n) guesses hGuesses
 
 /-- Boneh–Shoup v0.6, Theorem 7.4 (printed pp. 259–260), in the word model. An extendable
@@ -832,7 +832,7 @@ theorem isMultiQueryUHF_of_extendable_prefixFreePRF
     {family : List Bool → List Bool → List Bool}
     (hPRF : PrefixFreePseudorandomFunctionOn oracleValid outLen family)
     (hwidth : ComputableInPolyTime width encUnary encUnary)
-    (hvalid : ComputableInPolyTime (fun p => valid p.1 p.2) (encPair encUnary encBits) encBool)
+    (hvalid : ComputableInPolyTime (fun p => valid p.1 p.2) (encProd encUnary encBits) encBool)
     (haligned : ∀ n word, valid n word = true → 0 < width n ∧ width n ∣ word.length)
     (hBlocks : ∀ n word, valid n word = true → word.length / width n ≤ maxBlocks n)
     (hMaxBlocks : PolynomiallyBounded maxBlocks)

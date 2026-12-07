@@ -7,6 +7,7 @@ Authors: Edward Lockhart, Samuel Schlesinger
 module
 
 import CslibFrontier.Computability.Machines.Turing.MultiTape.Complexity.PolyTime.ZModLinAlg
+import CslibFrontier.Computability.PolyTime.BinaryField
 import Mathlib.Data.Nat.Prime.Defs
 
 /-! # Clients of polynomial-time linear algebra over `ZMod p` -/
@@ -17,15 +18,15 @@ open Turing.MultiTapeTM Cslib.Complexity.ZModLinAlg
 
 /-! ### Encoding layout preservation -/
 
-/-- `encPivotRow` preserves the exact bit layout of `encPair encUnary encZModVec`. -/
+/-- `encPivotRow` preserves the exact bit layout of `encProd encUnary encZModVec`. -/
 example (pr : PivotRow) :
-    encPivotRow pr = encPair encUnary encZModVec (pr.index, pr.row) :=
+    encPivotRow pr = encProd encUnary encZModVec (pr.index, pr.row) :=
   encPivotRow_apply pr
 
-/-- `encPivotBasis` preserves the exact bit layout of `encList (encPair encUnary encZModVec)`. -/
+/-- `encPivotBasis` preserves the exact bit layout of `encList (encProd encUnary encZModVec)`. -/
 example (B : PivotBasis) :
     encPivotBasis B =
-      encList (encPair encUnary encZModVec) (B.map fun pr => (pr.index, pr.row)) := by
+      encList (encProd encUnary encZModVec) (B.map fun pr => (pr.index, pr.row)) := by
   induction B with
   | nil => rfl
   | cons pr B ih =>
@@ -159,10 +160,18 @@ example :
 example :
     ComputableInPolyTime (fun x : (ℕ × PivotBasis) × List (List ℕ) =>
         vecListInsert x.1.1 x.1.2 x.2)
-      (encPair (encPair encNat encPivotBasis) (encList encZModVec)) encPivotBasis := by
+      (encProd (encProd encNat encPivotBasis) (encList encZModVec)) encPivotBasis := by
   fun_prop
 
 example :
     ComputableInPolyTime (fun pr : PivotRow => (pr.index, pr.row))
-      encPivotRow (encPair encUnary encZModVec) := by
+      encPivotRow (encProd encUnary encZModVec) := by
   fun_prop
+
+-- Reduction keeps two independent rows and preserves their coordinate span.
+example :
+    let pivots := Cslib.BinaryField.pivotBasisOfWords
+      [[false, true, false], [true, true, false], [true, false, false]]
+    pivots.length = 2 ∧ inSpanBool 2 pivots [1, 0, 0] = true ∧
+      inSpanBool 2 pivots [0, 0, 1] = false := by
+  decide +kernel

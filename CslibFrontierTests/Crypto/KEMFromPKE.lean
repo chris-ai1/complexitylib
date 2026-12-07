@@ -30,7 +30,7 @@ open scoped NNReal
 
 /-- The existing length-only encryption fixture has a native certificate. -/
 theorem lengthOnlyEncrypt_ppt :
-    IsPPTOn (encPair encUnary (encPair encBits encBits)) encBits
+    IsPPTOn (encProd encUnary (encProd encBits encBits)) encBits
       (fun p => lengthOnlyEncrypt p.1 p.2.1 p.2.2) := by
   unfold lengthOnlyEncrypt
   ppt
@@ -42,7 +42,7 @@ theorem kemINDCPA_doubleKey_lengthOnly :
       (encryptKeyEncaps (fun n => 2 * n) lengthOnlyEncrypt) :=
   wordINDCPA_lengthOnly.kemINDCPA_encryptKeyEncaps (by fun_prop)
 
-example : IsPPTOn (encPair encUnary encBits) (encPair encBits encBits)
+example : IsPPTOn (encProd encUnary encBits) (encProd encBits encBits)
     (fun p => encryptKeyEncaps (fun n => 2 * n) lengthOnlyEncrypt p.1 p.2) :=
   isPPTOn_encryptKeyEncaps (by fun_prop) lengthOnlyEncrypt_ppt
 
@@ -91,12 +91,12 @@ theorem advantage_encryptKeyEncaps_revealing (n : ℕ) :
   simp only [kemRealGame, kemRealGameWith,
     kemIdealGame, kemIdealGameWith, encryptKeyEncaps, eqKemDistinguisher,
     ProbComp.eval_bind, ProbComp.eval_pure, BitString.eval_sampleList,
-    BitString.uniformList_succ, BitString.uniformList_zero, encPair_apply, encBits_apply,
-    unframe_frame_append, dropFrame_frame_append, PMF.bind_bind, PMF.pure_bind,
+    BitString.uniformList_succ, BitString.uniformList_zero, encProd_apply, encBits_apply,
+    undelimit_delimit_append, dropDelimited_delimit_append, PMF.bind_bind, PMF.pure_bind,
     decide_true, PMF.bind_const, Game.advantage, Game.succProbability, PMF.bind_apply,
     PMF.uniformOfFintype_apply,
     Fintype.card_bool, tsum_bool]
-  norm_num [NNReal.nndist_eq]
+  norm_num [NNReal.nnDist_eq]
   rw [ENNReal.toNNReal_add] <;>
     norm_num [ENNReal.toNNReal_add, ENNReal.toNNReal_mul, ENNReal.toNNReal_inv,
       ENNReal.toNNReal_ofNat, ENNReal.mul_eq_top, ENNReal.inv_eq_top]

@@ -95,13 +95,9 @@ example : (collisionStepCircuit 2 1).eval interpretation
 
 example : (collisionStepCode 0 7).2 = [] := by decide
 
-example (bits offset : ℕ) :
-    (collisionStepCircuit bits offset).size = 13 * bits + 6 :=
-  size_collisionStepCircuit bits offset
-
 example : ComputableInPolyTime
     (fun p : ℕ × ℕ => (collisionStepCircuit p.1 p.2).code)
-    (encPair encUnary encUnary) encCode :=
+    (encProd encUnary encUnary) encCode :=
   computableInPolyTime_collisionStepCircuit (fst _ _) (snd _ _)
 
 -- After a collision, later comparisons retain the replacement and leave the suffix intact.

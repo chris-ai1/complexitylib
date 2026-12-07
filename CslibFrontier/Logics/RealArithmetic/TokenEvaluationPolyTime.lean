@@ -43,7 +43,7 @@ private theorem pushResidue_polyTime {γ : Type} {enc : γ ↪ List Bool}
     (hvalue : ComputableInPolyTime value enc encNat)
     (hstack : ComputableInPolyTime stack enc (encList encNat)) :
     ComputableInPolyTime (fun a => some (value a :: stack a)) enc
-      (encOption (encList encNat)) :=
+      (encSilentOption (encList encNat)) :=
   (optionSome _).comp ((cons encNat).comp (hvalue.prod hstack))
 
 private def combineResidues (op : ℕ × ℕ → ℕ) (p : ℕ) (stack : List ℕ) : Option (List ℕ) :=
@@ -53,11 +53,11 @@ private def combineResidues (op : ℕ × ℕ → ℕ) (p : ℕ) (stack : List �
 @[local fun_prop]
 private theorem combineResidues_polyTime {γ : Type} {enc : γ ↪ List Bool}
     {op : ℕ × ℕ → ℕ} {modulus : γ → ℕ} {stack : γ → List ℕ}
-    (hop : ComputableInPolyTime op (encPair encNat encNat) encNat)
+    (hop : ComputableInPolyTime op (encProd encNat encNat) encNat)
     (hp : ComputableInPolyTime modulus enc encNat)
     (hs : ComputableInPolyTime stack enc (encList encNat)) :
     ComputableInPolyTime (fun a => combineResidues op (modulus a) (stack a)) enc
-      (encOption (encList encNat)) := by
+      (encSilentOption (encList encNat)) := by
   have ht := (listTail encNat).comp hs
   exact ((listIsEmpty' encNat).comp ht).ite' (.const none) <| pushResidue_polyTime
     (binary_mod' (hop.comp (((headD 0).comp hs).prod ((headD 0).comp ht))) hp)
@@ -73,11 +73,11 @@ theorem evalTokenStep_polyTime {γ : Type} {enc : γ ↪ List Bool}
     (hs : ComputableInPolyTime stack enc (encList encNat))
     (ht : ComputableInPolyTime token enc encTermToken) :
     ComputableInPolyTime (fun a => evalTokenStep (modulus a) (point a) (token a) (stack a))
-      enc (encOption (encList encNat)) := by
+      enc (encSilentOption (encList encNat)) := by
   have hc := pushResidue_polyTime
     (intBin_emodNat' (snd enc encIntBin) (hp.comp (fst enc encIntBin)))
     (hs.comp (fst enc encIntBin))
-  let encVar := encPair (encPair enc (encSum encUnary (encSum encUnit encUnit))) encUnary
+  let encVar := encProd (encProd enc (encSum encUnary (encSum encUnit encUnit))) encUnary
   have hp1 := (fst enc (encSum encUnary (encSum encUnit encUnit))).comp (fst _ encUnary)
   have hvar := pushResidue_polyTime (enc := encVar)
     (binary_mod' (listGetDWithInput (hx.comp hp1) (snd _ encUnary) 0) (hp.comp hp1))
@@ -89,8 +89,8 @@ theorem evalTokenStep_polyTime {γ : Type} {enc : γ ↪ List Bool}
         (fun op => op.elim
           (fun _ => combineResidues (fun p => p.1 + p.2) (modulus a) (stack a))
           (fun _ => combineResidues (fun p => p.1 * p.2) (modulus a) (stack a)))))
-      enc (encOption (encList encNat)) := by fun_prop
-  refine h.of_enc_eq fun a => congrArg (encOption (encList encNat)) ?_
+      enc (encSilentOption (encList encNat)) := by fun_prop
+  refine h.of_enc_eq fun a => congrArg (encSilentOption (encList encNat)) ?_
   rcases token a with z | i | _ | _
   · rfl
   · simp only [Sum.elim_inr, Sum.elim_inl, evalTokenStep, List.getD_eq_getElem?_getD]
@@ -106,13 +106,13 @@ theorem evalTokenStack_polyTime {γ : Type} {enc : γ ↪ List Bool}
     (hx : ComputableInPolyTime point enc (encList encNat))
     (ht : ComputableInPolyTime tokens enc (encList encTermToken)) :
     ComputableInPolyTime (fun a => evalTokenStack (modulus a) (point a) (tokens a) [])
-      enc (encOption (encList encNat)) := by
-  let stackEnc := encOption (encList encNat)
+      enc (encSilentOption (encList encNat)) := by
+  let stackEnc := encSilentOption (encList encNat)
   let step (a : γ) (state : Option (List ℕ)) (token : TermToken) :=
     state.bind (evalTokenStep (modulus a) (point a) token)
-  let stepEnc := encPair (encPair enc stackEnc) encTermToken
+  let stepEnc := encProd (encProd enc stackEnc) encTermToken
   have hkeep := fst stepEnc (encList encNat)
-  have hparam := ((fst enc stackEnc).comp (fst (encPair enc stackEnc) encTermToken)).comp hkeep
+  have hparam := ((fst enc stackEnc).comp (fst (encProd enc stackEnc) encTermToken)).comp hkeep
   have hstep : ComputableInPolyTime (fun a => step a.1.1 a.1.2 a.2) stepEnc stackEnc := by
     dsimp only [step]
     option_match_to_elim
@@ -211,10 +211,10 @@ theorem evalTermWord_polyTime {γ : Type} {enc : γ ↪ List Bool}
     (hx : ComputableInPolyTime point enc (encList encNat))
     (hw : ComputableInPolyTime word enc encBits) :
     ComputableInPolyTime (fun a => evalTermWord (modulus a) (point a) (word a))
-      enc (encOption encNat) := by
+      enc (encSilentOption encNat) := by
   have hinput := fst enc (encList encTermToken)
   have hsingle := (((listIsEmpty' encNat).comp (listTail encNat)).ite'
-    (head? encNat) (.const none)).comp (snd (encPair enc (encList encTermToken)) (encList encNat))
+    (head? encNat) (.const none)).comp (snd (encProd enc (encList encTermToken)) (encList encNat))
   unfold evalTermWord
   option_match_to_elim
   exact (termTokensDecoder.computable.comp hw).optionElimWithInput (.const none) <|

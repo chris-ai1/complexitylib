@@ -19,6 +19,16 @@ construction or transcribed algorithm has subtle model boundaries—such as self
 edges in a multigraph model, an asymmetric matrix where transpose conventions differ, or repeated
 and malformed oracle queries—include a concrete checked witness in the tests exercising that
 boundary so an off-by-one guard, transposed convention or unintended restriction fails elaboration.
+Likewise, for a new or changed admitted class bounding runtime, space or input length, include a
+checked witness showing it admits a non-trivial program or adversary appropriate to the declared
+model across parameters (not only a zero- or constant-time dummy), in a test only if the library
+has none (#11067); when the class's intended model includes input-reading behavior (unlike e.g. an
+empty-input query-only class), make that witness read its input across parameters. For a soundness,
+knowledge or security game parameterized by a statement, commitment or cheating predicate, check
+that the underlying relation admits both valid and invalid instances (so the cheating event is
+satisfiable rather than ruled out by surjectivity or an unsatisfiable predicate; #11154). For a
+quantitative lower-bound or separation test, pick concrete parameters where the claimed bound is
+non-trivial (not forced by `0 ≤ n` or an arithmetically or logically vacuous inequality; #11732).
 
 Search for existing notions before adding public definitions. Reuse or extend them when they
 express the intended mathematics; explain a non-obvious decision to introduce a parallel notion.
@@ -62,9 +72,10 @@ its presentation claims, so this is the part of a change that review exists to c
    under "Limitations", in the PR body, at the end of a docstring or in an inventory scope note
    does not meet this rule.
 3. **No vacuous headlines.** A headline—or a step landed under rule 2—whose hypotheses cannot hold
-   together, or whose conclusion follows trivially (an extractor that ignores the transcript), is a
-   misformalization even when it is documented. When a hypothesis might be unsatisfiable, check a
-   satisfying instance.
+   together, or whose conclusion follows trivially (an extractor that ignores the transcript, or a
+   soundness game whose cheating predicate is unsatisfiable—for instance because a commitment map
+   is surjective), is a misformalization even when it is documented. When a hypothesis or game
+   predicate might be unsatisfiable, check a satisfying instance.
 4. **The faithful statement supersedes its stand-ins.** A change that proves the faithful
    statement deletes or demotes every stand-in it supersedes, together with their docstrings,
    maintained manual text, `ROADMAP.md` lines and inventory entries. Search for them by
@@ -84,8 +95,9 @@ author:
 
 - **Word-RAM** (`Computability/WordRAM/`, `RAMTIME`): instruction counts at a stated word width
   and basis. This is the default for algorithm running times. Dijkstra
-  (`Algorithms/Lean/Dijkstra/`) and Karger (`Algorithms/Lean/Karger/Memory*`) are worked examples;
-  [Choose a model](../manual/workflows/choosing-models.md) is the entry point.
+  (`Algorithms/Lean/Dijkstra/Native/`, exported in `Algorithms/WordRAM/Dijkstra/`) and Karger
+  (`Algorithms/WordRAM/KargerMinCut.lean`, `Algorithms/WordRAM/KargerStein.lean`) are worked
+  examples; [Choose a model](../manual/workflows/choosing-models.md) is the entry point.
 - **Multi-tape Turing machines** (`ComputableInO`, `ComputableInPolyTime`): polynomial-time and
   complexity-class claims, and bounds the source states on Turing machines.
 
@@ -187,13 +199,13 @@ a tracked sweep ([#1656](https://github.com/cslib-community/cslib-frontier/issue
 encoding-readability lint checks rule 1 against a per-module baseline that may only fall.
 
 1. **Name repeated compound encodings.** A *compound encoding* is a term of type
-   `α ↪ List Bool` in which one of the generic combinators `encPair`, `encList`, `encOption`,
-   `encSum`, `encSigma`, `encFramed`, `encPi` or `encDPi` is applied to another application of
-   one of them, such as `encPair encS (encOption encBool)`. When the same compound encoding, up
+   `α ↪ List Bool` in which one of the generic combinators `encProd`, `encList`, `encOption`,
+   `encSum`, `encSigma`, `encDelimited`, `encPi` or `encDPi` is applied to another application of
+   one of them, such as `encProd encS (encOption encBool)`. When the same compound encoding, up
    to the names of local variables, occurs in the types of three or more public declarations of a
    module, give it a named `abbrev` and write the name in those statements. Occurrences inside
    larger terms count, including bounds that restate an input encoding, such as
-   `fun p => (encPair encS (encOption encBool) p).length`. The varying encodings become the
+   `fun p => (encProd encS (encOption encBool) p).length`. The varying encodings become the
    `abbrev`'s parameters. Define it in that module, or in the lowest module its users share, and
    once a name exists, use it instead of restating its body.
 2. **Document the layout.** The `abbrev`'s docstring says what is encoded and how: the order of
@@ -201,7 +213,7 @@ encoding-readability lint checks rule 1 against a per-module baseline that may o
    is "a state paired with the bit read; the state is framed".
 3. **Keep it reducible.** Use `abbrev`, not `def`. The statement is definitionally identical to
    the spelled-out one: `enc_len`, `fun_prop`, instance search and `simp` with the combinators'
-   lemmas such as `length_encPair` see through the name, and so does `rw`, except where the name
+   lemmas such as `length_encProd` see through the name, and so does `rw`, except where the name
    heads the rewritten term. Syntactic tools may not: `omega` takes `(encX e p).length` and its
    spelled-out form as different atoms, so the facts it combines must use one form, which can
    need small proof edits. Do not abbreviate an encoding with a `local notation`: the lint reads
@@ -220,8 +232,8 @@ encoding-readability lint checks rule 1 against a per-module baseline that may o
    shows the declaration and what it generates. Migrating a tuple to a record keeps its encoded
    words, which `IsPPTOn` and the other machine predicates read. `enc_structure` frames every
    field but the last and adds no nested grouping, so it reproduces a right-nested tuple such as
-   `encPair a (encPair b c)` but not a left-grouped one such as
-   `encPair (encPair a b) (encPair c d)`. For a left-grouped tuple, nest sub-records whose
+   `encProd a (encProd b c)` but not a left-grouped one such as
+   `encProd (encProd a b) (encProd c d)`. For a left-grouped tuple, nest sub-records whose
    generated layout matches, or define the encoding as `encOfEquiv` into the former tuple encoding
    and keep the named projection and constructor certificates. Every migration, including a
    right-nested one, adds a checked equality `encX r = <former tuple encoding> (…)` to the tests
@@ -327,7 +339,7 @@ and documented. After a build, `scripts/check_security_premises.py` points a rev
 about a constructed object (printed as an advisory report in a pull request's changed modules
 without failing), and `scripts/check_reduction_witnesses.py` enforces the reduction-witness
 baseline in a pull request's changed modules while keeping merge groups non-blocking and printing
-the full report on pushes to `main` ([details](../CONTRIBUTING.md#library-quality-standard)). A
+the full report for `main` once a day ([details](../CONTRIBUTING.md#library-quality-standard)). A
 flagged item is a prompt to open the statement, not a debt. An entry in either baseline is a note
 that the item is known, not a clearance, and the number of entries is not a measure of progress.
 Do not open a pull request whose purpose is to move entries between kinds; the work is on the

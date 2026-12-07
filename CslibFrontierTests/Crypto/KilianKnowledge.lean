@@ -43,7 +43,7 @@ theorem length_constHash (k x : List Bool) : (constHash k x).length = k.length :
 
 theorem polyTime_constHash :
     ComputableInPolyTime (fun p : List Bool × List Bool => constHash p.1 p.2)
-      (encPair encBits encBits) encBits :=
+      (encProd encBits encBits) encBits :=
   ComputableInPolyTime.fst encBits encBits
 
 /-- A one-coin, one-query PCP verifier whose `queryTable` has 2 entries (`[1000, 5]`). -/
@@ -91,7 +91,7 @@ example :
     let ch : KilianChallengeInput (List Bool) := ⟨key, x, [[false], [true]]⟩
     let root := kilianCommit constHash toyVerifier key x [true, true]
     let resp := kilianRespond constHash toyVerifier key x [true, true] [[false], [true]]
-    let wire := encPair encBits encKilianResponse (root, resp)
+    let wire := encProd encBits encKilianResponse (root, resp)
     kilianVerifyRawBounded constHash toyVerifier ch wire = true ∧
     kilianVerifyRawBounded constHash toyVerifier ch (wire ++ List.replicate 500 true) = false ∧
     kilianVerifyRawBounded constHash toyVerifier ch (List.replicate 500 false) = false := by
@@ -146,7 +146,7 @@ example :
         ch.key.length ≤ n → ch.challenges.length ≤ n →
         (∀ ρ ∈ ch.challenges, ρ.length ≤ toyVerifier.coins ch.stmt) →
           tm.ComputesInTimeAndSpace
-            (encPair (encKilianChallengeInput encBits) encBits (ch, List.replicate N true))
+            (encProd (encKilianChallengeInput encBits) encBits (ch, List.replicate N true))
             (encBool (kilianVerifyRawBounded constHash toyVerifier ch (List.replicate N true)))
             (tBound (n + ch.stmt.length))
             (sBound (n + ch.stmt.length)) := by
@@ -161,7 +161,7 @@ example :
 example :
     ComputableInPolyTime (kilianTablePassesFrac toyVerifier 1 2)
       (encKilianExtractedTable encBits) encBool ∧
-    IsPPT (encOption (encKilianExtractedTable encBits))
+    IsPPT (encSilentOption (encKilianExtractedTable encBits))
       (fun n _ => kilianAmplifiedExtractor constHash toyVerifier constantProver
         (fun n => n * (n + 1)) (fun n => (n + 1) * n) 1 2 n) := by
   have hT : ComputableInPolyTime (fun n : ℕ => n * (n + 1)) encUnary encUnary := by fun_prop
@@ -187,7 +187,7 @@ example {H : List Bool → List Bool → List Bool} (hH : HashFamily H) :
     (∃ T R : ℕ → ℕ,
       ComputableInPolyTime T encUnary encUnary ∧
       ComputableInPolyTime R encUnary encUnary ∧
-      IsPPT (encOption (encKilianExtractedTable encBits))
+      IsPPT (encSilentOption (encKilianExtractedTable encBits))
         (fun n _ => kilianAmplifiedExtractor H toyVerifier constantProver T R 1 2 n) ∧
       ∃ ν : ℕ → ℝ≥0, Negligible ν ∧
         ∀ n : ℕ,
@@ -199,7 +199,7 @@ example {H : List Bool → List Bool → List Bool} (hH : HashFamily H) :
     (∃ T R : ℕ → ℕ,
       ComputableInPolyTime T encUnary encUnary ∧
       ComputableInPolyTime R encUnary encUnary ∧
-      IsPPT (encOption (encKilianExtractedTable encBits))
+      IsPPT (encSilentOption (encKilianExtractedTable encBits))
         (fun n _ => kilianAmplifiedExtractor H toyVerifier
           rawConstantProver.toKilianProver T R 1 2 n) ∧
       ∃ ν : ℕ → ℝ≥0, Negligible ν ∧
@@ -224,7 +224,7 @@ example {H : List Bool → List Bool → List Bool} (hH : HashFamily H) :
 -- Unified NP argument with bounded-prefix verifier & table extraction on `headTrueRel`.
 example {H : List Bool → List Bool → List Bool} (hH : HashFamily H) :
     ∃ (V : PCPVerifier (List Bool)) (compile : List Bool × List Bool → List Bool),
-      ComputableInPolyTime compile (encPair encBits encBits) encBits ∧
+      ComputableInPolyTime compile (encProd encBits encBits) encBits ∧
       (∀ n, ProbComp.eval (kilianHonestRawBoundedGame H V [true] (compile ([true], [true])) n) =
         PMF.pure true) ∧
       KilianRawSound H V encBits headTrueRel.language ∧
@@ -232,7 +232,7 @@ example {H : List Bool → List Bool → List Bool} (hH : HashFamily H) :
         ∃ T R_rep : ℕ → ℕ,
           ComputableInPolyTime T encUnary encUnary ∧
           ComputableInPolyTime R_rep encUnary encUnary ∧
-          IsPPT (encOption (encKilianExtractedTable encBits))
+          IsPPT (encSilentOption (encKilianExtractedTable encBits))
             (fun n _ => kilianAmplifiedExtractor H V P.toKilianProver T R_rep 1 2 n) ∧
           (∀ (n : ℕ) (ext : KilianExtractedTable (List Bool)),
             some ext ∈ (ProbComp.eval

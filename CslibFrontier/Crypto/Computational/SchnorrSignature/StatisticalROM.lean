@@ -17,9 +17,9 @@ public import CslibFrontier.Computability.Machines.Turing.MultiTape.Encodings.Bi
 
 `schnorrEncodedROMScheme` takes its key law and scalar-nonce law as parameters. The native
 scheme `schnorrNativeROMScheme` samples with `schnorrSigKeyGen` and `sampleExp`, each within
-statistical distance `2⁻ⁿ` of the ideal uniform law, and the typed Fiat–Shamir bound
-(`succProbability_eufCmaGame_schnorrWordROMScheme_le`) is proved for the ideal laws. This module
-moves a forger from the actual laws to the ideal ones in the existing EUF-CMA game:
+statistical distance `2⁻ⁿ` of the ideal uniform law, and the sampled-simulator word bound
+(`succProbability_eufCmaGame_schnorrWordROMScheme_sampled_le`) is proved for the ideal game. This
+module moves a forger from the actual laws to the ideal ones in the existing EUF-CMA game:
 
 * each signing call pays one nonce error, with the forger's output, the shared hash cache and the
   signing log all retained; hash calls pay nothing, because their transitions are identical;
@@ -129,10 +129,10 @@ theorem exists_closeTo_wordEufCmaGame_schnorrNativeROMScheme
     (hdescription : PolynomiallyBounded fun n => (F.encDesc (description n)).length)
     (width : ℕ → ℕ) (hwq : ∀ n, 2 ^ width n ≤ F.order (description n))
     {program : ℕ → List Bool → WordOracleComp Bool (List Bool × List Bool)}
-    (hprogram : IsOraclePPT (encPair encBits encBits) program) :
+    (hprogram : IsOraclePPT (encProd encBits encBits) program) :
     ∃ (k : ℕ) (Control : Type) (_ : Finite Control)
       (machine : _root_.Turing.MultiTapePTM k Bool Control Bool) (c e keyC keyD : ℕ),
-      IsOraclePPTOn encReplayInput (encPair encBits encBits)
+      IsOraclePPTOn encReplayInput (encProd encBits encBits)
         (savedWordReplay machine (fun op word => ProbOracleComp.query (op, word))
           c e keyC keyD) ∧
       ∀ n,
@@ -148,12 +148,12 @@ theorem exists_closeTo_wordEufCmaGame_schnorrNativeROMScheme
   obtain ⟨genC, genD, hgenLength⟩ := F.isPPTOn_schnorrSigKeyGen.length_le
   obtain ⟨keyC, keyD, hinputBound⟩ := polynomiallyBounded_iff_le.mp
     (show PolynomiallyBounded fun n =>
-        genC * ((encPair encUnary F.encDesc (n, description n)).length + 1) ^ genD by
-      simp only [length_encPair, encUnary_apply, List.length_replicate]; fun_prop)
+        genC * ((encProd encUnary F.encDesc (n, description n)).length + 1) ^ genD by
+      simp only [length_encProd, encUnary_apply, List.length_replicate]; fun_prop)
   obtain ⟨k, Control, hfinite, machine, c, e, hefficient, hgame⟩ :=
     exists_eufCmaGame_savedCoinForger (gen := fun n => F.schnorrSigKeyGen n (description n))
       (program := program)
-      (fun n keys hkeys => (length_le_encPair_left encBits encBits keys).trans
+      (fun n keys hkeys => (length_le_encProd_left encBits encBits keys).trans
         ((hgenLength (n, description n) keys hkeys).trans (hinputBound n))) hprogram
   refine ⟨k, Control, hfinite, machine, c, e, keyC, keyD, hefficient, fun n => ?_⟩
   obtain ⟨hbudget, heq⟩ := hgame n (BitString (width n)) (encBitString (width n))

@@ -7,6 +7,7 @@ Authors: Samuel Schlesinger
 import CslibFrontier.Computability.Complexity.Classes.Space
 import CslibFrontier.Computability.Machines.Turing.MultiTape.Machine.Space
 import CslibFrontier.Computability.Machines.Turing.MultiTape.Complexity.Space
+import CslibFrontier.Computability.Machines.Turing.MultiTape.Complexity.Space.CodeEdge
 import CslibFrontier.Computability.Complexity.Classes.Space.Savitch
 
 /-! Polynomial-space classes and finite views of space-bounded nondeterministic machines:
@@ -189,7 +190,7 @@ example (finite next : FiniteCfg 0 Bool Bool) (h : finite.state = none) :
 example : (decodeFiniteCfg (k := 0) (State := Bool) []).input = [] := rfl
 
 /-- A malformed stack tape ending in blank cells decodes to the canonical tape without them. -/
-example : (decodeStackTape (encList (encOption encBool) [some true, none, none])).toList =
+example : (decodeStackTape (encList (encSilentOption encBool) [some true, none, none])).toList =
     [some true] := by
   rw [decodeStackTape_encList]
   rfl
@@ -224,7 +225,7 @@ example : ¬Relation.ReflTransGen (stuck.CodeStep loopWidth)
 
 /-- The edge test is polynomial-time on pairs of words. -/
 example : ComputableInPolyTime
-    (fun p : List Bool × List Bool => loopOrAccept.codeEdge p.1 p.2) (encPair encBits encBits)
+    (fun p : List Bool × List Bool => loopOrAccept.codeEdge p.1 p.2) (encProd encBits encBits)
       encBool :=
   loopOrAccept.computableInPolyTime_codeEdge (by fun_prop) (by fun_prop)
 

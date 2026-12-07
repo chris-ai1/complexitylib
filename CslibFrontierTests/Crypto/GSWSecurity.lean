@@ -86,7 +86,7 @@ example :
       (Encryption.publicKeyGame idealTestKeys revealingEncrypt savedKeyAdversary true 0) = 0 := by
   rw [test_public_game, test_public_game, test_distinguisher_real, test_distinguisher_ideal,
     test_ideal_game, test_ideal_game]
-  norm_num [Game.advantage, Game.succProbability, NNReal.nndist_eq, ENNReal.toNNReal_ofNat]
+  norm_num [Game.advantage, Game.succProbability, NNReal.nnDist_eq, ENNReal.toNNReal_ofNat]
 
 -- On an inadmissible challenge pair both experiments output `false`, so the restricted reduction
 -- returns its hidden bit, whatever the key.
@@ -111,14 +111,14 @@ example : IsPPT encBool
     adaptiveAdversary_isPPT
 
 -- Both honest algorithms are strict PPT for the same growing, positive-noise parameter family.
-example : IsPPTOn encUnary (encPair encBits encBits)
+example : IsPPTOn encUnary (encProd encBits encBits)
     (fun security => LWE.keyGenSerialized (Parameters.dimension security)
       (Parameters.samples security) (Parameters.width security) (Parameters.noise security)) :=
   LWE.isPPTOn_keyGenSerialized Parameters.computableInPolyTime_dimension
     Parameters.computableInPolyTime_samples Parameters.computableInPolyTime_width
     Parameters.computableInPolyTime_noise
 
-example : IsPPTOn (encPair encUnary (encPair encBits encBool)) encBits
+example : IsPPTOn (encProd encUnary (encProd encBits encBool)) encBits
     (fun p => encryptSerialized (Parameters.dimension p.1) (Parameters.samples p.1)
       (Parameters.width p.1) p.2.1 p.2.2) :=
   isPPTOn_encryptSerialized (by fun_prop) (by fun_prop) (by fun_prop)

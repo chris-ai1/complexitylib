@@ -10,6 +10,7 @@ module
 public import CslibFrontier.Init
 public import CslibFrontier.Computability.WordRAM.Allocation
 public import CslibFrontier.Computability.WordRAM.Heap
+public import CslibFrontier.Computability.WordRAM.MemorySlice
 public import CslibFrontier.Computability.WordRAM.Notation
 public import CslibFrontier.Computability.WordRAM.Randomized.Expected
 public import CslibFrontier.Computability.WordRAM.Time
@@ -143,7 +144,7 @@ theorem subCost_recurrence {m : ℕ} (hm : 2 ≤ m) :
 
 /-- Read the subarray `mem[a .. b)` as a list of length `b - a`. -/
 def memSlice (a b : ℕ) (mem : ℕ → ℕ) : List ℕ :=
-  (List.range (b - a)).map fun i => mem (a + i)
+  readMemSlice mem a (b - a)
 
 @[simp]
 theorem length_memSlice (a b : ℕ) (mem : ℕ → ℕ) :
@@ -152,28 +153,23 @@ theorem length_memSlice (a b : ℕ) (mem : ℕ → ℕ) :
 
 theorem getElem_memSlice {a b : ℕ} {mem : ℕ → ℕ} {i : ℕ} (hi : i < b - a) :
     (memSlice a b mem)[i]'(by simp [hi]) = mem (a + i) := by
-  simp [memSlice]
+  simp [memSlice, getElem_readMemSlice]
 
 theorem mem_memSlice_iff {a b v : ℕ} {mem : ℕ → ℕ} :
     v ∈ memSlice a b mem ↔ ∃ addr, a ≤ addr ∧ addr < b ∧ mem addr = v := by
-  simp only [memSlice, List.mem_map, List.mem_range]
-  constructor
-  · rintro ⟨i, hi, rfl⟩
-    exact ⟨a + i, by omega, by omega, rfl⟩
-  · rintro ⟨addr, hlo, hhi, rfl⟩
-    exact ⟨addr - a, by omega, by congr 1; omega⟩
+  rw [memSlice, mem_readMemSlice_iff]
+  exact ⟨fun ⟨i, hi, heq⟩ => ⟨a + i, by omega, by omega, heq⟩,
+    fun ⟨addr, hlo, hhi, heq⟩ => ⟨addr - a, by omega, by rwa [Nat.add_sub_cancel' hlo]⟩⟩
 
 theorem memSlice_congr {a b : ℕ} {m₁ m₂ : ℕ → ℕ}
     (h : ∀ addr, a ≤ addr → addr < b → m₁ addr = m₂ addr) :
     memSlice a b m₁ = memSlice a b m₂ :=
-  List.map_congr_left fun i hi => h (a + i) (by omega) (by rw [List.mem_range] at hi; omega)
+  readMemSlice_congr fun i hi => h (a + i) (by omega) (by omega)
 
 theorem memSlice_append {a b c : ℕ} (hab : a ≤ b) (hbc : b ≤ c) (mem : ℕ → ℕ) :
     memSlice a c mem = memSlice a b mem ++ memSlice b c mem := by
-  unfold memSlice
-  rw [show c - a = (b - a) + (c - b) by omega, List.range_add, List.map_append, List.map_map]
-  congr 1
-  exact List.map_congr_left fun i _ => by dsimp only [Function.comp_apply]; congr 1; omega
+  rw [memSlice, memSlice, memSlice, show c - a = (b - a) + (c - b) by omega,
+    readMemSlice_add, Nat.add_sub_cancel' hab]
 
 /-- Swapping two addresses inside `[a, b)` preserves `List.Perm` on `memSlice a b`. -/
 theorem memSlice_swap_perm {a b p q : ℕ} (hp : a ≤ p ∧ p < b) (hq : a ≤ q ∧ q < b)
@@ -182,7 +178,8 @@ theorem memSlice_swap_perm {a b p q : ℕ} (hp : a ≤ p ∧ p < b) (hq : a ≤ 
       (memSlice a b mem) := by
   let σ : Equiv.Perm (Fin (b - a)) := Equiv.swap ⟨p - a, by omega⟩ ⟨q - a, by omega⟩
   have hof : ∀ l : ℕ → ℕ, memSlice a b l = (List.finRange (b - a)).map (fun i => l (a + i.val)) :=
-    fun l => List.ext_getElem (by simp [memSlice]) fun i h₁ _ => by simp [memSlice]
+    fun l => List.ext_getElem (by simp [memSlice]) fun i h₁ _ => by
+      simp [memSlice, getElem_readMemSlice]
   have hfun : (fun i : Fin (b - a) =>
       Function.update (Function.update mem p (mem q)) q (mem p) (a + i.val)) =
       (fun i : Fin (b - a) => mem (a + (σ i).val)) := by
@@ -621,7 +618,8 @@ private theorem PartInv.of_swap {w vlo vhi vpiv p q : ℕ} {mem₀ : ℕ → ℕ
       hI.modifies.trans (modifies_swapMem hp hq x.mem),
     hmem ▸ hlt, hmem ▸ heq, hmem ▸ hgt⟩
 
-private theorem partStep_spec {w vlo vhi vpiv : ℕ} {mem₀ : ℕ → ℕ} {x : Data 16}
+/-- One partition step preserves the partition invariant and shrinks the unknown interval. -/
+theorem partStep_spec {w vlo vhi vpiv : ℕ} {mem₀ : ℕ → ℕ} {x : Data 16}
     (hI : PartInv w vlo vhi vpiv mem₀ x) (hcg : x.regs cur < x.regs gt) :
     ∃ y, ExecWithin w partStep x y 9 ∧
       PartInv w vlo vhi vpiv mem₀ y ∧ y.regs gt - y.regs cur < x.regs gt - x.regs cur := by
@@ -764,7 +762,8 @@ private theorem validStack_push_if {n a b : ℕ} {S : List (ℕ × ℕ)} (hS : V
       rw [List.mem_singleton] at hq; subst hq; exact hdisj p hp
   · exact hS
 
-private theorem validStack_push_children {n vlo vlt vgt vhi : ℕ} {S₀ : List (ℕ × ℕ)}
+/-- Replacing the top range with its two nontrivial strict children preserves validity. -/
+theorem validStack_push_children {n vlo vlt vgt vhi : ℕ} {S₀ : List (ℕ × ℕ)}
     (hS : ValidStack n (S₀ ++ [(vlo, vhi)]))
     (hb : vlo ≤ vlt ∧ vlt < vgt ∧ vgt ≤ vhi) :
     let S₁ := if vlo + 2 ≤ vlt then S₀ ++ [(vlo, vlt)] else S₀
@@ -807,7 +806,8 @@ private theorem noExternalInversions_in_range {vlo vlt vgt vhi vpiv i j : ℕ}
       · have := heq_z i hi_ge_lt hi_eq; have := hgt_z j hj_gt hhi; omega
     · exact absurd ⟨hi_gt, hhi⟩ (hno (vgt, vhi) (by simp [show vgt + 2 ≤ vhi by omega]))
 
-private theorem noExternalInversions_after_partition {n vlo vlt vgt vhi vpiv : ℕ}
+/-- Partitioning a pending range creates no inversions outside its two pending children. -/
+theorem noExternalInversions_after_partition {n vlo vlt vgt vhi vpiv : ℕ}
     {S₀ : List (ℕ × ℕ)} {mem₀ mem₁ : ℕ → ℕ}
     (hS : ValidStack n (S₀ ++ [(vlo, vhi)]))
     (hinv₀ : NoExternalInversions n mem₀ (S₀ ++ [(vlo, vhi)]))
@@ -852,7 +852,8 @@ private theorem noExternalInversions_after_partition {n vlo vlt vgt vhi vpiv : �
         · exact hno p (by dsimp only [S₂, S₁]; split_ifs <;> simp [hp₀])
         · rw [List.mem_singleton.mp hp_last]; omega
 
-private theorem perm_full_of_subslice {n vlo vhi : ℕ} {mem₀ mem₁ : ℕ → ℕ}
+/-- A permutation inside a framed subrange preserves the permutation of the full input. -/
+theorem perm_full_of_subslice {n vlo vhi : ℕ} {mem₀ mem₁ : ℕ → ℕ}
     (hb : 1 ≤ vlo ∧ vlo ≤ vhi ∧ vhi ≤ n + 1)
     (hsub : (memSlice vlo vhi mem₁).Perm (memSlice vlo vhi mem₀))
     (hmod : Modifies (Finset.Ico vlo vhi) mem₀ mem₁) :
@@ -1195,7 +1196,8 @@ private theorem list_sum_subCost_nonneg (S : List (ℕ × ℕ)) :
   List.sum_nonneg fun _ hv => by
     obtain ⟨p, -, rfl⟩ := List.mem_map.mp hv; exact subCost_nonneg _
 
-private theorem avg_subCost_pivot_le (u : List ℕ) (hm : 2 ≤ u.length) (base : ℝ) :
+/-- Averaging the charge for one partition and its children is bounded by the parent potential. -/
+theorem avg_subCost_pivot_le (u : List ℕ) (hm : 2 ≤ u.length) (base : ℝ) :
     (∑ k : Fin u.length, (28 * (u.length : ℝ) + base +
       (subCost (u.countP (· < u[k.val])) + subCost (u.countP (u[k.val] < ·))))) /
       (u.length : ℝ) ≤ base + subCost u.length := by

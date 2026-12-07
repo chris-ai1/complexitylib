@@ -426,9 +426,9 @@ private def makeSISInput (P : SISParams) (κ : ℕ) (rows : List (List ℕ)) : P
 
 private theorem makeSISInput_polytime {P : SISParams} (hP : MR07ParamPolyTime P) :
     ComputableInPolyTime (fun p : ℕ × List (List ℕ) => makeSISInput P p.1 p.2)
-      (encPair encUnary (encList (encList encNat))) P.encInput := by
+      (encProd encUnary (encList (encList encNat))) P.encInput := by
   let encRows := encList (encList encNat)
-  let encIn := encPair encUnary encRows
+  let encIn := encProd encUnary encRows
   have hκ : ComputableInPolyTime (fun p : ℕ × List (List ℕ) => p.1) encIn encUnary :=
     fst encUnary encRows
   have hq : ComputableInPolyTime (fun p : ℕ × List (List ℕ) => P.q p.1) encIn encNat :=
@@ -436,14 +436,14 @@ private theorem makeSISInput_polytime {P : SISParams} (hP : MR07ParamPolyTime P)
   have hrow : ComputableInPolyTime
       (fun q : (ℕ × List (List ℕ)) × ℕ =>
         (List.range (P.m q.1.1)).map fun j => ((q.1.2.getD q.2 []).getD j 0) % P.q q.1.1)
-      (encPair encIn encUnary) (encList encNat) := by
+      (encProd encIn encUnary) (encList encNat) := by
     have hidx := unary_range' ((hP.hm.comp hκ).comp (fst encIn encUnary))
     have hent : ComputableInPolyTime
         (fun r : ((ℕ × List (List ℕ)) × ℕ) × ℕ =>
           ((r.1.1.2.getD r.1.2 []).getD r.2 0) % P.q r.1.1.1)
-        (encPair (encPair encIn encUnary) encUnary) encNat :=
+        (encProd (encProd encIn encUnary) encUnary) encNat :=
       binary_mod' (by fun_prop)
-        (hq.comp ((fst encIn encUnary).comp (fst (encPair encIn encUnary) encUnary)))
+        (hq.comp ((fst encIn encUnary).comp (fst (encProd encIn encUnary) encUnary)))
     exact mapWithInput hidx hent
   have hmat : ComputableInPolyTime
       (fun p : ℕ × List (List ℕ) =>
@@ -469,11 +469,11 @@ private theorem makeSISInput_polytime {P : SISParams} (hP : MR07ParamPolyTime P)
     exact (List.map_range_eq_ofFn (P.n p.fst)
       (fun i => (List.range (P.m p.fst)).map fun j =>
         ((p.snd.getD i []).getD j 0) % P.q p.fst)).symm
-  change frame (encUnary p.1) ++
+  change delimit (encUnary p.1) ++
       encList (encList encNat)
         (List.ofFn fun i : Fin (P.n p.1) => List.ofFn fun j : Fin (P.m p.1) =>
           ((makeSISInput P p.1 p.2).matrix i j).val) =
-    encPair encUnary encRows
+    encProd encUnary encRows
       (p.1, (List.range (P.n p.1)).map fun i =>
         (List.range (P.m p.1)).map fun j => ((p.2.getD i []).getD j 0) % P.q p.1)
   rw [hof]
@@ -487,7 +487,7 @@ private noncomputable def callSISSolver (P : SISParams) (F : P.Solver) (κ : ℕ
 
 private theorem isPPTOn_callSISSolver {P : SISParams} (hP : MR07ParamPolyTime P)
     {F : P.Solver} (hF : F.IsPPT) :
-    IsPPTOn (encPair encUnary (encList (encList encNat))) (encList encIntBin)
+    IsPPTOn (encProd encUnary (encList (encList encNat))) (encList encIntBin)
       (fun p => callSISSolver P F p.1 p.2) := by
   have hF_list : IsPPTOn P.encInput (encList encIntBin)
       (fun x => List.ofFn <$> F x.secParam x.matrix) := by
@@ -531,7 +531,7 @@ private def combineColInt (dim q : ℕ) (S : IntTable) (v u : List ℤ) : List �
 private theorem computableInPolyTime_combineColInt :
     ComputableInPolyTime
       (fun p : CombineColArg => combineColInt p.dim p.modulus p.sublattice p.v p.u)
-      CombineColArg.enc (encPair (encList encIntBin) (encList encNat)) := by
+      CombineColArg.enc (encProd (encList encIntBin) (encList encNat)) := by
   have hdim : ComputableInPolyTime CombineColArg.dim CombineColArg.enc encUnary := by fun_prop
   have hq : ComputableInPolyTime CombineColArg.modulus CombineColArg.enc encNat := by fun_prop
   have hS : ComputableInPolyTime CombineColArg.sublattice CombineColArg.enc IntTable.enc := by
@@ -563,9 +563,9 @@ private theorem computableInPolyTime_combineColInt :
       (fun p : CombineColArg => (ratSolve ⟨p.sublattice.map (Int.cast : ℤ → ℚ),
         (List.range p.dim).map fun r =>
           Rat.divInt ((p.modulus : ℤ) * p.v.getD r 0 + p.u.getD r 0) (p.modulus : ℤ)⟩).solution)
-      CombineColArg.enc (encOption (encList encRat)) :=
+      CombineColArg.enc (encSilentOption (encList encRat)) :=
     (by fun_prop : ComputableInPolyTime LinearSolveResult.solution LinearSolveResult.enc
-      (encOption (encList encRat))).comp (ratSolve_computableInPolyTime.comp hsys)
+      (encSilentOption (encList encRat))).comp (ratSolve_computableInPolyTime.comp hsys)
   have hsol := optionGetDWithInput hopt (by fun_prop :
     ComputableInPolyTime (fun p : CombineColArg => List.replicate p.dim (0 : ℚ))
       CombineColArg.enc (encList encRat))
@@ -599,7 +599,7 @@ private theorem computableInPolyTime_combineColInt :
           p.modulus)
       CombineColArg.enc (encList encNat) := by
     have hq_r : ComputableInPolyTime (fun x : CombineColArg × ℕ => (x.1.modulus : ℚ))
-        (encPair CombineColArg.enc encUnary) encRat :=
+        (encProd CombineColArg.enc encUnary) encRat :=
       rat_intCast.comp (intBin_natCast.comp (hq.comp (fst CombineColArg.enc encUnary)))
     have hsolr := listGetDWithInput (hsol.comp (fst CombineColArg.enc encUnary))
       (snd CombineColArg.enc encUnary) 0
@@ -620,7 +620,7 @@ private structure CombineRowsArg where
 private enc_structure CombineRowsArg.enc : CombineRowsArg where
   n : encUnary,
   m : encUnary,
-  cols : (encList (encPair (encList encIntBin) (encList encNat)))
+  cols : (encList (encProd (encList encIntBin) (encList encNat)))
 
 attribute [local irreducible] CombineRowsArg.enc
 open scoped CombineRowsArg
@@ -633,14 +633,14 @@ private def combineMatrixRowsInt (n m : ℕ) (cols : List (List ℤ × List ℕ)
 private theorem computableInPolyTime_colEntry {α : Type} {eα : α ↪ List Bool}
     {colsFn : α → List (List ℤ × List ℕ)}
     (hcols : ComputableInPolyTime colsFn eα
-      (encList (encPair (encList encIntBin) (encList encNat)))) :
+      (encList (encProd (encList encIntBin) (encList encNat)))) :
     ComputableInPolyTime
       (fun t : (α × ℕ) × ℕ => ((colsFn t.1.1).getD t.2 ([], [])).2.getD t.1.2 0)
-      (encPair (encPair eα encUnary) encUnary) encNat := by
-  let encQ := encPair eα encUnary
+      (encProd (encProd eα encUnary) encUnary) encNat := by
+  let encQ := encProd eα encUnary
   have hcol : ComputableInPolyTime
       (fun t : (α × ℕ) × ℕ => ((colsFn t.1.1).getD t.2 ([], [])).2)
-      (encPair encQ encUnary) (encList encNat) :=
+      (encProd encQ encUnary) (encList encNat) :=
     (snd (encList encIntBin) (encList encNat)).comp
       (listGetDWithInput (hcols.comp ((fst eα encUnary).comp (fst encQ encUnary)))
         (snd encQ encUnary) ([], []))
@@ -652,11 +652,11 @@ private theorem computableInPolyTime_combineMatrixRowsInt :
   have hn : ComputableInPolyTime CombineRowsArg.n CombineRowsArg.enc encUnary := by fun_prop
   have hm : ComputableInPolyTime CombineRowsArg.m CombineRowsArg.enc encUnary := by fun_prop
   have hcols : ComputableInPolyTime CombineRowsArg.cols CombineRowsArg.enc
-      (encList (encPair (encList encIntBin) (encList encNat))) := by fun_prop
+      (encList (encProd (encList encIntBin) (encList encNat))) := by fun_prop
   have hrow : ComputableInPolyTime
       (fun q : CombineRowsArg × ℕ =>
         (List.range q.1.m).map fun c => (q.1.cols.getD c ([], [])).2.getD q.2 0)
-      (encPair CombineRowsArg.enc encUnary) (encList encNat) :=
+      (encProd CombineRowsArg.enc encUnary) (encList encNat) :=
     mapWithInput (unary_range' (hm.comp (fst CombineRowsArg.enc encUnary)))
       (computableInPolyTime_colEntry hcols)
   exact mapWithInput (unary_range' hn) hrow
@@ -677,7 +677,7 @@ private enc_structure CombineOutArg.enc : CombineOutArg where
   m : encUnary,
   q : encNat,
   sublattice : IntTable.enc,
-  cols : (encList (encPair (encList encIntBin) (encList encNat))),
+  cols : (encList (encProd (encList encIntBin) (encList encNat))),
   vs : (encList (encList encIntBin)),
   ys : (encList (encList encIntBin)),
   z : (encList encIntBin)
@@ -708,7 +708,7 @@ private theorem computableInPolyTime_combineOutputInt :
   have hS : ComputableInPolyTime CombineOutArg.sublattice CombineOutArg.enc IntTable.enc := by
     fun_prop
   have hcols : ComputableInPolyTime CombineOutArg.cols CombineOutArg.enc
-      (encList (encPair (encList encIntBin) (encList encNat))) := by fun_prop
+      (encList (encProd (encList encIntBin) (encList encNat))) := by fun_prop
   have hvs : ComputableInPolyTime CombineOutArg.vs CombineOutArg.enc
       (encList (encList encIntBin)) := by fun_prop
   have hys : ComputableInPolyTime CombineOutArg.ys CombineOutArg.enc
@@ -716,7 +716,7 @@ private theorem computableInPolyTime_combineOutputInt :
   have hz : ComputableInPolyTime CombineOutArg.z CombineOutArg.enc (encList encIntBin) := by
     fun_prop
   have hrngN := unary_range' hn
-  let encQ := encPair CombineOutArg.enc encUnary
+  let encQ := encProd CombineOutArg.enc encUnary
   have hp1 := (fst CombineOutArg.enc encUnary).comp (fst encQ encUnary)
   have hr := (snd CombineOutArg.enc encUnary).comp (fst encQ encUnary)
   have hc := snd encQ encUnary
@@ -744,7 +744,7 @@ private theorem computableInPolyTime_combineOutputInt :
       encQ encIntBin := by
     have hsk_c : ComputableInPolyTime
         (fun t : (CombineOutArg × ℕ) × ℕ => (t.1.1.cols.getD t.2 ([], [])).1)
-        (encPair encQ encUnary) (encList encIntBin) :=
+        (encProd encQ encUnary) (encList encIntBin) :=
       (fst (encList encIntBin) (encList encNat)).comp
         (listGetDWithInput (hcols.comp hp1) hc ([], []))
     have hsk_rc := listGetDWithInput hsk_c hr 0
@@ -782,7 +782,7 @@ private structure IncGDDState2 where
 
 private enc_structure IncGDDState2.enc : IncGDDState2 where
   inp : IncGDDInput.enc,
-  cys : (encList (encPair (encList encIntBin) (encList encIntBin))),
+  cys : (encList (encProd (encList encIntBin) (encList encIntBin))),
   vs : (encList (encList encIntBin))
 
 attribute [local irreducible] IncGDDState2.enc
@@ -841,21 +841,21 @@ private theorem isPPTOn_stageSampleGuess {P : SISParams} (hP : MR07ParamPolyTime
     isPPTOn_sampleModNat
       (unary_add' ((unary_clog_const 2).comp hm) hextra)
       (unary_to_binary.comp hm)
-  have hsgn : IsPPTOn (encPair IncGDDInput.enc encNat) encBool (fun _ => ProbComp.uniform Bool) :=
+  have hsgn : IsPPTOn (encProd IncGDDInput.enc encNat) encBool (fun _ => ProbComp.uniform Bool) :=
     isPPTOn_uniform_bool _
-  have hidx : IsPPTOn (encPair (encPair IncGDDInput.enc encNat) encBool) encNat
+  have hidx : IsPPTOn (encProd (encProd IncGDDInput.enc encNat) encBool) encNat
       (fun p : (IncGDDInput × ℕ) × Bool =>
         sampleModNat (Nat.clog 2 (P.β p.fst.fst.secParam) + p.fst.fst.extraBits)
           (P.β p.fst.fst.secParam)) := by
-    have hp := (fst IncGDDInput.enc encNat).comp (fst (encPair IncGDDInput.enc encNat) encBool)
+    have hp := (fst IncGDDInput.enc encNat).comp (fst (encProd IncGDDInput.enc encNat) encBool)
     exact isPPTOn_sampleModNat
       (unary_add' ((unary_clog_const 2).comp (hβ.comp hp)) (hextra.comp hp))
       (unary_to_binary.comp (hβ.comp hp))
   have hpack : ComputableInPolyTime
       (fun p : ((IncGDDInput × ℕ) × Bool) × ℕ => IncGDDState1.mk p.1.1.1 p.1.1.2 p.1.2 p.2)
-      (encPair (encPair (encPair IncGDDInput.enc encNat) encBool) encNat) IncGDDState1.enc := by
-    let enc1 := encPair IncGDDInput.enc encNat
-    let enc2 := encPair enc1 encBool
+      (encProd (encProd (encProd IncGDDInput.enc encNat) encBool) encNat) IncGDDState1.enc := by
+    let enc1 := encProd IncGDDInput.enc encNat
+    let enc2 := encProd enc1 encBool
     have hp1 := fst enc2 encNat
     have hp11 := (fst enc1 encBool).comp hp1
     exact IncGDDState1.enc_mk_polyTime
@@ -921,7 +921,7 @@ private theorem isPPTOn_stageSampleLattices {P : SISParams} (hP : MR07ParamPolyT
       (rat_mul' (rat_divInt' (const (-1)) (hα.comp (fst IncGDDState1.enc encRat)))
         (snd IncGDDState1.enc encRat))
   have hcys : IsPPTOn IncGDDState1.enc
-      (encList (encPair (encList encIntBin) (encList encIntBin)))
+      (encList (encProd (encList encIntBin) (encList encIntBin)))
       (fun st : IncGDDState1 =>
         let inp := st.inp
         let α : ℤ := if st.sgn then (st.idx + 1 : ℤ) else -((st.idx + 1 : ℤ))
@@ -943,7 +943,7 @@ private theorem isPPTOn_stageSampleLattices {P : SISParams} (hP : MR07ParamPolyT
           GridSampleInput.mk (P.n inp.secParam) (P.q inp.secParam) inp.basisB sSq
             (if q.2 = q.1.j then scaledTarget else List.replicate (P.n inp.secParam) 0)
             inp.tail inp.prec inp.maxTrials)
-        (encPair IncGDDState1.enc encUnary) GridSampleInput.enc := by
+        (encProd IncGDDState1.enc encUnary) GridSampleInput.enc := by
       have hq1 := fst IncGDDState1.enc encUnary
       have hq2 := snd IncGDDState1.enc encUnary
       have hinp' := hinp.comp hq1
@@ -957,14 +957,14 @@ private theorem isPPTOn_stageSampleLattices {P : SISParams} (hP : MR07ParamPolyT
         fun_prop
       have hrep : ComputableInPolyTime
           (fun q : IncGDDState1 × ℕ => List.replicate (P.n q.1.inp.secParam) (0 : ℚ))
-          (encPair IncGDDState1.enc encUnary) (encList encRat) :=
+          (encProd IncGDDState1.enc encUnary) (encList encRat) :=
         ComputableInPolyTime.replicate hn' (.const (0 : ℚ))
       have htarget := ite_decide hcond (hscaled.comp hq1) hrep
       exact GridSampleInput.enc_mk_polyTime hn' hq' (hB.comp hinp') (hsSq.comp hq1) htarget
         (htail.comp hinp') (hprec.comp hinp') (hmaxT.comp hinp')
     exact IsPPTOn.mapMWith (isPPTOn_sampleGridGaussian.preprocess hgridInp) (unary_range' hm)
-  let encCY := encList (encPair (encList encIntBin) (encList encIntBin))
-  have hvs : IsPPTOn (encPair IncGDDState1.enc encCY) (encList (encList encIntBin))
+  let encCY := encList (encProd (encList encIntBin) (encList encIntBin))
+  have hvs : IsPPTOn (encProd IncGDDState1.enc encCY) (encList (encList encIntBin))
       (fun p : IncGDDState1 × List (List ℤ × List ℤ) =>
         (List.range (P.m p.1.inp.secParam)).mapM fun _ =>
           sampleQuotientModS
@@ -974,8 +974,8 @@ private theorem isPPTOn_stageSampleLattices {P : SISParams} (hP : MR07ParamPolyT
         (fun q : (IncGDDState1 × List (List ℤ × List ℤ)) × ℕ =>
           QuotientSampleInput.mk (P.n q.1.1.inp.secParam) q.1.1.inp.basisB
             q.1.1.inp.basisS q.1.1.inp.extraBits)
-        (encPair (encPair IncGDDState1.enc encCY) encUnary) QuotientSampleInput.enc := by
-      have hst := hp1.comp (fst (encPair IncGDDState1.enc encCY) encUnary)
+        (encProd (encProd IncGDDState1.enc encCY) encUnary) QuotientSampleInput.enc := by
+      have hst := hp1.comp (fst (encProd IncGDDState1.enc encCY) encUnary)
       have hinp' := hinp.comp hst
       exact QuotientSampleInput.enc_mk_polyTime (hn.comp hst)
         ((by fun_prop : ComputableInPolyTime IncGDDInput.basisB IncGDDInput.enc IntTable.enc).comp
@@ -989,13 +989,13 @@ private theorem isPPTOn_stageSampleLattices {P : SISParams} (hP : MR07ParamPolyT
   have hpack : ComputableInPolyTime
       (fun p : (IncGDDState1 × List (List ℤ × List ℤ)) × List (List ℤ) =>
         IncGDDState2.mk p.1.1.inp p.1.2 p.2)
-      (encPair (encPair IncGDDState1.enc encCY) (encList (encList encIntBin)))
+      (encProd (encProd IncGDDState1.enc encCY) (encList (encList encIntBin)))
       IncGDDState2.enc := by
-    have hp1 := fst (encPair IncGDDState1.enc encCY) (encList (encList encIntBin))
+    have hp1 := fst (encProd IncGDDState1.enc encCY) (encList (encList encIntBin))
     exact IncGDDState2.enc_mk_polyTime
       (hinp.comp ((fst IncGDDState1.enc encCY).comp hp1))
       ((snd IncGDDState1.enc encCY).comp hp1)
-      (snd (encPair IncGDDState1.enc encCY) (encList (encList encIntBin)))
+      (snd (encProd IncGDDState1.enc encCY) (encList (encList encIntBin)))
   have h := hcys.keep_input.bind (hvs.keep_input.map hpack)
   refine h.congr fun st => ?_
   simp only [stageSampleLattices, map_eq_bind_pure_comp, bind_assoc, pure_bind,
@@ -1035,15 +1035,15 @@ private theorem isPPTOn_stageSolveAndCombine {P : SISParams} (hP : MR07ParamPoly
   have hvs2 : ComputableInPolyTime IncGDDState2.vs IncGDDState2.enc
       (encList (encList encIntBin)) := by fun_prop
   have hcys2 : ComputableInPolyTime IncGDDState2.cys IncGDDState2.enc
-      (encList (encPair (encList encIntBin) (encList encIntBin))) := by fun_prop
+      (encList (encProd (encList encIntBin) (encList encIntBin))) := by fun_prop
   have hcols : ComputableInPolyTime (stageCols P)
-      IncGDDState2.enc (encList (encPair (encList encIntBin) (encList encNat))) := by
+      IncGDDState2.enc (encList (encProd (encList encIntBin) (encList encNat))) := by
     unfold stageCols
     have harg : ComputableInPolyTime
         (fun q : IncGDDState2 × ℕ =>
           CombineColArg.mk (P.n q.1.inp.secParam) (P.q q.1.inp.secParam) q.1.inp.basisS
             (q.1.vs.getD q.2 []) (q.1.cys.getD q.2 ([], [])).1)
-        (encPair IncGDDState2.enc encUnary) CombineColArg.enc := by
+        (encProd IncGDDState2.enc encUnary) CombineColArg.enc := by
       have hq1 := fst IncGDDState2.enc encUnary
       have hq2 := snd IncGDDState2.enc encUnary
       have hvs' := listGetDWithInput (hvs2.comp hq1) hq2 []
@@ -1065,7 +1065,7 @@ private theorem isPPTOn_stageSolveAndCombine {P : SISParams} (hP : MR07ParamPoly
       (fun p : IncGDDState2 × List ℤ =>
         CombineOutArg.mk (P.n p.1.inp.secParam) (P.m p.1.inp.secParam) (P.q p.1.inp.secParam)
           p.1.inp.basisS (stageCols P p.1) p.1.vs (p.1.cys.map Prod.snd) p.2)
-      (encPair IncGDDState2.enc (encList encIntBin)) CombineOutArg.enc := by
+      (encProd IncGDDState2.enc (encList encIntBin)) CombineOutArg.enc := by
     have hp1 := fst IncGDDState2.enc (encList encIntBin)
     have hys' := (ComputableInPolyTime.map (snd (encList encIntBin) (encList encIntBin))).comp
       (hcys2.comp hp1)
@@ -1499,25 +1499,14 @@ private theorem closeTo_eval_sampleModNat_clog_add (extraBits M : ℕ) [NeZero M
       ENNReal.ofReal_pow (by norm_num), ENNReal.ofReal_ofNat]
   rwa [hlhs, hrhs, hbd] at hc
 
-private theorem closeTo_eval_mapM_range {β : Type} {k : ℕ}
-    {f : ℕ → ProbComp β} {g : Fin k → PMF β} {δ : ℝ≥0∞}
-    (h : ∀ i : Fin k, CloseTo (ProbComp.eval (f i.val)) (g i) δ) :
-    CloseTo (ProbComp.eval ((List.range k).mapM f))
-      ((PMF.piFin g).map List.ofFn) ((k : ℝ≥0∞) * δ) := by
-  rw [ProbComp.eval_mapM_range]
-  exact (CloseTo.piFin h).map List.ofFn
-
 private theorem mem_support_mapM_range_getD {β : Type} {k : ℕ} {f : ℕ → ProbComp β}
     {xs : List β} (hxs : xs ∈ (ProbComp.eval ((List.range k).mapM f)).support) (d : β) :
-    xs.length = k ∧ ∀ i : Fin k, xs.getD i.val d ∈ (ProbComp.eval (f i.val)).support := by
+    ∀ i : Fin k, xs.getD i.val d ∈ (ProbComp.eval (f i.val)).support := by
   rw [ProbComp.eval_mapM_range, PMF.mem_support_map_iff] at hxs
   obtain ⟨g, hg, rfl⟩ := hxs
-  refine ⟨List.length_ofFn, fun i => ?_⟩
   rw [PMF.mem_support_piFin_iff] at hg
-  have hget : (List.ofFn g).getD i.val d = g i := by
-    simp [List.getD_eq_getElem?_getD, i.isLt]
-  rw [hget]
-  exact hg i
+  intro i
+  simpa [List.getD_eq_getElem?_getD, i.isLt] using hg i
 
 /-- Unconditional lattice membership on 100% of the support of `singleIncGDDCall` (even when the
 SIS solver `F` fails or returns arbitrary vectors). -/
@@ -1538,8 +1527,6 @@ theorem mem_support_singleIncGDDCall_mem_intLattice
       PMF.mem_support_pure_iff] at hv
     obtain ⟨j, _, sgn, _, idx, _, cys, hcys, vs, hvs, zL, hzL, rfl⟩ := hv
     have hq : 0 < P.q inp.secParam := NeZero.pos (P.q inp.secParam)
-    obtain ⟨hcys_len, hcys_get⟩ := mem_support_mapM_range_getD hcys ([], [])
-    obtain ⟨hvs_len, hvs_get⟩ := mem_support_mapM_range_getD hvs []
     have hcy_ex : ∀ c : Fin (P.m inp.secParam),
         ∃ cy : GridRep B (P.q inp.secParam) × intLattice B,
           (∀ r : Fin (P.n inp.secParam),
@@ -1548,7 +1535,7 @@ theorem mem_support_singleIncGDDCall_mem_intLattice
           (∀ r : Fin (P.n inp.secParam),
             ((cys.getD c.val ([], [])).2.getD r.val 0 : ℝ) =
               WithLp.ofLp (cy.2 : EuclideanSpace ℝ (Fin (P.n inp.secParam))) r) := fun c => by
-      have h := hcys_get c
+      have h := mem_support_mapM_range_getD hcys ([], []) c
       rw [hB_eq] at h
       obtain ⟨cy, hlist, _⟩ :=
         mem_support_sampleGridGaussian_exists_gridRep _ B rfl rfl
@@ -1559,7 +1546,7 @@ theorem mem_support_singleIncGDDCall_mem_intLattice
         ∃ vr : SublatticeQuot B S,
           ∀ r : Fin (P.n inp.secParam),
             ((vs.getD c.val []).getD r.val 0 : ℝ) = WithLp.ofLp vr.toVec r := fun c => by
-      have h := hvs_get c
+      have h := mem_support_mapM_range_getD hvs [] c
       rw [hB_eq, hS_eq] at h
       obtain ⟨vr, hlist, _⟩ :=
         mem_support_sampleQuotientModS_exists_sublatticeQuot _ B S
@@ -1571,34 +1558,16 @@ theorem mem_support_singleIncGDDCall_mem_intLattice
     unfold callSISSolver at hzL
     rw [ProbComp.eval_map, PMF.mem_support_map_iff] at hzL
     obtain ⟨z, _, rfl⟩ := hzL
-    have hus : ∀ c : Fin (P.m inp.secParam), ∀ r : Fin (P.n inp.secParam),
-        (((cys.map Prod.fst).getD c.val []).getD r.val 0 : ℝ) / (P.q inp.secParam : ℝ) =
-          WithLp.ofLp (CY c).1.toVec r := fun c r => by
-      have hfst : (cys.map Prod.fst).getD c.val [] = (cys.getD c.val ([], [])).1 := by
-        simp [List.getD_eq_getElem?_getD, hcys_len, c.isLt]
-      rw [hfst]; exact hCY_u c r
-    have hys : ∀ c : Fin (P.m inp.secParam), ∀ r : Fin (P.n inp.secParam),
-        (((cys.map Prod.snd).getD c.val []).getD r.val 0 : ℝ) =
-          WithLp.ofLp ((CY c).2 : EuclideanSpace ℝ (Fin (P.n inp.secParam))) r := fun c r => by
-      have hsnd : (cys.map Prod.snd).getD c.val [] = (cys.getD c.val ([], [])).2 := by
-        simp [List.getD_eq_getElem?_getD, hcys_len, c.isLt]
-      rw [hsnd]; exact hCY_y c r
-    have hcols_eq :
-        ((List.range (P.m inp.secParam)).map fun c =>
-          combineColInt (P.n inp.secParam) (P.q inp.secParam) inp.basisS (vs.getD c [])
-            (cys.getD c ([], [])).1) =
-        ((List.range (P.m inp.secParam)).map fun c =>
-          combineColInt (P.n inp.secParam) (P.q inp.secParam) (RowTable.ofMatrix S) (vs.getD c [])
-            ((cys.map Prod.fst).getD c [])) := by
-      refine List.map_congr_left fun c hc => ?_
-      have hcm : c < P.m inp.secParam := List.mem_range.mp hc
-      have hfst : (cys.map Prod.fst).getD c [] = (cys.getD c ([], [])).1 := by
-        simp [List.getD_eq_getElem?_getD, hcys_len, hcm]
-      rw [hS_eq, hfst]
+    have hfst (c : ℕ) : (cys.map Prod.fst).getD c [] = (cys.getD c ([], [])).1 :=
+      List.getD_map (l := cys) (n := c) (d := ([], [])) Prod.fst
+    have hsnd (c : ℕ) : (cys.map Prod.snd).getD c [] = (cys.getD c ([], [])).2 :=
+      List.getD_map (l := cys) (n := c) (d := ([], [])) Prod.snd
+    simp only [← hfst] at hCY_u
+    simp only [← hsnd] at hCY_y
     refine ⟨by simp [combineOutputInt], ?_⟩
-    rw [hcols_eq, hS_eq]
+    simp only [← hfst, hS_eq]
     rw [combineOutputInt_eq_combineOutput_sub hq B S hS V (fun c => (CY c).1) (fun c => (CY c).2)
-      vs (cys.map Prod.fst) (cys.map Prod.snd) hV hus hys z]
+      vs (cys.map Prod.fst) (cys.map Prod.snd) hV hCY_u hCY_y z]
     exact Submodule.sub_mem _
       (combineOutput_mem_intLattice B S hS hSB (P.q inp.secParam) hq V (fun c => (CY c).1) z)
       (Submodule.sum_mem _ fun c _ => Submodule.smul_mem _ (z c) (CY c).2.property)
@@ -1701,22 +1670,20 @@ private lemma closeTo_eval_singleIncGDDCall_inner
   let scaledTarget : List ℚ := inp.target.map fun x => Rat.divInt (-1) α * x
   have hδg0 : 0 ≤ δg := mr07_grid_err_nonneg n inp.tail inp.prec inp.maxTrials hε0 hε_half
   have hδq0 : 0 ≤ δq := by dsimp only [δq]; positivity
+  let wordTarget (i : ℕ) := if i = j.val then scaledTarget else List.replicate n 0
+  let target (i : Fin m) : EuclideanSpace ℝ (Fin n) :=
+    if i = j then (-((α : ℝ)⁻¹)) • ratListToEuclidean n inp.target else 0
   have htarget_eq : ∀ i : Fin m,
-      ratListToEuclidean n (if i.val = j.val then scaledTarget else List.replicate n 0) =
-        if i = j then (-((α : ℝ)⁻¹)) • ratListToEuclidean n inp.target else 0 := by
+      ratListToEuclidean n (wordTarget i.val) = target i := by
     intro i
+    dsimp only [wordTarget, target]
     by_cases hij : i = j
     · subst hij
       simp only [↓reduceIte]
       ext r
       have hget : scaledTarget.getD r.val 0 = Rat.divInt (-1) α * inp.target.getD r.val 0 := by
-        by_cases hr : r.val < inp.target.length
-        · have hr' : r.val < scaledTarget.length := by simp [scaledTarget, hr]
-          rw [List.getD_eq_getElem _ _ hr', List.getD_eq_getElem _ _ hr]
-          simp [scaledTarget]
-        · have hr' : scaledTarget.length ≤ r.val := by simp [scaledTarget]; omega
-          rw [List.getD_eq_default _ _ hr', List.getD_eq_default _ _ (by omega)]
-          simp
+        simpa only [scaledTarget, mul_zero] using
+          (List.getD_map (l := inp.target) (n := r.val) (d := 0) (Rat.divInt (-1) α * ·))
       change (scaledTarget.getD r.val 0 : ℝ) = _
       rw [hget, Rat.divInt_eq_div]
       simp only [Rat.cast_mul, Rat.cast_div, Rat.cast_intCast,
@@ -1726,122 +1693,64 @@ private lemma closeTo_eval_singleIncGDDCall_inner
       simp only [hij, hne, ↓reduceIte]
       ext r
       simp [ratListToEuclidean, List.getD_eq_getElem?_getD]
-  have hgrid_mapM :
-      CloseTo
-        (ProbComp.eval ((List.range m).mapM fun i =>
-          sampleGridGaussian
-            ⟨n, q, inp.basisB, sSq,
-              if i = j.val then scaledTarget else List.replicate n 0,
-              inp.tail, inp.prec, inp.maxTrials⟩))
-        ((PMF.piFin fun i : Fin m =>
-          idealGridSample B hB q hq s hs_pos
-            (if i = j then (-((α : ℝ)⁻¹)) • ratListToEuclidean n inp.target else 0)).map
-            fun CY => List.ofFn fun i => gridPairToLists (CY i))
-        (ENNReal.ofReal ((m : ℝ) * δg)) := by
-    have hpi := closeTo_eval_mapM_range (k := m)
-      (f := fun i => sampleGridGaussian
-        ⟨n, q, inp.basisB, sSq,
-          if i = j.val then scaledTarget else List.replicate n 0,
-          inp.tail, inp.prec, inp.maxTrials⟩)
-      (g := fun i : Fin m => (idealGridSample B hB q hq s hs_pos
-        (if i = j then (-((α : ℝ)⁻¹)) • ratListToEuclidean n inp.target else 0)).map
-          gridPairToLists)
-      (δ := ENNReal.ofReal δg)
-      fun i => by
-        rw [hB_eq, ← htarget_eq i]
-        have h1 := closeTo_eval_sampleGridGaussian_pi
-          ⟨n, q, RowTable.ofMatrix B, sSq,
-            if i.val = j.val then scaledTarget else List.replicate n 0,
-            inp.tail, inp.prec, inp.maxTrials⟩
-          hsSq_pos hq (hs_eq ▸ hqs1) htail hε0 hε_half (hs_eq ▸ hdual_int) hprec
-        have hmap := map_gridReduceInt_piFin_eq_map_idealGridSample
-          (RowTable.ofMatrix B) B rfl rfl
-          (fun a b => RowTable.entry_ofMatrix_of_lt B a.isLt b.isLt) hB hq s hs_pos
-          (ratListToEuclidean n (if i.val = j.val then scaledTarget else List.replicate n 0))
-        dsimp only at h1 hmap
-        have hdg :
-            (PMF.piFin fun k : Fin n =>
-              discreteGaussianInt ((q : ℝ) * Real.sqrt (sSq : ℝ)) (by positivity)
-                ((q : ℝ) * ((if i.val = j.val then scaledTarget else List.replicate n 0).getD
-                  k.val 0 : ℝ))) =
-            (PMF.piFin fun k : Fin n =>
-              discreteGaussianInt ((q : ℝ) * s) (by positivity)
-                ((q : ℝ) * (ratListToEuclidean n
-                  (if i.val = j.val then scaledTarget else List.replicate n 0)) k)) := by
-          congr 1; funext k; congr 1
-          rw [hs_eq]
-        rw [hdg, hmap] at h1
-        exact h1
-    rw [PMF.piFin_map, PMF.map_comp] at hpi
-    have herr : (m : ℝ≥0∞) * ENNReal.ofReal δg = ENNReal.ofReal ((m : ℝ) * δg) := by
-      rw [ENNReal.ofReal_mul (Nat.cast_nonneg m), ENNReal.ofReal_natCast]
-    simpa only [herr, Function.comp_def] using hpi
+  have hentry (A : Matrix (Fin n) (Fin n) ℤ) (i j : Fin n) :
+      (RowTable.ofMatrix A).entry i.val j.val = A i j :=
+    RowTable.entry_ofMatrix_of_lt A i.isLt j.isLt
+  let grid (i : ℕ) :=
+    sampleGridGaussian ⟨n, q, inp.basisB, sSq, wordTarget i, inp.tail, inp.prec, inp.maxTrials⟩
+  let idealGrid (i : Fin m) := idealGridSample B hB q hq s hs_pos (target i)
+  have hgrid (i : Fin m) : CloseTo (ProbComp.eval (grid i.val))
+      ((idealGrid i).map gridPairToLists) (ENNReal.ofReal δg) := by
+    dsimp only [grid, idealGrid]
+    rw [hB_eq, ← htarget_eq i]
+    have h1 := closeTo_eval_sampleGridGaussian_pi
+      ⟨n, q, RowTable.ofMatrix B, sSq, wordTarget i.val, inp.tail, inp.prec, inp.maxTrials⟩
+      hsSq_pos hq (hs_eq ▸ hqs1) htail hε0 hε_half (hs_eq ▸ hdual_int) hprec
+    have hmap := map_gridReduceInt_piFin_eq_map_idealGridSample
+      (RowTable.ofMatrix B) B rfl rfl (hentry B) hB hq s hs_pos
+      (ratListToEuclidean n (wordTarget i.val))
+    dsimp only at h1 hmap
+    subst s
+    rw [← hmap]
+    exact h1
   have hpi_unif : (PMF.piFin fun _ : Fin m => PMF.uniformOfFintype (SublatticeQuot B S)) =
       PMF.uniformOfFintype (Fin m → SublatticeQuot B S) :=
     (PMF.piFin_const _ m).trans (PMF.iid_uniformOfFintype m)
-  have hquot_mapM :
-      CloseTo
-        (ProbComp.eval ((List.range m).mapM fun _ =>
-          sampleQuotientModS ⟨n, inp.basisB, inp.basisS, inp.extraBits⟩))
-        ((PMF.uniformOfFintype (Fin m → SublatticeQuot B S)).map
-          fun V => List.ofFn fun i => sublatticeQuotToList (V i))
-        (ENNReal.ofReal ((m : ℝ) * δq)) := by
-    have hpi := closeTo_eval_mapM_range (k := m)
-      (f := fun _ => sampleQuotientModS ⟨n, inp.basisB, inp.basisS, inp.extraBits⟩)
-      (g := fun _ : Fin m => (PMF.uniformOfFintype (SublatticeQuot B S)).map
-        sublatticeQuotToList)
-      (δ := ENNReal.ofReal δq)
-      fun _ => by
-        rw [hB_eq, hS_eq]
-        have hDpos := quotientIndex_pos (RowTable.ofMatrix B) (RowTable.ofMatrix S) B S
-          (RowTable.wellFormed_ofMatrix B) (RowTable.wellFormed_ofMatrix S) rfl
-          (fun a b => RowTable.entry_ofMatrix_of_lt B a.isLt b.isLt) rfl
-          (fun a b => RowTable.entry_ofMatrix_of_lt S a.isLt b.isLt) hB hS hSB
-        have h1 := closeTo_eval_sampleQuotientModS_pi
-          ⟨n, RowTable.ofMatrix B, RowTable.ofMatrix S, inp.extraBits⟩ hDpos
-        have hmap := map_quotientReduceInt_piFin_eq_map_uniform
-          (RowTable.ofMatrix B) (RowTable.ofMatrix S) B S
-          (RowTable.wellFormed_ofMatrix B) (RowTable.wellFormed_ofMatrix S)
-          rfl rfl (fun a b => RowTable.entry_ofMatrix_of_lt B a.isLt b.isLt)
-          rfl rfl (fun a b => RowTable.entry_ofMatrix_of_lt S a.isLt b.isLt) hB hS hSB
-        dsimp only at h1 hmap
-        rw [hmap] at h1
-        have hδq_eq : ((n : ℝ≥0∞) / 2 ^ inp.extraBits) = ENNReal.ofReal δq := by
-          dsimp only [δq]
-          rw [ENNReal.ofReal_div_of_pos (by positivity), ENNReal.ofReal_natCast,
-            ENNReal.ofReal_pow (by norm_num), ENNReal.ofReal_ofNat]
-        rwa [hδq_eq] at h1
-    rw [PMF.piFin_map, PMF.map_comp, hpi_unif] at hpi
-    have herr : (m : ℝ≥0∞) * ENNReal.ofReal δq = ENNReal.ofReal ((m : ℝ) * δq) := by
-      rw [ENNReal.ofReal_mul (Nat.cast_nonneg m), ENNReal.ofReal_natCast]
-    simpa only [herr, Function.comp_def] using hpi
+  let quot := sampleQuotientModS ⟨n, inp.basisB, inp.basisS, inp.extraBits⟩
+  have hquot : CloseTo (ProbComp.eval quot)
+      ((PMF.uniformOfFintype (SublatticeQuot B S)).map sublatticeQuotToList)
+      (ENNReal.ofReal δq) := by
+    dsimp only [quot]
+    rw [hB_eq, hS_eq]
+    have hDpos := quotientIndex_pos (RowTable.ofMatrix B) (RowTable.ofMatrix S) B S
+      (RowTable.wellFormed_ofMatrix B) (RowTable.wellFormed_ofMatrix S) rfl (hentry B)
+      rfl (hentry S) hB hS hSB
+    have h1 := closeTo_eval_sampleQuotientModS_pi
+      ⟨n, RowTable.ofMatrix B, RowTable.ofMatrix S, inp.extraBits⟩ hDpos
+    have hmap := map_quotientReduceInt_piFin_eq_map_uniform
+      (RowTable.ofMatrix B) (RowTable.ofMatrix S) B S
+      (RowTable.wellFormed_ofMatrix B) (RowTable.wellFormed_ofMatrix S)
+      rfl rfl (hentry B) rfl rfl (hentry S) hB hS hSB
+    dsimp only at h1 hmap
+    rw [hmap] at h1
+    have hδq_eq : ((n : ℝ≥0∞) / 2 ^ inp.extraBits) = ENNReal.ofReal δq := by
+      dsimp only [δq]
+      rw [ENNReal.ofReal_div_of_pos (by positivity), ENNReal.ofReal_natCast,
+        ENNReal.ofReal_pow (by norm_num), ENNReal.ofReal_ofNat]
+    rwa [hδq_eq] at h1
+  have hgrids := (CloseTo.piFin hgrid).map List.ofFn
+  have hquots := (CloseTo.piFin (k := m) fun _ => hquot).map List.ofFn
+  rw [PMF.piFin_map, PMF.map_comp] at hgrids hquots
+  rw [hpi_unif] at hquots
   let cont := realCombineCont P F inp
-  have hbind1 :
-      CloseTo
-        ((ProbComp.eval ((List.range m).mapM fun i =>
-          sampleGridGaussian
-            ⟨n, q, inp.basisB, sSq,
-              if i = j.val then scaledTarget else List.replicate n 0,
-              inp.tail, inp.prec, inp.maxTrials⟩)).bind fun cys =>
-          (ProbComp.eval ((List.range m).mapM fun _ =>
-            sampleQuotientModS ⟨n, inp.basisB, inp.basisS, inp.extraBits⟩)).bind (cont cys))
-        (((PMF.piFin fun i : Fin m =>
-          idealGridSample B hB q hq s hs_pos
-            (if i = j then (-((α : ℝ)⁻¹)) • ratListToEuclidean n inp.target else 0)).map
-            fun CY => List.ofFn fun i => gridPairToLists (CY i)).bind fun cys =>
-          ((PMF.uniformOfFintype (Fin m → SublatticeQuot B S)).map
-            fun V => List.ofFn fun i => sublatticeQuotToList (V i)).bind (cont cys))
-        (ENNReal.ofReal ((m : ℝ) * δg) + ENNReal.ofReal ((m : ℝ) * δq)) :=
-    hgrid_mapM.bind fun cys _ => hquot_mapM.bind_left (cont cys)
-  have hrhs_eq :
-      (((PMF.piFin fun i : Fin m =>
-        idealGridSample B hB q hq s hs_pos
-          (if i = j then (-((α : ℝ)⁻¹)) • ratListToEuclidean n inp.target else 0)).map
-          fun CY => List.ofFn fun i => gridPairToLists (CY i)).bind fun cys =>
-        ((PMF.uniformOfFintype (Fin m → SublatticeQuot B S)).map
-          fun V => List.ofFn fun i => sublatticeQuotToList (V i)).bind (cont cys)) =
-      idealInnerBody P F inp B S hB s hs_pos j.val sgn idx.val := by
-    dsimp only [idealInnerBody]
+  have hbind := hgrids.bind fun cys _ => hquots.bind_left (cont cys)
+  rw [ENNReal.ofReal_add (by positivity) (by positivity), ENNReal.ofReal_mul (Nat.cast_nonneg m),
+    ENNReal.ofReal_mul (Nat.cast_nonneg m), ENNReal.ofReal_natCast]
+  convert hbind using 1
+  · simp only [realInnerBody, ProbComp.eval_mapM_range]
+    rfl
+  · symm
+    dsimp only [idealInnerBody, idealGrid, target]
     simp_rw [Fin.ext_iff.symm]
     rw [PMF.bind_map]
     congr 1; funext CY
@@ -1855,38 +1764,25 @@ private lemma closeTo_eval_singleIncGDDCall_inner
     let ys : List (List ℤ) := cys.map Prod.snd
     have hvs : ∀ (c : Fin m) (r : Fin n),
         ((vs.getD c.val []).getD r.val 0 : ℝ) = WithLp.ofLp (V c).toVec r := fun c r => by
-      have hvc : vs.getD c.val [] = sublatticeQuotToList (V c) := by
-        simp [vs, List.getD_eq_getElem?_getD, c.isLt]
-      rw [hvc]; exact sublatticeQuotToList_spec hB hS hSB (V c) r
+      simpa [vs, List.getD_eq_getElem?_getD, c.isLt] using
+        sublatticeQuotToList_spec hB hS hSB (V c) r
     have hus : ∀ (c : Fin m) (r : Fin n),
         ((us.getD c.val []).getD r.val 0 : ℝ) / (q : ℝ) =
           WithLp.ofLp (CY c).1.toVec r := fun c r => by
-      have huc : us.getD c.val [] = (gridPairToLists (CY c)).1 := by
-        simp [us, cys, List.getD_eq_getElem?_getD, c.isLt]
-      rw [huc]; exact (gridPairToLists_spec hB hq (CY c) r).1
+      simpa [us, cys, List.getD_eq_getElem?_getD, c.isLt] using
+        (gridPairToLists_spec hB hq (CY c) r).1
     have hys : ∀ (c : Fin m) (r : Fin n),
         ((ys.getD c.val []).getD r.val 0 : ℝ) =
           WithLp.ofLp ((CY c).2 : EuclideanSpace ℝ (Fin n)) r := fun c r => by
-      have hyc : ys.getD c.val [] = (gridPairToLists (CY c)).2 := by
-        simp [ys, cys, List.getD_eq_getElem?_getD, c.isLt]
-      rw [hyc]; exact (gridPairToLists_spec hB hq (CY c) r).2
-    have hcols_eq :
-        ((List.range m).map fun c =>
-          combineColInt n q inp.basisS (vs.getD c []) (cys.getD c ([], [])).1) =
-        ((List.range m).map fun c =>
-          combineColInt n q (RowTable.ofMatrix S) (vs.getD c []) (us.getD c [])) := by
-      refine List.map_congr_left fun c hc => ?_
-      have hcm : c < m := List.mem_range.mp hc
-      have hfst : us.getD c [] = (cys.getD c ([], [])).1 := by
-        simp [us, cys, List.getD_eq_getElem?_getD, hcm]
-      rw [hS_eq, hfst]
-    change (ProbComp.eval (callSISSolver P F κ (combineMatrixRowsInt n m
-      ((List.range m).map fun c =>
-        combineColInt n q inp.basisS (vs.getD c []) (cys.getD c ([], [])).1)))).map
-      (fun z => listToEuclidean n (combineOutputInt n m q inp.basisS
-        ((List.range m).map fun c =>
-          combineColInt n q inp.basisS (vs.getD c []) (cys.getD c ([], [])).1) vs ys z)) = _
-    rw [hcols_eq, hS_eq]
+      simpa [ys, cys, List.getD_eq_getElem?_getD, c.isLt] using
+        (gridPairToLists_spec hB hq (CY c) r).2
+    have hfst (c : ℕ) : us.getD c [] = (cys.getD c ([], [])).1 :=
+      List.getD_map (l := cys) (n := c) (d := ([], [])) Prod.fst
+    let cols := (List.range m).map fun c =>
+      combineColInt n q inp.basisS (vs.getD c []) (cys.getD c ([], [])).1
+    change (ProbComp.eval (callSISSolver P F κ (combineMatrixRowsInt n m cols))).map
+      (fun z => listToEuclidean n (combineOutputInt n m q inp.basisS cols vs ys z)) = _
+    simp only [cols, hS_eq, ← hfst]
     unfold callSISSolver
     rw [ProbComp.eval_map, PMF.map_comp,
       makeSISInput_combineMatrix_eq B S hS V (fun i => (CY i).1) vs us hvs hus]
@@ -1894,8 +1790,6 @@ private lemma closeTo_eval_singleIncGDDCall_inner
     simp only [Function.comp_apply]
     exact combineOutputInt_eq_combineOutput_sub hq B S hS V (fun i => (CY i).1)
       (fun i => (CY i).2) vs us ys hvs hus hys z
-  rw [hrhs_eq, ← ENNReal.ofReal_add (by positivity) (by positivity)] at hbind1
-  exact hbind1
 
 /-- Full 4-stage `CloseTo` bridge from concrete `singleIncGDDCall` to `MR07Core.idealIncGDDStep`,
 discharging both `1 ≤ q * s` and the 1-D dual-mass bound automatically from `hdual`. -/
@@ -2195,10 +2089,10 @@ private theorem closestRatCand_norm_le (n : ℕ) (t : List ℚ) {cands : List (L
 private theorem computableInPolyTime_scaledSqDist :
     ComputableInPolyTime
       (fun p : (ℕ × ℕ × List ℤ) × List ℤ => scaledSqDist p.1.1 p.1.2.1 p.1.2.2 p.2)
-      (encPair (encPair encUnary (encPair encNat (encList encIntBin))) (encList encIntBin))
+      (encProd (encProd encUnary (encProd encNat (encList encIntBin))) (encList encIntBin))
       encNat := by
   unfold scaledSqDist
-  let encP := encPair (encPair encUnary (encPair encNat (encList encIntBin))) (encList encIntBin)
+  let encP := encProd (encProd encUnary (encProd encNat (encList encIntBin))) (encList encIntBin)
   have hdiff : ComputableInPolyTime
       (fun p : (ℕ × ℕ × List ℤ) × List ℤ =>
         (List.range p.1.1).map fun k => (p.1.2.1 : ℤ) * p.2.getD k 0 - p.1.2.2.getD k 0)
@@ -2209,7 +2103,7 @@ private theorem computableInPolyTime_scaledSqDist :
     have hbody : ComputableInPolyTime
         (fun q : ((ℕ × ℕ × List ℤ) × List ℤ) × ℕ =>
           (q.1.1.2.1 : ℤ) * q.1.2.getD q.2 0 - q.1.1.2.2.getD q.2 0)
-        (encPair encP encUnary) encIntBin := by fun_prop
+        (encProd encP encUnary) encIntBin := by fun_prop
     exact mapWithInput hrange hbody
   have hn : ComputableInPolyTime (fun p : (ℕ × ℕ × List ℤ) × List ℤ => p.1.1) encP encUnary := by
     fun_prop
@@ -2218,10 +2112,10 @@ private theorem computableInPolyTime_scaledSqDist :
 private theorem computableInPolyTime_closestRatCand :
     ComputableInPolyTime
       (fun p : (ℕ × List ℚ) × List (List ℤ) => closestRatCand p.1.1 p.1.2 p.2)
-      (encPair (encPair encUnary (encList encRat)) (encList (encList encIntBin)))
+      (encProd (encProd encUnary (encList encRat)) (encList (encList encIntBin)))
       (encList encIntBin) := by
-  let encIn := encPair (encPair encUnary (encList encRat)) (encList (encList encIntBin))
-  let encPar := encPair encUnary (encPair encNat (encList encIntBin))
+  let encIn := encProd (encProd encUnary (encList encRat)) (encList (encList encIntBin))
+  let encPar := encProd encUnary (encProd encNat (encList encIntBin))
   let encVec := encList encIntBin
   let par : (ℕ × List ℚ) × List (List ℤ) → ℕ × ℕ × List ℤ :=
     fun p => (p.1.1, (rowDenomProd p.1.2, clearRow p.1.2))
@@ -2242,23 +2136,23 @@ private theorem computableInPolyTime_closestRatCand :
   have hinit : ComputableInPolyTime init encIn encVec := by
     dsimp only [init, encIn, encVec]
     have hn : ComputableInPolyTime (fun p : (ℕ × List ℚ) × List (List ℤ) => p.1.1)
-        (encPair (encPair encUnary (encList encRat)) (encList (encList encIntBin))) encUnary := by
+        (encProd (encProd encUnary (encList encRat)) (encList (encList encIntBin))) encUnary := by
       fun_prop
     exact ComputableInPolyTime.replicate hn (.const (0 : ℤ))
   have hstep : ComputableInPolyTime
       (fun q : ((ℕ × ℕ × List ℤ) × List ℤ) × List ℤ => step q.1.1 q.1.2 q.2)
-      (encPair (encPair encPar encVec) encVec) encVec := by
+      (encProd (encProd encPar encVec) encVec) encVec := by
     dsimp only [step]
     have hv : ComputableInPolyTime
         (fun q : ((ℕ × ℕ × List ℤ) × List ℤ) × List ℤ =>
           scaledSqDist q.1.1.1 q.1.1.2.1 q.1.1.2.2 q.2)
-        (encPair (encPair encPar encVec) encVec) encNat :=
+        (encProd (encProd encPar encVec) encVec) encNat :=
       computableInPolyTime_scaledSqDist.comp
         (((fst encPar encVec).comp (fst _ _)).prod (snd _ _))
     have hbest : ComputableInPolyTime
         (fun q : ((ℕ × ℕ × List ℤ) × List ℤ) × List ℤ =>
           scaledSqDist q.1.1.1 q.1.1.2.1 q.1.1.2.2 q.1.2)
-        (encPair (encPair encPar encVec) encVec) encNat :=
+        (encProd (encProd encPar encVec) encVec) encNat :=
       computableInPolyTime_scaledSqDist.comp
         (((fst encPar encVec).comp (fst _ _)).prod ((snd encPar encVec).comp (fst _ _)))
     exact (binary_lt' hv hbest).ite_decide (snd _ _) ((snd encPar encVec).comp (fst _ _))
@@ -2282,7 +2176,7 @@ private theorem computableInPolyTime_closestRatCand :
             (encList encVec p.2).length :=
           SizedListEncoding.length_elem_le p.2 _ hmem_p2
         have hlen2 : (encList encVec p.2).length ≤ (encIn p).length := by
-          simp only [encIn, encVec, length_encPair]
+          simp only [encIn, encVec, length_encProd]
           omega
         exact (hlen1.trans hlen2).trans (Nat.le_add_left _ _)
 
@@ -2310,7 +2204,7 @@ theorem isPPTOn_mr07IncGDDReduction {P : SISParams} (hP : MR07ParamPolyTime P)
     (isPPTOn_singleIncGDDCall hP hF).replicate htrials
   have hpost : ComputableInPolyTime
       (fun p : IncGDDInput × List (List ℤ) => closestRatCand (P.n p.1.secParam) p.1.target p.2)
-      (encPair IncGDDInput.enc (encList (encList encIntBin))) (encList encIntBin) :=
+      (encProd IncGDDInput.enc (encList (encList encIntBin))) (encList encIntBin) :=
     computableInPolyTime_closestRatCand.comp
       (((hdim.comp (fst IncGDDInput.enc _)).prod (htarget.comp (fst IncGDDInput.enc _))).prod
         (snd IncGDDInput.enc _))

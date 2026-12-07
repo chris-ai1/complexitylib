@@ -38,16 +38,17 @@ open Cslib.DataStructure.Dictionary.FeistelQuotient
 open Finset
 open scoped BigOperators
 
-private theorem fpOfSalt_lt {c U n_max : ℕ} (θ₂ : FpSeed c U n_max) (salt : ℕ) (u : Fin U) :
-    fpOfSalt c U n_max θ₂ salt u < 2 ^ fpBitsWhp n_max := by
-  dsimp only [fpOfSalt]
-  split_ifs with hs
-  · exact fpHash_lt c U n_max θ₂ ⟨salt, hs⟩ u
-  · exact Nat.two_pow_pos _
-
 private theorem curEp_ne_oldEp {fs : FastState} (h : fs.curEp = 0 ∨ fs.curEp = 1) :
     fs.curEp ≠ fs.oldEp := by
   rcases h with hc | hc <;> simp [FastState.oldEp, hc]
+
+/-- The coordinates below a bucket count incremented at `b` are the old ones and the new
+`(b, f b)`. -/
+private theorem lt_update_succ_iff {f : ℕ → ℕ} {b b' l : ℕ} :
+    l < Function.update f b (f b + 1) b' ↔ l < f b' ∨ (b' = b ∧ l = f b) := by
+  rcases eq_or_ne b' b with rfl | hne
+  · simp [le_iff_lt_or_eq]
+  · simp [hne]
 
 private theorem BufMapRel.insert_skip {M tag b₀ : ℕ} {bktCnt : ℕ → ℕ}
     {locSt locSt' rKeyOf rKeyOf' : ℕ → ℕ → ℕ} {m : ℕ → Option (ℕ × ℕ)}
@@ -59,15 +60,10 @@ private theorem BufMapRel.insert_skip {M tag b₀ : ℕ} {bktCnt : ℕ → ℕ}
   refine BufMapRel.of_some_iff fun rk b loc => ?_
   rw [hrel.2 rk b loc]
   refine ⟨fun ⟨hb, hloc, hst0, hrk0⟩ => ?_, fun ⟨hb, hloc_upd, hst', hrk'⟩ => ?_⟩
-  · refine ⟨hb, ?_, (hst_pres b hb loc hloc).trans hst0, (hrk_pres b hb loc hloc).trans hrk0⟩
-    by_cases hbb : b = b₀
-    · subst hbb; rw [Function.update_self]; exact Nat.lt_succ_of_lt hloc
-    · rwa [Function.update_of_ne hbb]
-  · have hlt : loc < bktCnt b := by
-      rw [Function.update_apply] at hloc_upd
-      split_ifs at hloc_upd with hbb
-      · subst hbb; exact lt_of_le_of_ne (Nat.lt_succ_iff.mp hloc_upd) fun h => hst_new (h ▸ hst')
-      · exact hloc_upd
+  · exact ⟨hb, lt_update_succ_iff.mpr (.inl hloc), (hst_pres b hb loc hloc).trans hst0,
+      (hrk_pres b hb loc hloc).trans hrk0⟩
+  · have hlt : loc < bktCnt b := (lt_update_succ_iff.mp hloc_upd).resolve_right
+      fun ⟨hbb, hl⟩ => by subst hbb hl; exact hst_new hst'
     exact ⟨hb, hlt, (hst_pres b hb loc hlt).symm.trans hst',
       (hrk_pres b hb loc hlt).symm.trans hrk'⟩
 
@@ -86,6 +82,25 @@ theorem liveInsCount_le_eight {c U V n_max b : ℕ} {θ : SeedWhp c U n_max}
     (hc.bktCount_le b hb).trans totalLocalCoordsWhp_le_three_mul
   rcases hom with ⟨_, hlt⟩ | ⟨_, _, hcur, hlin, _, _⟩ <;> omega
 
+/-- State fields shared by metadata transitions that preserve the core and Overmars invariants. -/
+private structure EpochStepFieldsEq (fs fs' : FastState) : Prop where
+  curEp : fs'.curEp = fs.curEp
+  quotArr : fs'.quotArr = fs.quotArr
+  valArr : fs'.valArr = fs.valArr
+  bktCount : fs'.bktCount = fs.bktCount
+  locState : fs'.locState = fs.locState
+  backPtr : fs'.backPtr = fs.backPtr
+  poolFreeTop : fs'.poolFreeTop = fs.poolFreeTop
+  poolFreeStack : fs'.poolFreeStack = fs.poolFreeStack
+  poolOwner : fs'.poolOwner = fs.poolOwner
+  liveRole : fs'.liveRole = fs.liveRole
+  overmarsRole : fs'.overmarsRole = fs.overmarsRole
+  bktSalt : fs'.bktSalt = fs.bktSalt
+  liveInsCount : fs'.liveInsCount = fs.liveInsCount
+  overmarsActive : fs'.overmarsActive = fs.overmarsActive
+  overmarsCursor : fs'.overmarsCursor = fs.overmarsCursor
+  overmarsInsCount : fs'.overmarsInsCount = fs.overmarsInsCount
+
 /-- Transfer `CoreFastInv` and `OvermarsBucketInv` across any metadata/stage transition that leaves
 buckets, backyard pool, roles, salts, `curEp`, `bufCur`, `liveSlice`, and `overmarsSlice` untouched
 and preserves `inLiveTree` on all active coordinates. -/
@@ -93,18 +108,9 @@ private theorem core_and_om_of_inLiveTree_eq {c U V n_max : ℕ} {θ : SeedWhp c
     {fs : FastState} (fs' : FastState) {dict : State U}
     (hc : CoreFastInv c U V n_max θ fs dict)
     (hom : ∀ b < numBucketsWhp n_max, OvermarsBucketInv c U n_max θ fs b)
-    (hep : fs'.curEp = fs.curEp)
     (hclk : fs'.epochClock < qEpochWhp n_max)
     (hstg_le : fs'.rebStage ≤ 5)
     (hcoll0 : fs'.rebCollision = 0)
-    (hq : fs'.quotArr = fs.quotArr) (hv_arr : fs'.valArr = fs.valArr)
-    (hbkt : fs'.bktCount = fs.bktCount) (hls : fs'.locState = fs.locState)
-    (hbp : fs'.backPtr = fs.backPtr) (htop : fs'.poolFreeTop = fs.poolFreeTop)
-    (hstk : fs'.poolFreeStack = fs.poolFreeStack) (hown : fs'.poolOwner = fs.poolOwner)
-    (hlr : fs'.liveRole = fs.liveRole) (hor : fs'.overmarsRole = fs.overmarsRole)
-    (hbs : fs'.bktSalt = fs.bktSalt) (hlic : fs'.liveInsCount = fs.liveInsCount)
-    (hoa : fs'.overmarsActive = fs.overmarsActive) (hoc : fs'.overmarsCursor = fs.overmarsCursor)
-    (hoi : fs'.overmarsInsCount = fs.overmarsInsCount)
     (hbuf_cur : fs'.buf fs'.curEp = fs.buf fs.curEp)
     (hsl_live : ∀ b < numBucketsWhp n_max,
       fs'.slices (fs'.liveSliceIdx b) = fs.slices (fs.liveSliceIdx b))
@@ -129,9 +135,12 @@ private theorem core_and_om_of_inLiveTree_eq {c U V n_max : ℕ} {θ : SeedWhp c
         (∀ b < numBucketsWhp n_max, ∀ loc < fs'.bktCount b, fs'.locState b loc ≠ 2 + fs'.oldEp) ∧
         ValidBufTrie (cTabWhp c) (bCharWhp n_max) (fs'.buf fs'.oldEp) (fun _ => none) ∧
         (fs'.buf fs'.oldEp).nodeAlloc = 1 ∧
-        (fs'.buf fs'.oldEp).itemAlloc = 0) :
+        (fs'.buf fs'.oldEp).itemAlloc = 0)
+    (hfields : EpochStepFieldsEq fs fs' := by constructor <;> rfl) :
     CoreFastInv c U V n_max θ fs' dict ∧
     (∀ b < numBucketsWhp n_max, OvermarsBucketInv c U n_max θ fs' b) := by
+  obtain ⟨hep, hq, hv_arr, hbkt, hls, hbp, htop, hstk, hown, hlr, hor, hbs, hlic, hoa, hoc, hoi⟩ :=
+    hfields
   have hphys : fs'.physSlot n_max = fs.physSlot n_max := by
     funext b loc; dsimp only [FastState.physSlot]; rw [hbp]
   have hkv : fs'.keyValAt c U n_max θ.1 = fs.keyValAt c U n_max θ.1 :=
@@ -197,18 +206,9 @@ private theorem step_of_inLiveTree_eq {c U V n_max clk₀ : ℕ} {θ : SeedWhp c
     {fs fs' : FastState} {dict : State U}
     (hc : CoreFastInv c U V n_max θ fs dict)
     (hom : ∀ b < numBucketsWhp n_max, OvermarsBucketInv c U n_max θ fs b)
-    (hep : fs'.curEp = fs.curEp)
     (hclk : fs'.epochClock < qEpochWhp n_max)
     (hstg_le : fs'.rebStage ≤ 5)
     (hcoll0 : fs'.rebCollision = 0)
-    (hq : fs'.quotArr = fs.quotArr) (hv_arr : fs'.valArr = fs.valArr)
-    (hbkt : fs'.bktCount = fs.bktCount) (hls : fs'.locState = fs.locState)
-    (hbp : fs'.backPtr = fs.backPtr) (htop : fs'.poolFreeTop = fs.poolFreeTop)
-    (hstk : fs'.poolFreeStack = fs.poolFreeStack) (hown : fs'.poolOwner = fs.poolOwner)
-    (hlr : fs'.liveRole = fs.liveRole) (hor : fs'.overmarsRole = fs.overmarsRole)
-    (hbs : fs'.bktSalt = fs.bktSalt) (hlic : fs'.liveInsCount = fs.liveInsCount)
-    (hoa : fs'.overmarsActive = fs.overmarsActive) (hoc : fs'.overmarsCursor = fs.overmarsCursor)
-    (hoi : fs'.overmarsInsCount = fs.overmarsInsCount)
     (hbuf_cur : fs'.buf fs'.curEp = fs.buf fs.curEp)
     (hsl_live : ∀ b < numBucketsWhp n_max,
       fs'.slices (fs'.liveSliceIdx b) = fs.slices (fs.liveSliceIdx b))
@@ -235,14 +235,42 @@ private theorem step_of_inLiveTree_eq {c U V n_max clk₀ : ℕ} {θ : SeedWhp c
         (fs'.buf fs'.oldEp).nodeAlloc = 1 ∧
         (fs'.buf fs'.oldEp).itemAlloc = 0)
     (hstg_valid : ValidEpochStage c U n_max θ fs')
-    (hclk_eq : fs'.epochClock = clk₀) :
+    (hclk_eq : fs'.epochClock = clk₀)
+    (hfields : EpochStepFieldsEq fs fs' := by constructor <;> rfl) :
     CoreFastInv c U V n_max θ fs' dict ∧
     (∀ b < numBucketsWhp n_max, OvermarsBucketInv c U n_max θ fs' b) ∧
     ValidEpochStage c U n_max θ fs' ∧
     fs'.epochClock = clk₀ := by
-  obtain ⟨hc', hom'⟩ := core_and_om_of_inLiveTree_eq fs' hc hom hep hclk hstg_le hcoll0 hq hv_arr
-    hbkt hls hbp htop hstk hown hlr hor hbs hlic hoa hoc hoi hbuf_cur hsl_live hsl_om hinL hbo'
+  obtain ⟨hc', hom'⟩ := core_and_om_of_inLiveTree_eq fs' hc hom hclk hstg_le hcoll0
+    hbuf_cur hsl_live hsl_om hinL hbo' hfields
   exact ⟨hc', hom', hstg_valid, hclk_eq⟩
+
+/-- `fastInsertFresh` writes the new coordinate `(b, fs.bktCount b)` with state `2 + curEp` in the
+collision branch and `1` in the live branch, and leaves every other `locState` entry unchanged. -/
+private theorem fastInsertFresh_locState {c n_max b q v rk fp lIdx : ℕ} {col : Bool}
+    {fs : FastState} (b' l' : ℕ) :
+    (fastInsertFresh c n_max b (fs.bktCount b) q v rk fp lIdx col
+      (fastInsertAlloc n_max b (fs.bktCount b) fs)).locState b' l' =
+      if b' = b ∧ l' = fs.bktCount b then (if col then 2 + fs.curEp else 1)
+      else fs.locState b' l' := by
+  rcases eq_or_ne b' b with rfl | hne <;> cases col <;>
+    simp [fastInsertFresh, fastInsertAlloc, Function.update_apply, *]
+
+/-- `fastInsertFresh` leaves the `locState` of every existing coordinate unchanged. -/
+private theorem fastInsertFresh_locState_of_lt {c n_max b q v rk fp lIdx : ℕ} {col : Bool}
+    {fs : FastState} {b' l' : ℕ} (hl : l' < fs.bktCount b') :
+    (fastInsertFresh c n_max b (fs.bktCount b) q v rk fp lIdx col
+      (fastInsertAlloc n_max b (fs.bktCount b) fs)).locState b' l' = fs.locState b' l' := by
+  rw [fastInsertFresh_locState, ite_eq_right]
+  rintro ⟨rfl, rfl⟩
+  exact lt_irrefl _ hl
+
+/-- The state `fastInsertFresh` gives the new coordinate is active and never the old-epoch tag. -/
+private theorem fastInsertFresh_tag {fs : FastState} (hep : fs.curEp = 0 ∨ fs.curEp = 1)
+    (col : Bool) :
+    1 ≤ (if col then 2 + fs.curEp else 1) ∧ (if col then 2 + fs.curEp else 1) ≤ 3 ∧
+      (if col then 2 + fs.curEp else 1) ≠ 2 + fs.oldEp := by
+  rcases hep with h | h <;> cases col <;> simp [FastState.oldEp, h]
 
 /-- Fresh insertion preserves the epoch scan and the rebuilding bucket's scanned prefix.
 The new coordinate is never an old-epoch item, and both insertion branches preserve the old
@@ -257,11 +285,8 @@ private theorem ValidEpochStage.fastInsertFresh {c U n_max : ℕ} {θ : SeedWhp 
     (hsl : ∀ bc < numBucketsWhp n_max,
       fs'.slices (fs'.rebSliceIdx bc) = fs.slices (fs.rebSliceIdx bc)) :
     ValidEpochStage c U n_max θ fs' := by
-  let tag := if collision then 2 + fs.curEp else 1
-  obtain ⟨hcnt, hloc, hold, hst, hsc, hdc, hdb, hdi, hdf, hrq, hcs, hrc, hri, hbuf⟩ :
+  obtain ⟨hcnt, hold, hst, hsc, hdc, hdb, hdi, hdf, hrq, hcs, hrc, hri, hbuf⟩ :
       fs'.bktCount = Function.update fs.bktCount b (fs.bktCount b + 1) ∧
-      fs'.locState =
-        Function.update fs.locState b (Function.update (fs.locState b) (fs.bktCount b) tag) ∧
       fs'.oldEp = fs.oldEp ∧ fs'.rebStage = fs.rebStage ∧ fs'.stageCursor = fs.stageCursor ∧
       fs'.dirtyCount = fs.dirtyCount ∧ fs'.dirtyBuckets = fs.dirtyBuckets ∧
       fs'.dirtyIdx = fs.dirtyIdx ∧ fs'.rebDoneFlag = fs.rebDoneFlag ∧
@@ -269,25 +294,13 @@ private theorem ValidEpochStage.fastInsertFresh {c U n_max : ℕ} {θ : SeedWhp 
       fs'.rebScanCursor = fs.rebScanCursor ∧ fs'.rebInsCount = fs.rebInsCount ∧
       fs'.buf fs'.oldEp = fs.buf fs.oldEp := by
     subst fs'
-    cases collision <;> refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩
+    cases collision <;> refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩
     · rfl
     · exact Function.update_of_ne (curEp_ne_oldEp hep).symm _ _
-  have hnot_old : tag ≠ 2 + fs.oldEp := by
-    cases collision
-    · exact (Nat.one_lt_two.trans_le (Nat.le_add_right 2 _)).ne
-    · exact fun heq => curEp_ne_oldEp hep (Nat.add_left_cancel heq)
   have hloc_pres {b' loc : ℕ} (hl : loc < fs.bktCount b') :
-      fs'.locState b' loc = fs.locState b' loc := by
-    rw [hloc]
-    rcases eq_or_ne b' b with rfl | hne
-    · rw [Function.update_self, Function.update_of_ne hl.ne]
-    · rw [Function.update_of_ne hne]
-  have hcnt_le (bc : ℕ) : fs.bktCount bc ≤ fs'.bktCount bc := by
-    rw [hcnt]
-    rcases eq_or_ne bc b with rfl | hne
-    · rw [Function.update_self]
-      exact Nat.le_succ _
-    · rw [Function.update_of_ne hne]
+      fs'.locState b' loc = fs.locState b' loc := hins ▸ fastInsertFresh_locState_of_lt hl
+  have hcnt_le (bc : ℕ) : fs.bktCount bc ≤ fs'.bktCount bc :=
+    le_of_forall_lt fun _ h => by rw [hcnt]; exact lt_update_succ_iff.mpr (.inl h)
   dsimp only [ValidEpochStage] at h ⊢
   rw [hbuf, hold, hst, hsc, hdc, hdb, hdi, hdf, hrq, hcs, hrc, hri]
   split_ifs at h ⊢
@@ -296,15 +309,10 @@ private theorem ValidEpochStage.fastInsertFresh {c U n_max : ℕ} {θ : SeedWhp 
   · obtain ⟨hd1, hd2, hd3, hd4, hd5, hd6, hreb⟩ := h
     refine ⟨hd1, hd2, hd3, hd4, hd5, ?_, fun hs => ?_⟩
     · intro b' hb' loc hlt hst'
-      rw [hcnt] at hlt
-      rcases eq_or_ne b' b with rfl | hne
-      · rw [Function.update_self] at hlt
-        rcases Nat.lt_succ_iff_lt_or_eq.mp hlt with hlt | rfl
-        · exact hd6 _ hb' loc hlt ((hloc_pres hlt).symm ▸ hst')
-        · rw [hloc, Function.update_self, Function.update_self] at hst'
-          exact (hnot_old hst').elim
-      · rw [Function.update_of_ne hne] at hlt
-        exact hd6 b' hb' loc hlt ((hloc_pres hlt).symm ▸ hst')
+      rcases lt_update_succ_iff.mp (hcnt ▸ hlt) with hlt | ⟨rfl, rfl⟩
+      · exact hd6 _ hb' loc hlt ((hloc_pres hlt).symm ▸ hst')
+      · rw [hins, fastInsertFresh_locState, ite_eq_left ⟨rfl, rfl⟩] at hst'
+        exact ((fastInsertFresh_tag hep collision).2.2 hst').elim
     · obtain ⟨hcur, hinj, rm, hvalid, hrel⟩ := hreb hs
       let bc := fs.dirtyBuckets fs.dirtyIdx
       have hbc := hd3 _ hd2

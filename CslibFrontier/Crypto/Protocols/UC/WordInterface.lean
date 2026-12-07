@@ -94,11 +94,13 @@ oracle, canonical-request normalizer, and strict oracle PPT preservation certifi
 * `Cslib.Crypto.Protocols.UC.WordInterface.encodeOracle_eq_wordOracle`: agreement with
   `toOracleCodec.wordOracle` on encoded requests.
 * `Cslib.Crypto.Protocols.UC.WordInterface.encodeOracle_sum`: encoded sum-interface routing.
-* `Cslib.Crypto.Protocols.UC.WordInterface.runWith_lowerQuery` and
-  `Cslib.ProbOracleComp.runWith_lowerWith`: lowered execution agrees with typed execution when
-  every supported reply fits within `limit` bits.
-* `Cslib.Crypto.Protocols.UC.WordPort.computable_partyIndex`: `WordPort.party` exposes the decoded
-  party index in polynomial time.
+* `Cslib.Crypto.Protocols.UC.WordInterface.runWith_lowerQuery`,
+  `Cslib.ProbOracleComp.runWith_lowerWith`, and `Cslib.ProbOracleComp.lowerWith_*`: lowered
+  execution agrees with typed execution when every supported reply fits within `limit` bits, and
+  structural `lowerWith` distribution equations over `pure`, `sample`, `bind`, `Option.elim`, and
+  `ite`.
+* `Cslib.Crypto.Protocols.UC.WordPort.finDecoder`, `.party`, `.computable_partyIndex`: total
+  modulo-`n` decoder for `Fin n`, party-port presentation, and polynomial-time party-index decoding.
 * `Cslib.Crypto.Protocols.UC.WordInterface.isOraclePPTOn_lowerWith_query` and
   `Cslib.Crypto.Protocols.UC.WordInterface.isOraclePPTOn_lowerWith_decodeQuery`: lowered, re-encoded
   queries (and decoded `(channel, word)` queries) are uniform strict oracle PPT when their channel,
@@ -158,19 +160,23 @@ structure WordInterface {ι : Type} (E : ι → Type) : Type 1 where
   /-- Total decoder recovering a typed reply from a word. -/
   decodeReply : (q : ι) → List Bool → E q
   decodeReply_reply : ∀ q r, decodeReply q (reply q r) = r
-  /-- Decoding a reply word and re-encoding it is one polynomial-time word map per channel. -/
+  /-- Decoding a reply word and re-encoding it is one polynomial-time word map per channel.
+  Because `replyNormalize : Channel → List Bool → List Bool` is indexed only by `Channel` (via
+  `reply_decodeReply`), queries mapped to the same `Channel` must share the same reply-word image
+  (and hence equinumerous reply types `E q`); otherwise distinct reply types should use distinct
+  `Channel` tags. -/
   replyNormalize : Channel → List Bool → List Bool
   reply_decodeReply : ∀ q w, reply q (decodeReply q w) = replyNormalize (channel q) w
   computable_replyNormalize :
     ComputableInPolyTime (fun c : Channel × List Bool => replyNormalize c.1 c.2)
-      (encPair (encFinite Channel) encBits) encBits
+      (encProd (encFinite Channel) encBits) encBits
   /-- The same normalization cost certificate for requests. -/
   requestNormalize : Channel → List Bool → List Bool
   request_decodeQuery : ∀ c w,
     channel (decodeQuery c w) = c ∧ request (decodeQuery c w) = requestNormalize c w
   computable_requestNormalize :
     ComputableInPolyTime (fun c : Channel × List Bool => requestNormalize c.1 c.2)
-      (encPair (encFinite Channel) encBits) encBits
+      (encProd (encFinite Channel) encBits) encBits
 
 attribute [instance] WordInterface.decEq WordInterface.finite
 
@@ -223,20 +229,20 @@ private theorem computable_sum_channel_word
     {C₁ C₂ : Type} [Finite C₁] [Finite C₂]
     {f₁ : C₁ → List Bool → List Bool} {f₂ : C₂ → List Bool → List Bool}
     (hf₁ : ComputableInPolyTime (fun p : C₁ × List Bool => f₁ p.1 p.2)
-      (encPair (encFinite C₁) encBits) encBits)
+      (encProd (encFinite C₁) encBits) encBits)
     (hf₂ : ComputableInPolyTime (fun p : C₂ × List Bool => f₂ p.1 p.2)
-      (encPair (encFinite C₂) encBits) encBits) :
+      (encProd (encFinite C₂) encBits) encBits) :
     ComputableInPolyTime
       (fun p : (C₁ ⊕ C₂) × List Bool => Sum.elim f₁ f₂ p.1 p.2)
-      (encPair (encFinite (C₁ ⊕ C₂)) encBits) encBits := by
+      (encProd (encFinite (C₁ ⊕ C₂)) encBits) encBits := by
   refine ComputableInPolyTime.finite_cases (tagEncoding := encFinite (C₁ ⊕ C₂))
     (tag := Prod.fst) (branch := fun choice p => Sum.elim f₁ f₂ choice p.2)
     (ComputableInPolyTime.fst (encFinite (C₁ ⊕ C₂)) encBits) ?_
   rintro (c₁ | c₂)
-  · exact hf₁.comp ((ComputableInPolyTime.const (encIn := encPair (encFinite (C₁ ⊕ C₂)) encBits)
+  · exact hf₁.comp ((ComputableInPolyTime.const (encIn := encProd (encFinite (C₁ ⊕ C₂)) encBits)
       (encOut := encFinite C₁) c₁).prod
       (ComputableInPolyTime.snd (encFinite (C₁ ⊕ C₂)) encBits))
-  · exact hf₂.comp ((ComputableInPolyTime.const (encIn := encPair (encFinite (C₁ ⊕ C₂)) encBits)
+  · exact hf₂.comp ((ComputableInPolyTime.const (encIn := encProd (encFinite (C₁ ⊕ C₂)) encBits)
       (encOut := encFinite C₂) c₂).prod
       (ComputableInPolyTime.snd (encFinite (C₁ ⊕ C₂)) encBits))
 
@@ -422,24 +428,27 @@ def sum {Q₁ R₁ Q₂ R₂ : Type} (p₁ : WordPort Q₁ R₁) (p₂ : WordPor
   reply := encSum p₁.reply p₂.reply
   replyDecoder := Decoder.sum p₁.replyDecoder p₂.replyDecoder
 
+/-- Library construction (no cited definition): total polynomial-time decoder for unary-encoded
+party indices `Fin n` (`n ≥ 1`), reducing arbitrary words modulo `n`. -/
+def finDecoder (n : ℕ) [NeZero n] : Decoder (encFinEnum (Fin n)) where
+  decode w := ⟨Decoder.unary.decode w % n, Nat.mod_lt _ (NeZero.pos n)⟩
+  decode_enc i := Fin.ext (by
+    change Decoder.unary.decode (encFinEnum (Fin n) i) % n = i.val
+    rw [encFinEnum_fin_apply, Decoder.unary.decode_enc i.val]
+    exact Nat.mod_eq_of_lt i.isLt)
+  computable :=
+    ((ComputableInPolyTime.unary_finMod (NeZero.pos n) (encFinEnum (Fin n))).comp
+      Decoder.unary.computableInPolyTime).exists_degree
+
 /-- Library construction (no cited definition): party-port word presentation for `n ≥ 1`
 (`[NeZero n]`) parties, encoding party indices in unary and decoding arbitrary words modulo `n`.
 -/
 def party {n : ℕ} [NeZero n] {In Out : Type} (input : WordPort In Out) :
-    WordPort (Fin n × In) (Option Out) :=
-  let finDecoder : Decoder (encFinEnum (Fin n)) :=
-    { decode := fun w => ⟨Decoder.unary.decode w % n, Nat.mod_lt _ (NeZero.pos n)⟩
-      decode_enc := fun i => Fin.ext (by
-        change Decoder.unary.decode (encFinEnum (Fin n) i) % n = i.val
-        rw [encFinEnum_fin_apply, Decoder.unary.decode_enc i.val]
-        exact Nat.mod_eq_of_lt i.isLt)
-      computable :=
-        ((ComputableInPolyTime.unary_finMod (NeZero.pos n) (encFinEnum (Fin n))).comp
-          Decoder.unary.computableInPolyTime).exists_degree }
-  { query := encPair (encFinEnum (Fin n)) input.query
-    queryDecoder := Decoder.pair finDecoder input.queryDecoder
-    reply := encOption input.reply
-    replyDecoder := Decoder.option input.replyDecoder }
+    WordPort (Fin n × In) (Option Out) where
+  query := encProd (encFinEnum (Fin n)) input.query
+  queryDecoder := Decoder.pair (finDecoder n) input.queryDecoder
+  reply := encSilentOption input.reply
+  replyDecoder := Decoder.option input.replyDecoder
 
 /-- Library infrastructure (no cited result): `WordPort.party input` exposes the decoded party
 index `Fin n` in polynomial time. -/
@@ -482,6 +491,40 @@ theorem runWith_lowerWith {ι : Type} {E : ι → Type} {α : Type} (I : WordInt
   congr 1
   funext q t
   exact I.runWith_lowerQuery oracle hfit q t
+
+/-- Library infrastructure (no cited result): lowering preserves deterministic `pure` outputs. -/
+@[simp] theorem lowerWith_pure {ι α : Type} {E : ι → Type} (I : WordInterface E)
+    (limit : ℕ) (a : α) :
+    lowerWith I limit (pure a) = pure a := rfl
+
+/-- Library infrastructure (no cited result): lowering preserves private coin draws. -/
+@[simp] theorem lowerWith_sample {ι α : Type} {E : ι → Type} (I : WordInterface E)
+    (limit : ℕ) (p : ProbComp α) :
+    lowerWith I limit (sample p) = sample p :=
+  simulate_sample _ _
+
+/-- Library infrastructure (no cited result): lowering distributes across sequential
+composition. -/
+@[simp] theorem lowerWith_bind {ι α β : Type} {E : ι → Type} (I : WordInterface E)
+    (limit : ℕ) (program : ProbOracleComp E α) (next : α → ProbOracleComp E β) :
+    lowerWith I limit (program >>= next) =
+      (lowerWith I limit program >>= fun a => lowerWith I limit (next a)) :=
+  simulate_bind _ _ _
+
+/-- Library infrastructure (no cited result): lowering distributes over `Option.elim`. -/
+@[simp] theorem lowerWith_option_elim {ι α β : Type} {E : ι → Type} (I : WordInterface E)
+    (limit : ℕ) (o : Option α) (n : ProbOracleComp E β)
+    (s : α → ProbOracleComp E β) :
+    lowerWith I limit (o.elim n s) =
+      o.elim (lowerWith I limit n) (fun a => lowerWith I limit (s a)) := by
+  cases o <;> rfl
+
+/-- Library infrastructure (no cited result): lowering distributes over `ite`. -/
+@[simp] theorem lowerWith_ite {ι α : Type} {E : ι → Type} (I : WordInterface E)
+    (limit : ℕ) (p : Prop) [Decidable p] (a b : ProbOracleComp E α) :
+    lowerWith I limit (if p then a else b) =
+      if p then lowerWith I limit a else lowerWith I limit b :=
+  apply_ite _ _ _ _
 
 end ProbOracleComp
 
@@ -682,14 +725,14 @@ theorem isOraclePPTOn_normalizeRequests {ι α β : Type} {E : ι → Type}
   let handler (a : α) (cw : I.Channel × List Bool) : WordOracleComp I.Channel (List Bool) :=
     List.take (fuel a) <$> ProbOracleComp.query (cw.1, I.requestNormalize cw.1 cw.2)
   have hhandler :
-      IsOraclePPTOn (encPair input (encPair (encFinite I.Channel) encBits)) encBits
+      IsOraclePPTOn (encProd input (encProd (encFinite I.Channel) encBits)) encBits
         (fun p => handler p.1 p.2) :=
     IsOraclePPTOn.query_take_with (opEncoding := encFinite I.Channel)
       ((ComputableInPolyTime.fst (encFinite I.Channel) encBits).comp
-        (ComputableInPolyTime.snd input (encPair (encFinite I.Channel) encBits)))
+        (ComputableInPolyTime.snd input (encProd (encFinite I.Channel) encBits)))
       (I.computable_requestNormalize.comp
-        (ComputableInPolyTime.snd input (encPair (encFinite I.Channel) encBits)))
-      (hfuel.comp (ComputableInPolyTime.fst input (encPair (encFinite I.Channel) encBits)))
+        (ComputableInPolyTime.snd input (encProd (encFinite I.Channel) encBits)))
+      (hfuel.comp (ComputableInPolyTime.fst input (encProd (encFinite I.Channel) encBits)))
   have hsim :=
     (IsOraclePPTOn.of_machine (input := input) machine c d).interpret_preprocess_open'
       (operationEncoding := encFinite I.Channel)

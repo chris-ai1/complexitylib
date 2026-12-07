@@ -17,15 +17,15 @@ example :
       [none, some 0, some 17, some 0, none, none] := by decide
 
 example :
-    encOption encUnary (inputSymbol [0, 17, 0] 2) = true :: List.replicate 17 true ∧
-      encOption encUnary (inputSymbol [0, 17, 0] 3) = [true] ∧
-      encOption encUnary (inputSymbol [0, 17, 0] 4) = [] := by decide
+    encSilentOption encUnary (inputSymbol [0, 17, 0] 2) = true :: List.replicate 17 true ∧
+      encSilentOption encUnary (inputSymbol [0, 17, 0] 3) = [true] ∧
+      encSilentOption encUnary (inputSymbol [0, 17, 0] 4) = [] := by decide
 
 example : inputSymbol [] 0 = none ∧ inputSymbol [] 4096 = none := by decide
 
 -- A real client fixes the simulated input while leaving an arbitrary binary head position.
 -- Its machine and constants are uniform in that position, including positions beyond the end.
-example : ComputableInO (fun p : ℕ => inputSymbol [0, 17, 0] p) encNat (encOption encUnary)
+example : ComputableInO (fun p : ℕ => inputSymbol [0, 17, 0] p) encNat (encSilentOption encUnary)
     (fun p => ((encNat p).length + 1) ^ 2) (fun p => (encNat p).length) := by
   have hid : ComputableInO (fun p : ℕ => p) encNat encNat
       (fun p => (encNat p).length) (fun p => (encNat p).length) :=
@@ -38,6 +38,6 @@ example : ComputableInO (fun p : ℕ => inputSymbol [0, 17, 0] p) encNat (encOpt
     change (encNat p).length + (encNat p).length + 38 * ((encNat p).length + 1) ^ 2 ≤
       256 * (((encNat p).length + 1) ^ 2 + 1)
     omega
-  · simp only [length_encPair,
+  · simp only [length_encProd,
       show (encList encUnary [0, 17, 0]).length = 37 from rfl]
     omega

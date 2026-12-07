@@ -29,7 +29,7 @@ step instantiates the generic decoupled sum–product identity
 `Cslib.SharedSummaries.sum_prod_eq_sum_measurement_fibers` on the executable group data.
 
 Exactness holds on feasible prepared inputs (`prepareBranchEvalInput (n', eqs')` when
-`checkBranchFeasible N₀_branch (n', eqs') = true`). Invalid raw `BranchEvalInput` tuples fail
+`checkBranchFeasible N₀_branch (n', eqs') = true`). Invalid raw `BranchEvalInput` records fail
 `validBranchEvalParams` or the unary resource-dimension guard `validDesignShape` (which bounds
 measurement and group dimensions rather than certifying arbitrary designs) and return `0`.
 
@@ -181,21 +181,9 @@ private theorem toJetTable_evalEquationParityFactorJet_eq {n' J ℓ k' : ℕ} (d
     map_formalEqParityFactor]
   refine congrArg (fun P : Polynomial (Polynomial ℤ) => (P.coeff u.val).coeff j.val)
     (congrArg (parityFactorCleared ℓ (Polynomial.C (dDen ^ k'))) ?_)
-  have himg (m) (hm : m ∈ eq) :
-      Finset.image Fin.val ({i : Fin n' | i.val ∈ m} : Finset (Fin n')) = m.toFinset := by
-    ext w
-    simp only [Finset.mem_image, Finset.mem_filter, Finset.mem_univ, true_and,
-      List.mem_toFinset]
-    exact ⟨fun ⟨_, hi, h⟩ => h ▸ hi, fun hw => ⟨⟨w, hvars m hm w hw⟩, hw, rfl⟩⟩
-  have heq_img : (eq.map List.toFinset).toFinset =
-      (HeavyBranchFold.toFinsetEquation n' eq).image (Finset.image Fin.val) := by
-    ext S
-    simp only [HeavyBranchFold.toFinsetEquation, Finset.mem_image, List.mem_toFinset,
-      List.mem_map]
-    exact ⟨fun ⟨m, hm, h⟩ => ⟨_, ⟨m, hm, rfl⟩, (himg m hm).trans h⟩,
-      fun ⟨_, ⟨m, hm, rfl⟩, h⟩ => ⟨m, hm, (himg m hm).symm.trans h⟩⟩
   unfold clearedMonomialSumPoly clearedMonomialPoly
-  rw [heq_img, Finset.sum_image fun _ _ _ _ h => Finset.image_injective Fin.val_injective h]
+  rw [← HeavyBranchFold.image_toFinsetEquation_val hvars,
+    Finset.sum_image fun _ _ _ _ h => Finset.image_injective Fin.val_injective h]
   exact Finset.sum_congr rfl fun M _ => by
     rw [Finset.card_image_of_injective M Fin.val_injective,
       Finset.prod_image fun _ _ _ _ h => Fin.ext h]
@@ -599,9 +587,12 @@ private theorem toJetTable_measurementFold_eq {n' Q r A₀ R J ℓ k' : ℕ} {τ
     let grpEqLists := (List.range r).map fun g =>
       groupEquationsAt eqs' data.factorGroups eqRowTables t.val g
     let measCtx : MeasStepCtx :=
-      ((n', r, m_rows), (J, ℓ, k'), (node, dDen),
-        (data.varGroups.getD t.val [], data.groupMeasurementMatrices.getD t.val []),
-        (indE, indU), grpEqLists)
+      { numVars := n', numGroups := r, measRows := m_rows,
+        jetOrder := J, precision := ℓ, maxDegree := k',
+        node := node, denom := dDen,
+        varGroups := data.varGroups.getD t.val [],
+        groupMeasMatrices := data.groupMeasurementMatrices.getD t.val [],
+        indE := indE, indU := indU, groupEqLists := grpEqLists }
     CommonCountingAccum.toJetTable J ℓ
         (MeasurementFold.run measurementStepBody (r * m_rows, r ^ (2 * Q))
           (measCtx, zeroJet J ℓ)).2.2.2 =
@@ -784,8 +775,13 @@ private theorem toJetTable_subsetPairFold_eq {n' Q r A₀ R q ℓ k' : ℕ} {τ 
     let grpEqLists := (List.range r).map fun g =>
       groupEquationsAt eqs' data.factorGroups eqRowTables t.val g
     let subCtx : SubsetStepCtx :=
-      ((n', r, m_rows), (r * m_rows, r ^ (2 * Q)), (J, ℓ, k'), (node, dDen),
-        (data.varGroups.getD t.val [], data.groupMeasurementMatrices.getD t.val []), grpEqLists)
+      { numVars := n', numGroups := r, measRows := m_rows,
+        measCount := r * m_rows, entryCap := r ^ (2 * Q),
+        jetOrder := J, precision := ℓ, maxDegree := k',
+        node := node, denom := dDen,
+        varGroups := data.varGroups.getD t.val [],
+        groupMeasMatrices := data.groupMeasurementMatrices.getD t.val [],
+        groupEqLists := grpEqLists }
     CommonCountingAccum.toJetTable J ℓ
         (SubsetPairFold.run subsetPairStepBody n' q (subCtx, zeroJet J ℓ)).2 =
       CommonCountingAccum.taylorOuterVJet J ℓ node
@@ -811,9 +807,13 @@ private theorem toJetTable_subsetPairFold_eq {n' Q r A₀ R q ℓ k' : ℕ} {τ 
     rw [CommonCountingAccum.toJetTable_addJet]
     have hm : CommonCountingAccum.toJetTable J ℓ
         (MeasurementFold.run measurementStepBody (r * m_rows, r ^ (2 * Q))
-          (((n', r, m_rows), (J, ℓ, k'), (node, dDen),
-            (data.varGroups.getD t.val [], data.groupMeasurementMatrices.getD t.val []),
-            (item.1, item.2.1), grpEqLists), zeroJet J ℓ)).2.2.2 =
+          ({ numVars := n', numGroups := r, measRows := m_rows,
+             jetOrder := J, precision := ℓ, maxDegree := k',
+             node := node, denom := dDen,
+             varGroups := data.varGroups.getD t.val [],
+             groupMeasMatrices := data.groupMeasurementMatrices.getD t.val [],
+             indE := item.1, indU := item.2.1, groupEqLists := grpEqLists },
+            zeroJet J ℓ)).2.2.2 =
         G (supportOfList n' item.1) (supportOfList n' item.2.1) :=
       toJetTable_measurementFold_eq (J := J) (ℓ := ℓ) hr1 hcan hvars hk_deg hdata
         href t item.1 item.2.1
@@ -944,10 +944,14 @@ theorem evalBoundedIncidenceBranch_eq_rootCount {N₀_branch n' : ℕ}
   let eqRowTables := buildEqRowTables n' eqs' data
   let nodeJets : List JetRows := (List.range Q).map fun (t : ℕ) =>
     let subCtx : SubsetStepCtx :=
-      ((n', r, data.measurementMatrix.length),
-        (r * data.measurementMatrix.length, r ^ (2 * Q)), (J, ℓ, k'), ((t : ℤ) + 1, dDen),
-        (data.varGroups.getD t [], data.groupMeasurementMatrices.getD t []),
-        (List.range r).map fun g => groupEquationsAt eqs' data.factorGroups eqRowTables t g)
+      { numVars := n', numGroups := r, measRows := data.measurementMatrix.length,
+        measCount := r * data.measurementMatrix.length, entryCap := r ^ (2 * Q),
+        jetOrder := J, precision := ℓ, maxDegree := k',
+        node := (t : ℤ) + 1, denom := dDen,
+        varGroups := data.varGroups.getD t [],
+        groupMeasMatrices := data.groupMeasurementMatrices.getD t [],
+        groupEqLists := (List.range r).map fun g =>
+          groupEquationsAt eqs' data.factorGroups eqRowTables t g }
     (SubsetPairFold.run subsetPairStepBody n' q (subCtx, zeroJet J ℓ)).2
   change min (2 ^ n') (CommonCountingAccum.recoverOuterJetSumModPowTwo nodes J ℓ Ω nodeJets).toNat =
     HeavyBranchFold.rootCount n' eqs'

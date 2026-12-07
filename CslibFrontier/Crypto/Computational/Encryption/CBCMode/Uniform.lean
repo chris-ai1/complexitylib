@@ -25,6 +25,7 @@ import CslibFrontier.Probability.PMF.Bind
 import CslibFrontier.Tactic.Negligible
 import CslibFrontier.Tactic.PolyTime
 import CslibFrontier.Tactic.PPT
+import Mathlib.Data.List.Flatten
 
 /-!
 # Cipher block chaining with a random IV from a uniform block cipher
@@ -299,7 +300,7 @@ private theorem computableInPolyTime_listRows_width
 private theorem computableInPolyTime_cbcWordBody_param
     {encFamily : ℕ → List Bool → List Bool → List Bool}
     (hpoly : ComputableInPolyTime (fun ((n, k, x) : ℕ × List Bool × List Bool) => encFamily n k x)
-      (encPair encUnary (encPair encBits encBits)) encBits)
+      (encProd encUnary (encProd encBits encBits)) encBits)
     {α : Type} {input : α ↪ List Bool} {par width : α → ℕ} {k iv msg : α → List Bool}
     (hpar : ComputableInPolyTime par input encUnary)
     (hwidth : ComputableInPolyTime width input encUnary)
@@ -309,9 +310,9 @@ private theorem computableInPolyTime_cbcWordBody_param
     ComputableInPolyTime
       (fun a => cbcWordBody (encFamily (par a)) (width a) (k a) (iv a) (msg a))
       input encBits := by
-  let EPar := encPair encUnary (encPair encUnary encBits)
-  let EState := encPair encBits encBits
-  let EFold := encPair (encPair EPar EState) encBits
+  let EPar := encProd encUnary (encProd encUnary encBits)
+  let EState := encProd encBits encBits
+  let EFold := encProd (encProd EPar EState) encBits
   have hblocks := computableInPolyTime_listRows_width hwidth hmsg
   have hstep : ComputableInPolyTime
       (fun p : ((ℕ × ℕ × List Bool) × (List Bool × List Bool)) × List Bool =>
@@ -332,14 +333,14 @@ private theorem computableInPolyTime_cbcWordBody_param
     (fun a (prev, acc) block _ => by
       have htake := List.length_take_le (width a)
         (encFamily (par a) (k a) (List.zipWith xor prev block))
-      simp only [EState, length_encPair, encBits_apply, List.length_append]
+      simp only [EState, length_encProd, encBits_apply, List.length_append]
       omega)
   exact (ComputableInPolyTime.snd encBits encBits).comp hfold
 
 private theorem computableInPolyTime_cbcWordDecBody_param
     {decFamily : ℕ → List Bool → List Bool → List Bool}
     (hpoly : ComputableInPolyTime (fun ((n, k, y) : ℕ × List Bool × List Bool) => decFamily n k y)
-      (encPair encUnary (encPair encBits encBits)) encBits)
+      (encProd encUnary (encProd encBits encBits)) encBits)
     {α : Type} {input : α ↪ List Bool} {par width : α → ℕ} {k iv body : α → List Bool}
     (hpar : ComputableInPolyTime par input encUnary)
     (hwidth : ComputableInPolyTime width input encUnary)
@@ -349,9 +350,9 @@ private theorem computableInPolyTime_cbcWordDecBody_param
     ComputableInPolyTime
       (fun a => cbcWordDecBody (decFamily (par a)) (width a) (k a) (iv a) (body a))
       input encBits := by
-  let EPar := encPair encUnary (encPair encUnary encBits)
-  let EState := encPair encBits encBits
-  let EFold := encPair (encPair EPar EState) encBits
+  let EPar := encProd encUnary (encProd encUnary encBits)
+  let EState := encProd encBits encBits
+  let EFold := encProd (encProd EPar EState) encBits
   have hblocks := computableInPolyTime_listRows_width hwidth hbody
   have hstep : ComputableInPolyTime
       (fun p : ((ℕ × ℕ × List Bool) × (List Bool × List Bool)) × List Bool =>
@@ -374,7 +375,7 @@ private theorem computableInPolyTime_cbcWordDecBody_param
       have hzip : (List.zipWith xor prev
           ((decFamily (par a) (k a) block).take (width a))).length ≤ width a := by
         rw [List.length_zipWith]; omega
-      simp only [EState, length_encPair, encBits_apply, List.length_append, hblk]
+      simp only [EState, length_encProd, encBits_apply, List.length_append, hblk]
       omega)
   exact (ComputableInPolyTime.snd encBits encBits).comp hfold
 
@@ -382,7 +383,7 @@ private theorem computableInPolyTime_cbcWordDecBody_param
 theorem BlockCipher.isPPTOn_cbcEncrypt (E : BlockCipher) :
     IsPPTOn (encKeyedInput encBits) encBits
       (fun ((n, k, msg) : ℕ × List Bool × List Bool) => E.cbcEncrypt n k msg) := by
-  let EIn := encPair (encKeyedInput encBits) encBits
+  let EIn := encProd (encKeyedInput encBits) encBits
   have hn : ComputableInPolyTime (fun p : (ℕ × List Bool × List Bool) × List Bool => p.1.1)
       EIn encUnary := by dsimp only [EIn]; fun_prop
   have hbody := computableInPolyTime_cbcWordBody_param E.encrypt_polyTime
@@ -392,14 +393,14 @@ theorem BlockCipher.isPPTOn_cbcEncrypt (E : BlockCipher) :
     (by dsimp only [EIn, encKeyedInput]; fun_prop)
   exact (ComputableInPolyTime.sampleList
     (E.blockLen_polyTime.comp
-      (ComputableInPolyTime.fst encUnary (encPair encBits encBits)))).bind_with
+      (ComputableInPolyTime.fst encUnary (encProd encBits encBits)))).bind_with
     (ComputableInPolyTime.bitsAppend (ComputableInPolyTime.snd _ _) hbody).isPPTOn
 
 /-- For every `BlockCipher` `E`, `E.cbcDecrypt` is computable in polynomial time on `(n, k, ct)`. -/
 theorem BlockCipher.computableInPolyTime_cbcDecrypt (E : BlockCipher) :
     ComputableInPolyTime
       (fun ((n, k, ct) : ℕ × List Bool × List Bool) => E.cbcDecrypt n k ct)
-      (encKeyedInput encBits) (encOption encBits) := by
+      (encKeyedInput encBits) (encSilentOption encBits) := by
   let EIn := encKeyedInput encBits
   have hn : ComputableInPolyTime (fun p : ℕ × List Bool × List Bool => p.1) EIn encUnary := by
     dsimp only [EIn, encKeyedInput]; fun_prop
@@ -486,11 +487,11 @@ private theorem cbcChainWords_congr_of_length {g₁ g₂ : List Bool → List Bo
 /-- `cbcBodyQueries` is strict oracle PPT on `(1ⁿ, iv, msg)`: each step makes one `n`-truncated
 oracle query and grows the encoded state by at most `3 n` bits. -/
 private theorem isOraclePPTOn_cbcBodyQueries :
-    IsOraclePPTOn (Operation := Unit) (encPair encUnary (encPair encBits encBits)) encBits
+    IsOraclePPTOn (Operation := Unit) (encProd encUnary (encProd encBits encBits)) encBits
       (fun ((n, iv, msg) : ℕ × List Bool × List Bool) => cbcBodyQueries n iv msg) := by
-  let EIn := encPair encUnary (encPair encBits encBits)
-  let EState := encPair (encList encBits) (encPair encBits encBits)
-  let EStep := encPair EIn EState
+  let EIn := encProd encUnary (encProd encBits encBits)
+  let EState := encProd (encList encBits) (encProd encBits encBits)
+  let EStep := encProd EIn EState
   have hn : ComputableInPolyTime (fun a : ℕ × List Bool × List Bool => a.1) EIn encUnary := by
     dsimp only [EIn]; fun_prop
   have hblocks : ComputableInPolyTime
@@ -507,7 +508,7 @@ private theorem isOraclePPTOn_cbcBodyQueries :
       (fun a : ℕ × List Bool × List Bool =>
         (BitString.listRows (a.2.2.length / a.1) a.1 a.2.2, a.2.1, ([] : List Bool)))
       EIn EState :=
-    hblocks.prod ((ComputableInPolyTime.snd encUnary (encPair encBits encBits)).fst'.prod
+    hblocks.prod ((ComputableInPolyTime.snd encUnary (encProd encBits encBits)).fst'.prod
       (.const []))
   have hquery : IsOraclePPTOn (Operation := Unit) EStep encBits
       (fun p : (ℕ × List Bool × List Bool) × (List (List Bool) × List Bool × List Bool) =>
@@ -524,7 +525,7 @@ private theorem isOraclePPTOn_cbcBodyQueries :
         cbcBodyStep p.1.1 p.2) :=
     hquery.map_with (f := fun p c => (p.2.1.tail, c, p.2.2.2 ++ c))
       (by
-        have hp := ComputableInPolyTime.id' (encIn := encPair EStep encBits)
+        have hp := ComputableInPolyTime.id' (encIn := encProd EStep encBits)
         exact ((ComputableInPolyTime.tail (encA := encBits) (encL := encList encBits)).comp
           hp.fst'.snd'.fst').prod
           (hp.snd'.prod (ComputableInPolyTime.bitsAppend hp.fst'.snd'.snd'.snd' hp.snd')))
@@ -540,9 +541,9 @@ private theorem isOraclePPTOn_cbcBodyQueries :
       obtain ⟨c, hc, rfl⟩ := OracleComp.mem_supportWith_map_iff.mp hnext
       obtain ⟨reply, -, rfl⟩ := OracleComp.mem_supportWith_map_iff.mp hc
       have htailLen : (encList encBits blocks.tail).length ≤ (encList encBits blocks).length :=
-        ((List.tail_sublist blocks).flatMap (frame ∘ encBits)).length_le
+        ((List.tail_sublist blocks).flatMap (delimit ∘ encBits)).length_le
       have htake := List.length_take_le a.1 reply
-      simp only [EState, length_encPair, encBits_apply, List.length_append]
+      simp only [EState, length_encProd, encBits_apply, List.length_append]
       omega)
   exact IsOraclePPTOn.map hloop (f := fun (_, _, acc) => acc)
     (by dsimp only [EState]; fun_prop)
@@ -585,66 +586,6 @@ private theorem cbcWordBody_randomFunction_ofFn {n : ℕ} (f : BitString n → B
       (cbcEncryptBlocks f iv (BitString.toBlocks n m)).flatMap List.ofFn := by
   rw [cbcWordBody_eq_flatten_cbcChainWords, BitString.listRows_eq_map_ofFn_toBlocks,
     cbcChainWords_randomFunction_map_ofFn, ← List.flatMap_def]
-
-/-- Running `cbcToPrfDistinguisher` against a fixed table `f` agrees in distribution with running
-`blockModeWordAdversary` against `blockModeOracle (cbcEncryptBlocks f) L bit`, when requests have
-at most `L` bits. -/
-private theorem eval_run_cbcToPrfDistinguisher_table (adversary : OracleDistinguisher)
-    (bit : Bool) {n L : ℕ}
-    (hL : (adversary n []).QueriesSatisfy fun request => request.2.length ≤ L)
-    (f : BitString n → BitString n) :
-    ProbComp.eval (((cbcToPrfDistinguisher adversary bit) n []).run
-        fun request => pure (randomFunctionOracle n f request.2)) =
-      ProbComp.eval ((blockModeWordAdversary adversary n).run
-        (blockModeOracle (cbcEncryptBlocks f) L bit)) := by
-  let constFamily : List Bool → List Bool → List Bool :=
-    fun _ query => randomFunctionOracle n f query
-  have horacle (k query : List Bool) :
-      prfOracle constFamily n k query = randomFunctionOracle n f query := by
-    by_cases hq : query.length = n <;> simp [prfOracle, constFamily, randomFunctionOracle, hq]
-  have hreal := eval_prfRealGame_ivModeToPrfDistinguisher
-    (bodyQueries := cbcBodyQueries) (body := cbcWordBody constFamily) (family := constFamily)
-    (fun k _ iv hiv msg _ => by
-      rw [run_cbcBodyQueries, cbcWordBody_eq_flatten_cbcChainWords,
-        cbcWordBody_eq_flatten_cbcChainWords]
-      congr 2
-      exact cbcChainWords_congr_of_length
-        (fun x hx => by simp [horacle, randomFunctionOracle, hx])
-        (fun x _ => horacle k x)
-        hiv (fun _ hm => BitString.length_of_mem_listRows hm))
-    adversary bit (n := n)
-  have hreply_indep (k : List Bool) :
-      symmetricCPAReplyOn blockPairValid (ivModeEncrypt (cbcWordBody constFamily)) n k bit =
-        symmetricCPAReplyOn blockPairValid
-          (cbcWordEncrypt (fun _ x => randomFunctionOracle n f x)) n [] bit := rfl
-  simp only [prfRealGame, id_eq, horacle, symmetricCPAGameOn, hreply_indep, ProbComp.eval_bind,
-    PMF.bind_const] at hreal
-  rw [hreal, blockModeWordAdversary, ProbOracleComp.run_simulate]
-  refine hL.eval_run_congr fun request hrequest => ?_
-  unfold symmetricCPAReplyOn blockModeWordQuery
-  dsimp only
-  by_cases hvalid : blockPairValid n (unframe request.2) (dropFrame request.2) = true
-  · have hℓ : (unframe request.2).length / n ≤ L :=
-      (Nat.div_le_self _ _).trans ((length_unframe_le _).trans hrequest)
-    have hsel := blockModeSelect_toBlocks bit hvalid hℓ
-    simp only [hvalid, ↓reduceIte, cbcWordEncrypt, ivModeEncrypt, ProbOracleComp.run_map,
-      ProbOracleComp.run_query, blockModeOracle, hsel, ProbComp.eval_bind, ProbComp.eval_map,
-      ProbComp.eval_pure, ProbComp.eval_uniform, BitString.eval_sampleList, BitString.uniformList,
-      PMF.bind_map, PMF.map_bind, Function.comp_def, PMF.pure_map,
-      cbcWordBody_randomFunction_ofFn]
-  · simp [hvalid]
-
-/-- Against a uniform random permutation, `cbcToPrfDistinguisher` has the output law of the typed
-CBC CPA game against a uniform random permutation. -/
-private theorem eval_prpIdealGame_cbcToPrfDistinguisher (adversary : OracleDistinguisher)
-    (bit : Bool) {n L : ℕ}
-    (hL : (adversary n []).QueriesSatisfy fun request => request.2.length ≤ L) :
-    ProbComp.eval (prpIdealGame id (cbcToPrfDistinguisher adversary bit) n) =
-      cbcCpaGame (fun π : Equiv.Perm (BitString n) => ⇑π) L bit
-        (blockModeWordAdversary adversary n) := by
-  simp only [prpIdealGame, id_eq, randomPermOracle, cbcCpaGame, blockModeCpaExperiment,
-    ProbComp.eval_bind]
-  exact congrArg _ (funext fun π => eval_run_cbcToPrfDistinguisher_table adversary bit hL ⇑π)
 
 /-- The block-cipher distinguisher built from a left-or-right CPA adversary against `E.cbcEncrypt`
 ([BonehShoup2023], proof of Theorem 5.4, adversary `B`): run `ivModeToPrfDistinguisher
@@ -702,6 +643,42 @@ theorem BlockCipher.eval_prpRealGame_cbcToPrpDistinguisher (E : BlockCipher)
     BitString.eval_sampleList, PMF.bind_const] at hreal
   exact hreal
 
+/-- Against the random-function oracle of any table `f` on `(E.blockLen n)`-bit blocks,
+`E.cbcToPrpDistinguisher adversary bit` has the law of `cbcReduction L bit` on
+`blockModeWordAdversary (fun _ _ => adversary n []) (E.blockLen n)` run against `f`, when
+requests have at most `L` bits. This identity covers both `prpIdealGame` (uniform permutation `⇑π`)
+and `E.prpRealGame` via `BlockCipher.prpOracle_eq_randomPermOracle`. -/
+private theorem BlockCipher.eval_run_cbcToPrpDistinguisher (E : BlockCipher)
+    (adversary : OracleDistinguisher) (bit : Bool) {n L : ℕ}
+    (hL : (adversary n []).QueriesSatisfy fun request => request.2.length ≤ L)
+    (f : BitString (E.blockLen n) → BitString (E.blockLen n)) :
+    ProbComp.eval (((E.cbcToPrpDistinguisher adversary bit) n []).run
+        fun request => pure (randomFunctionOracle (E.blockLen n) f request.2)) =
+      ProbComp.eval ((cbcReduction L bit
+          (blockModeWordAdversary (fun _ _ => adversary n []) (E.blockLen n))).run
+        fun x => pure (f x)) :=
+  eval_run_ivModeToPrfDistinguisher
+    (bodyBlocks := cbcEncryptBlocks f)
+    (fun q => by
+      simp only [cbcQueryProgram, ProbOracleComp.run_bind, ProbOracleComp.run_sample,
+        run_cbcChainQueries, pure_bind, ProbOracleComp.run_pure, blockModeOracle])
+    (fun iv m _ => by
+      rw [run_cbcBodyQueries, cbcWordBody_randomFunction_ofFn])
+    (fun _ _ => adversary n [])
+    (hL.mono fun _ h => (Nat.div_le_self _ _).trans ((length_undelimit_le _).trans h))
+
+/-- Against a uniform random permutation, `E.cbcToPrpDistinguisher adversary bit` has the output
+law of `cbcReduction L bit` against a uniform random permutation. -/
+private theorem BlockCipher.eval_prpIdealGame_cbcToPrpDistinguisher (E : BlockCipher)
+    (adversary : OracleDistinguisher) (bit : Bool) {n L : ℕ}
+    (hL : (adversary n []).QueriesSatisfy fun request => request.2.length ≤ L) :
+    ProbComp.eval (prpIdealGame E.blockLen (E.cbcToPrpDistinguisher adversary bit) n) =
+      cbcCpaGame (fun π : Equiv.Perm (BitString (E.blockLen n)) => ⇑π) L bit
+        (blockModeWordAdversary (fun _ _ => adversary n []) (E.blockLen n)) := by
+  rw [cbcCpaGame_eq_realExperiment]
+  simp only [prpIdealGame, randomPermOracle, PRF.realExperiment, ProbComp.eval_bind]
+  exact congrArg _ (funext fun π => E.eval_run_cbcToPrpDistinguisher adversary bit hL ⇑π)
+
 /-- **Concrete word-level CPA bound for random-IV CBC mode**, after [BonehShoup2023], Theorem 5.4,
 (5.22). For any `BlockCipher` `E`, an adversary at parameter `n` making at most `Q` requests of at
 most `L` bits has CPA advantage against `E.cbcEncrypt` at most the PRP advantages of
@@ -732,8 +709,8 @@ theorem BlockCipher.advantage_cbcEncrypt_le (E : BlockCipher) (adversary : Oracl
   let A' : OracleDistinguisher := fun _ _ => adversary n []
   have hperm := advantage_cbcCpaGame_randomPermutation_le L
     (isCostBounded_blockModeWordAdversary (adversary := A') (n := E.blockLen n) hQ L)
-  rw [← eval_prpIdealGame_cbcToPrfDistinguisher A' false hL,
-    ← eval_prpIdealGame_cbcToPrfDistinguisher A' true hL] at hperm
+  rw [← E.eval_prpIdealGame_cbcToPrpDistinguisher adversary false hL,
+    ← E.eval_prpIdealGame_cbcToPrpDistinguisher adversary true hL] at hperm
   have htri₁ := NNReal.coe_le_coe.mpr (Game.advantage_triangle
     (ProbComp.eval (E.prpRealGame (E.cbcToPrpDistinguisher adversary false) n))
     (ProbComp.eval (prpIdealGame E.blockLen (E.cbcToPrpDistinguisher adversary false) n))

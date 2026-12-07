@@ -45,7 +45,7 @@ example (ctSpace : ℕ → List Bool → Bool)
 /-- The negative fixture needs no secret key. -/
 def tagKeyGen (_ : ℕ) : ProbComp (List Bool × List Bool) := pure ([], [])
 
-theorem tagKeyGen_ppt : IsPPTOn encUnary (encPair encBits encBits) tagKeyGen :=
+theorem tagKeyGen_ppt : IsPPTOn encUnary (encProd encBits encBits) tagKeyGen :=
   (ComputableInPolyTime.const ([], [])).isPPTOn
 
 /-- A redundant tag is prepended to the ciphertext. This fixture is correct but insecure. -/
@@ -59,33 +59,33 @@ def tagDecrypt (_ : ℕ) (_ : List Bool) (ct : List Bool) : Option (List Bool) :
 /-- Query the flipped tag and compare its bounded reply to the shown key. Reading at most
 `shownKey.length + 1` bits gives a strict oracle-PPT adversary even for arbitrarily long replies. -/
 def tagDistinguisher : OracleDistinguisher := fun _ input => do
-  let key := unframe (dropFrame input)
-  let ct := dropFrame (dropFrame input)
+  let key := undelimit (dropDelimited input)
+  let ct := dropDelimited (dropDelimited input)
   let reply ← List.take (key.length + 1) <$>
     ProbOracleComp.query (spec := fun _ : Unit × List Bool => List Bool) ((), true :: ct.tail)
   return reply == true :: key
 
 theorem tagDistinguisher_ppt : IsOraclePPT encBool tagDistinguisher := by
-  have hquery : IsOraclePPTOn (encPair encUnary encBits) encBits
-      (fun p : ℕ × List Bool => List.take ((unframe (dropFrame p.2)).length + 1) <$>
+  have hquery : IsOraclePPTOn (encProd encUnary encBits) encBits
+      (fun p : ℕ × List Bool => List.take ((undelimit (dropDelimited p.2)).length + 1) <$>
         ProbOracleComp.query (spec := fun _ : Unit × List Bool => List Bool)
-          ((), true :: (dropFrame (dropFrame p.2)).tail)) :=
+          ((), true :: (dropDelimited (dropDelimited p.2)).tail)) :=
     IsOraclePPTOn.query_take () (by fun_prop) (by fun_prop)
-  exact (hquery.map_with (f := fun p reply => reply == true :: unframe (dropFrame p.2))
+  exact (hquery.map_with (f := fun p reply => reply == true :: undelimit (dropDelimited p.2))
     (by fun_prop)).isOraclePPT
 
 /-- The second query is chosen only after observing rejection of the first, challenge query. -/
 def adaptiveTagDistinguisher : OracleDistinguisher := fun n input => do
   let reply ← List.take 1 <$>
     ProbOracleComp.query (spec := fun _ : Unit × List Bool => List Bool)
-      ((), dropFrame (dropFrame input))
+      ((), dropDelimited (dropDelimited input))
   if reply.isEmpty then tagDistinguisher n input else pure false
 
 theorem adaptiveTagDistinguisher_ppt : IsOraclePPT encBool adaptiveTagDistinguisher := by
-  have hfirst : IsOraclePPTOn (encPair encUnary encBits) encBits
+  have hfirst : IsOraclePPTOn (encProd encUnary encBits) encBits
       (fun p : ℕ × List Bool => List.take 1 <$>
         ProbOracleComp.query (spec := fun _ : Unit × List Bool => List Bool)
-          ((), dropFrame (dropFrame p.2))) :=
+          ((), dropDelimited (dropDelimited p.2))) :=
     IsOraclePPTOn.query_take () (by fun_prop) (by fun_prop)
   apply IsOraclePPTOn.isOraclePPT
   exact hfirst.bind_with (IsOraclePPTOn.cond (by fun_prop)
@@ -97,24 +97,24 @@ private theorem eval_adaptiveContinuation (n : ℕ) (sk pk k ct : List Bool) :
       (kemCCAContinuation (fun _ _ => true) tagDecrypt adaptiveTagDistinguisher n sk pk k ct) =
       ProbComp.eval
         (kemCCAContinuation (fun _ _ => true) tagDecrypt tagDistinguisher n sk pk k ct) := by
-  simp only [kemCCAContinuation, adaptiveTagDistinguisher, encPair_apply, encBits_apply,
-    dropFrame_frame_append]
+  simp only [kemCCAContinuation, adaptiveTagDistinguisher, encProd_apply, encBits_apply,
+    dropDelimited_delimit_append]
   simp only [OracleComp.interpret_bind, OracleComp.interpret_map,
     ProbOracleComp.interpret_query, StateT.run_bind, StateT.run_map]
   simp [StateT.run, cca2Phase2Oracle]
 
-theorem tagEncrypt_ppt : IsPPTOn (encPair encUnary (encPair encBits encBits)) encBits
+theorem tagEncrypt_ppt : IsPPTOn (encProd encUnary (encProd encBits encBits)) encBits
     (fun p => tagEncrypt p.1 p.2.1 p.2.2) := by
   unfold tagEncrypt
   ppt
 
 theorem tagDecrypt_polytime : ComputableInPolyTime
     (fun p => tagDecrypt p.1 p.2.1 p.2.2)
-    (encPair encUnary (encPair encBits encBits)) (encOption encBits) := by
+    (encProd encUnary (encProd encBits encBits)) (encSilentOption encBits) := by
   unfold tagDecrypt
   fun_prop
 
-example : IsPPTOn (encPair encUnary encBits) (encPair encBits encBits)
+example : IsPPTOn (encProd encUnary encBits) (encProd encBits encBits)
     (fun p => encryptKeyEncaps (fun n => 2 * n) tagEncrypt p.1 p.2) :=
   isPPTOn_encryptKeyEncaps (by fun_prop) tagEncrypt_ppt
 
@@ -145,7 +145,7 @@ example (n : ℕ) :
     cca2Phase2Oracle encBits tagDecrypt n [] [false] ((), [false]) () = pure ([], ()) ∧
     cca2Phase2Oracle encBits tagDecrypt n [] [false] ((), []) () = pure ([], ()) ∧
     cca2Phase2Oracle encBits tagDecrypt n [] [false] ((), [true]) () = pure ([true], ()) := by
-  simp [cca2Phase2Oracle, tagDecrypt, encOption, encBits_apply]
+  simp [cca2Phase2Oracle, tagDecrypt, encSilentOption, encBits_apply]
 
 /-- At zero width the actual correct encrypted-key fixture has identical real and ideal
 oracle games for every adversary, including arbitrary adaptive query sequences. -/
@@ -170,12 +170,14 @@ private theorem eval_tagContinuation (n : ℕ) (k shown : List Bool)
     ProbComp.eval (kemCCAContinuation (fun _ _ => true) tagDecrypt tagDistinguisher
       n [] [] shown (false :: k)) =
       PMF.pure (decide (shown = k)) := by
-  simp only [kemCCAContinuation, tagDistinguisher, encPair_apply, encBits_apply,
-    unframe_frame_append, dropFrame_frame_append, List.tail_cons]
+  simp only [kemCCAContinuation, tagDistinguisher, encProd_apply, encBits_apply,
+    undelimit_delimit_append, dropDelimited_delimit_append, List.tail_cons]
   simp only [ProbComp.eval_bind, ProbComp.eval_pure,
     OracleComp.interpret_bind, OracleComp.interpret_pure, OracleComp.interpret_map,
     ProbOracleComp.interpret_query, StateT.run_bind, StateT.run_pure, StateT.run_map]
-  simp [StateT.run, cca2Phase2Oracle, tagDecrypt, encOption, ← hlen, Bool.beq_eq_decide_eq, eq_comm]
+  simp
+    [StateT.run, cca2Phase2Oracle, tagDecrypt, encSilentOption, ← hlen, Bool.beq_eq_decide_eq,
+      eq_comm]
 
 /-- The flipped-tag query recovers the real key with certainty. -/
 theorem eval_tagReal (keyLen : ℕ → ℕ) (n : ℕ) :
@@ -228,7 +230,7 @@ theorem advantage_tag (keyLen : ℕ → ℕ) (n : ℕ) :
     inv_le_one_of_one_le₀ (one_le_pow₀ one_le_two)
   rw [Game.advantage, Game.succProbability, Game.succProbability, eval_tagReal,
     eval_tagIdeal_true, PMF.pure_apply_self, ENNReal.toNNReal_one, ENNReal.toNNReal_inv,
-    ENNReal.toNNReal_pow, ENNReal.toNNReal_ofNat, NNReal.nndist_eq,
+    ENNReal.toNNReal_pow, ENNReal.toNNReal_ofNat, NNReal.nnDist_eq,
     tsub_eq_zero_of_le hle, max_eq_left zero_le]
 
 example (n : ℕ) :
@@ -262,7 +264,7 @@ def properKemSpace (_ : ℕ) (ct : List Bool) : Bool :=
 
 theorem properKemSpace_polytime :
     ComputableInPolyTime (fun p : ℕ × List Bool => properKemSpace p.1 p.2)
-      (encPair encUnary encBits) encBool := by
+      (encProd encUnary encBits) encBool := by
   unfold properKemSpace
   fun_prop
 
@@ -276,7 +278,7 @@ def outOfSpaceAcceptingDecaps (_ : ℕ) (sk ct : List Bool) : Option (List Bool)
 theorem outOfSpaceAcceptingDecaps_polytime :
     ComputableInPolyTime
       (fun p : ℕ × List Bool × List Bool => outOfSpaceAcceptingDecaps p.1 p.2.1 p.2.2)
-      (encPair encUnary (encPair encBits encBits)) (encOption encBits) := by
+      (encProd encUnary (encProd encBits encBits)) (encSilentOption encBits) := by
   unfold outOfSpaceAcceptingDecaps
   fun_prop
 
@@ -288,7 +290,7 @@ def queryExpectDistinguisher (q expected : List Bool) : OracleDistinguisher := f
 
 theorem queryExpectDistinguisher_ppt (q expected : List Bool) :
     IsOraclePPT encBool (queryExpectDistinguisher q expected) := by
-  have hquery : IsOraclePPTOn (encPair encUnary encBits) encBits
+  have hquery : IsOraclePPTOn (encProd encUnary encBits) encBits
       (fun _ : ℕ × List Bool => List.take (expected.length + 1) <$>
         ProbOracleComp.query (spec := fun _ : Unit × List Bool => List Bool) ((), q)) :=
     IsOraclePPTOn.query_take () (ComputableInPolyTime.const q)
@@ -310,13 +312,13 @@ though `outOfSpaceAcceptingDecaps` would accept it, while an unguarded `kemCCACo
 expose the raw decapsulation reply. -/
 example (n : ℕ) (sk pk k msg : List Bool) :
     hybridDecrypt properKemSpace outOfSpaceAcceptingDecaps (fun _ key ct => some (key ++ ct))
-      n sk (encPair encBits encBits ([true], msg)) = none ∧
+      n sk (encProd encBits encBits ([true], msg)) = none ∧
     ProbComp.eval (kemCCAContinuation properKemSpace outOfSpaceAcceptingDecaps
       (queryExpectDistinguisher [true] []) n sk pk k [false, false]) = PMF.pure true ∧
     ProbComp.eval (kemCCAContinuation (fun _ _ => true) outOfSpaceAcceptingDecaps
       (queryExpectDistinguisher [true] []) n [] pk k [false, false]) = PMF.pure false := by
   refine ⟨?_, ?_, ?_⟩
-  · rw [hybridDecrypt_encPair]
+  · rw [hybridDecrypt_encProd]
     simp [properKemSpace]
   · simp only [kemCCAContinuation, queryExpectDistinguisher, ProbComp.eval_bind,
       ProbComp.eval_pure, OracleComp.interpret_bind, OracleComp.interpret_pure,
@@ -327,24 +329,24 @@ example (n : ℕ) (sk pk k msg : List Bool) :
       ProbComp.eval_pure, OracleComp.interpret_bind, OracleComp.interpret_pure,
       OracleComp.interpret_map, ProbOracleComp.interpret_query, StateT.run_bind,
       StateT.run_pure, StateT.run_map]
-    simp [StateT.run, cca2Phase2Oracle, outOfSpaceAcceptingDecaps, encOption]
+    simp [StateT.run, cca2Phase2Oracle, outOfSpaceAcceptingDecaps, encSilentOption]
 
 /-- On the non-challenge in-space ciphertext `[false]` where `outOfSpaceAcceptingDecaps` returns
 `some []`, both `hybridDecrypt` and `kemCCAContinuation` accept and preserve the empty key (`some`
 vs `none`, and `[true]` vs `[]`). -/
 example (n : ℕ) (sk pk k : List Bool) :
     hybridDecrypt properKemSpace outOfSpaceAcceptingDecaps (fun _ key ct => some (key ++ ct))
-      n sk (encPair encBits encBits ([false], [])) = some [] ∧
+      n sk (encProd encBits encBits ([false], [])) = some [] ∧
     ProbComp.eval (kemCCAContinuation properKemSpace outOfSpaceAcceptingDecaps
       (queryExpectDistinguisher [false] [true]) n sk pk k [false, false]) = PMF.pure true := by
   refine ⟨?_, ?_⟩
-  · rw [hybridDecrypt_encPair]
+  · rw [hybridDecrypt_encProd]
     simp [properKemSpace, outOfSpaceAcceptingDecaps]
   · simp only [kemCCAContinuation, queryExpectDistinguisher, ProbComp.eval_bind,
       ProbComp.eval_pure, OracleComp.interpret_bind, OracleComp.interpret_pure,
       OracleComp.interpret_map, ProbOracleComp.interpret_query, StateT.run_bind,
       StateT.run_pure, StateT.run_map]
-    simp [StateT.run, cca2Phase2Oracle, properKemSpace, outOfSpaceAcceptingDecaps, encOption]
+    simp [StateT.run, cca2Phase2Oracle, properKemSpace, outOfSpaceAcceptingDecaps, encSilentOption]
 
 /-- Both `kemCCARealGame` and `kemCCAIdealGame` enforce `properKemSpace` on out-of-space `[true]`
 and preserve `some []` (`[true]`) on non-challenge in-space `[false]`. -/
@@ -386,7 +388,7 @@ example (n : ℕ) :
       OracleComp.interpret_map, ProbOracleComp.interpret_query, StateT.run_bind,
       StateT.run_pure, StateT.run_map]
     simp [StateT.run, cca2Phase2Oracle, hne k hk, properKemSpace, outOfSpaceAcceptingDecaps,
-      encOption]
+      encSilentOption]
   refine ⟨?_, ?_, ?_, ?_⟩
   · simp [kemCCARealGame, kemRealGameWith, tagKeyGen, encryptKeyEncaps, tagEncrypt,
       BitString.eval_sampleList, hcontOut, PMF.bind_const]

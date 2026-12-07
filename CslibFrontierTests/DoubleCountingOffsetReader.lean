@@ -18,9 +18,9 @@ open OffsetReader
 
 -- Offset registers use binary encNat; the canonical ID word remains external and unchanged.
 example (r : Request) : encRequest r =
-    frame (encNat r.offset) ++ VertexParameters.encParameters r.parameters := rfl
+    delimit (encNat r.offset) ++ VertexParameters.encParameters r.parameters := rfl
 example (s : Context) : encContext s =
-    frame (encNat s.offset) ++ VertexReader.encState s.inner := rfl
+    delimit (encNat s.offset) ++ VertexReader.encState s.inner := rfl
 
 -- Runtime preparation validates width and does not copy the supplied word.
 example : load ⟨3, ⟨3, 2⟩⟩ = some ⟨3, ⟨3, 2, 0, 0, false⟩⟩ := rfl
@@ -122,7 +122,7 @@ example : ComputableInSpace (caller.withCalls callee ask resume).next
     (fun s =>
       (QueryMachine.encStateRead (QueryMachine.encWithCalls encBool encContext) s).length) := by
   exact QueryMachine.withCalls_next_inSpace caller callee ask resume encBool encContext
-    (fst encBool (encOption encBool))
+    (fst encBool (encSilentOption encBool))
     (QueryMachine.withOffset_next_inSpace (VertexReader.machine 0) VertexReader.encState
       (VertexReader.next_inSpace 0))
     (QueryMachine.withOffset_halted_inSpace (VertexReader.machine 0) VertexReader.encState
@@ -138,7 +138,7 @@ example (w : List Bool) (t : ℕ) (ht : t ≤ (3 : ℕ).size + 2) :
     rfl rfl (by decide +kernel) (by change 1 ≤ 1; omega) t ht
 
 -- Actual native runtime preparation uses the supplied request encoding.
-example : ComputableInSpace load encRequest (encOption encContext)
+example : ComputableInSpace load encRequest (encSilentOption encContext)
     (fun r => (encRequest r).length) := load_inSpace
 
 -- Generated record projection certificates expose the binary offset by name.

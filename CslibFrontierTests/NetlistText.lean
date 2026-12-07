@@ -7,14 +7,18 @@ Authors: Matthew Doty
 module
 -- upstream: local-only (tests)
 
+import CslibFrontier.Foundations.Control.Except
 import CslibFrontier.Languages.Electrical.NetlistCertificate
+import CslibFrontier.Tactic.DecideParse
 import Mathlib.Analysis.Calculus.Deriv.Prod
 import Mathlib.Analysis.SpecialFunctions.ExpDeriv
 
 /-! # Tests for netlist text and the end-to-end circuit checker
 
 Every certificate below was produced by an untrusted exact generator and is checked by the
-kernel (`decide +kernel`), together with the reading of the text.
+kernel (`decide +kernel`), together with the reading of the text. A reading is checked with
+`decide_parse`, which reports the reader's message if the text is rejected
+(`CslibFrontierTests.DecideParse`).
 
 * **RC low-pass filter** (`rcText`): the text, with node names of the form a schematic editor
   writes, is read as the explicit netlist `rcParsed`; the certificate is accepted end to end, so
@@ -42,20 +46,10 @@ namespace CslibFrontierTests.NetlistText
 
 open Set Matrix Mathlib.Tactic.Matrix Cslib.LinearAlgebra Cslib.Electrical Cslib.Electrical.Text
 
-/-- The netlist read from a text, if it is accepted (kernel-decidable, unlike equality in
-`Except`). -/
-def okOf : Except String ParsedNetlist → Option ParsedNetlist
-  | .ok P => some P
-  | .error _ => none
-
 /-- The message of a rejected text. -/
 def errorOf : Except String ParsedNetlist → Option String
   | .ok _ => none
   | .error e => some e
-
-theorem eq_ok_of_okOf {e : Except String ParsedNetlist} {P : ParsedNetlist}
-    (h : okOf e = some P) : e = .ok P := by
-  cases e <;> simp_all [okOf]
 
 /-! ### RC low-pass filter -/
 
@@ -79,8 +73,8 @@ abbrev rcParsed : ParsedNetlist where
   branchNames := ["V1".toList, "R1".toList, "C1".toList]
 
 /-- **The reading of the text.** -/
-theorem rcText_parse : parse rcText = .ok rcParsed :=
-  eq_ok_of_okOf (by decide +kernel)
+theorem rcText_parse : parse rcText = .ok rcParsed := by
+  decide_parse
 
 /-- The certificate of `rcText`. -/
 def rcCert : NetlistCert where
@@ -171,9 +165,7 @@ example {u : ℝ → Fin rcParsed.netlist.inputs → ℝ} (hu : ContinuousOn u (
     (fun o => (rcParsed.probes.get o).eval (φ t) (i t)) =
       ∫ s in 0..t, (of fun _ _ => 1000 * Real.exp (-1000 * (t - s)) :
         Matrix (Fin 1) (Fin 1) ℝ) *ᵥ u s := by
-  obtain ⟨P, hP, g⟩ := exists_parse_of_checkText rcText_check
-  rw [rcText_parse] at hP
-  cases hP
+  have g := guarantee_of_checkText_of_parse rcText_parse rcText_check
   have hx : realOfSparse rcCert.dec.k rcParsed.netlist.size rcCert.dec.Uᵢ *ᵥ
       (Fin.append (φ 0) (i 0) - realOfList rcParsed.netlist.size rcCert.z₀) = 0 := by
     funext l
@@ -313,13 +305,14 @@ example : errorOf (parse "t\n.probe v b\nR1 a 0 1k\n.end\n") = some "probe of an
 
 /-- Accepted: comment lines (also indented), blank lines, trailing blanks, `\r\n` line ends, an
 upper-case `.END`, blank lines after it, and a text ending without a newline. -/
-example : okOf (parse "t\r\n* comment\r\n  * indented comment\r\n\r\nR1 a 0 1k \t\r\n.END\r\n \n") =
-    okOf (parse "t\nR1 a 0 1k\n.end") := by
+example :
+    (parse "t\r\n* comment\r\n  * indented comment\r\n\r\nR1 a 0 1k \t\r\n.END\r\n \n").toOption =
+      (parse "t\nR1 a 0 1k\n.end").toOption := by
   decide +kernel
-example : (okOf (parse "t\nR1 a 0 1k\n.end")).isSome = true := by decide +kernel
+example : (parse "t\nR1 a 0 1k\n.end").toOption.isSome = true := by decide +kernel
 
 /-- The first line is the title whatever it contains: here the netlist is empty. -/
-example : okOf (parse "R1 a 0 1k\n.end\n") =
+example : (parse "R1 a 0 1k\n.end\n").toOption =
     some ⟨⟨0, 0, []⟩, [], [], []⟩ := by
   decide +kernel
 

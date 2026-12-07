@@ -19,7 +19,7 @@ open Combined
 
 -- The existing parameter prefix is framed once; the canonical MSB ID word is unchanged.
 example : encInput ⟨⟨3, 2⟩, [true, false]⟩ =
-    frame (VertexParameters.encParameters ⟨3, 2⟩) ++ [true, false] := rfl
+    delimit (VertexParameters.encParameters ⟨3, 2⟩) ++ [true, false] := rfl
 example : (start ⟨⟨3, 2⟩, []⟩).skip = 15 := by decide +kernel
 
 -- Public step computation needs no public feed helper.
@@ -57,7 +57,7 @@ example (w : List Bool) (j : ℕ) :
 example : ∃ time c, ComputableInTimeAndSpace
     (fun x : Input => (VertexParameters.prepare x.parameters).bind (fun s =>
       VertexReader.result ((VertexReader.machine 0).runFrom x.choices s x.parameters.width)))
-    encInput (encOption encNat) time
+    encInput (encSilentOption encNat) time
     (fun x => c * ((VertexParameters.encParameters x.parameters).length + 1)) := by
   have he : (fun x : Input => (VertexParameters.prepare x.parameters).bind (fun s =>
       VertexReader.result

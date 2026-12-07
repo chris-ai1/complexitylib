@@ -63,7 +63,7 @@ theorem length_encParameters_le (p : Parameters) :
     (encParameters p).length ≤ 3 * (Nat.log2 (p.dimension + p.width) + 1) + 1 := by
   have hn := length_encNat_le_log2 (Nat.le_add_right p.dimension p.width)
   have hw := length_encNat_le_log2 (Nat.le_add_left p.width p.dimension)
-  simp only [encParameters_apply, encParametersFields, length_encPair]
+  simp only [encParameters_apply, encParametersFields, length_encProd]
   omega
 
 /-- Compute the actual width, validate the claimed width, and initialize scalar registers.
@@ -79,7 +79,7 @@ theorem prepare_eq_some_iff (p : Parameters) (s : State) :
 /-- Width measurement, comparison and initialized-state construction all have actual native
 linear-space certificates on the runtime binary parameter encoding. -/
 theorem prepare_inSpace :
-    ComputableInSpace prepare encParameters (encOption encState)
+    ComputableInSpace prepare encParameters (encSilentOption encState)
       (fun p => (encParameters p).length) := by
   have hid := of_inO
     (ComputableInO.of_eq (encIn := encParameters) (encMid := encParameters) fun _ => rfl)

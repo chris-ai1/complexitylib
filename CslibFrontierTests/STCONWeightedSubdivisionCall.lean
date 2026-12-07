@@ -37,11 +37,11 @@ example {k : ℕ} {State : Type} [Fintype State] (ntm : MultiTapeNTM k Bool Stat
 -- After a read and selector, a caller can inspect the next query, completion, and reply.
 example {k : ℕ} {State : Type} [Fintype State] (ntm : MultiTapeNTM k Bool State) :
     let M := (justesenWeightedSubdivisionCallback ntm).withRejectingChoice
-    let enc := encOption encJustesenSubdivisionState
-    let encNext := encPair enc NondeterministicQueryMachine.encReadChoice
+    let enc := encSilentOption encJustesenSubdivisionState
+    let encNext := encProd enc NondeterministicQueryMachine.encReadChoice
     ComputableInSpace (M.query ∘ M.next) encNext encNat (fun p => (encNext p).length) ∧
     ComputableInSpace (M.halted ∘ M.next) encNext encBool (fun p => (encNext p).length) ∧
-    ComputableInSpace (fun p => (M.next p).map callbackVerdict) encNext (encOption encBool)
+    ComputableInSpace (fun p => (M.next p).map callbackVerdict) encNext (encSilentOption encBool)
       (fun p => (encNext p).length) := by
   obtain ⟨hq, hn, hh, hv⟩ := justesenWeightedSubdivisionChoice_parts_inSpace ntm
   have hquery := budget_comp_linear hq hn
@@ -89,13 +89,13 @@ example {k : ℕ} {State : Type} [Fintype State] (ntm : MultiTapeNTM k Bool Stat
 example {k : ℕ} {State : Type} [Fintype State] (ntm : MultiTapeNTM k Bool State) (c : ℕ) :
     ComputableInLogSpace
       (fun p : ℕ × List Bool => configurationJustesenSubdivisionContext ntm c p.2 p.1)
-      (encPair encNat encBits) encJustesenSubdivisionContext :=
+      (encProd encNat encBits) encJustesenSubdivisionContext :=
   configurationJustesenSubdivisionContext_inLogSpace ntm c
     (ComputableInLogSpace.snd encNat encBits) (ComputableInLogSpace.fst encNat encBits)
 
 -- A suspended caller can enter the same machine with new binary IDs and decode its reply.
 example :
-    let enc := encPair encJustesenSubdivisionContext (encPair encNat encNat)
+    let enc := encProd encJustesenSubdivisionContext (encProd encNat encNat)
     ComputableInSpace justesenSubdivisionEdgeStart enc encJustesenSubdivisionState
       (fun p => (enc p).length) ∧
     ComputableInSpace callbackVerdict encJustesenSubdivisionState encBool
@@ -112,7 +112,7 @@ example {k : ℕ} {State : Type} [Fintype State] (ntm : MultiTapeNTM k Bool Stat
     let enc := Runtime.encStep encJustesenSubdivisionContext encJustesenSubdivisionState
     ComputableInSpace (M.query ∘ M.next) enc encNat (fun p => (enc p).length) ∧
     ComputableInSpace (M.halted ∘ M.next) enc encBool (fun p => (enc p).length) ∧
-    ComputableInSpace (Runtime.remainingFuel ∘ M.next) enc (encOption encNat)
+    ComputableInSpace (Runtime.remainingFuel ∘ M.next) enc (encSilentOption encNat)
       (fun p => (enc p).length) := by
   obtain ⟨hq, hn, hh, hf⟩ := configurationJustesenBoundedWalk_parts_inSpace ntm c w rank r
   have hquery := budget_comp_linear hq hn
@@ -197,7 +197,7 @@ example {k : ℕ} {State : Type} [Fintype State] (ntm : MultiTapeNTM k Bool Stat
         let start := some (justesenSubdivisionEdgeStart (ctx, u.val, v.val))
         let M := (justesenWeightedSubdivisionCallback ntm).withRejectingChoice
         M.halted (M.replay w [a, b, d] start) = true ∧
-          (encOption encJustesenSubdivisionState (M.replay w (true :: extra) start)).length ≤
+          (encSilentOption encJustesenSubdivisionState (M.replay w (true :: extra) start)).length ≤
             C * (Nat.log2 w.length + 1) := by
   obtain ⟨C, hC⟩ := configurationJustesenSubdivisionEdge_choice_bounds ntm c
   refine ⟨C, fun w seed u v a b d extra => ?_⟩

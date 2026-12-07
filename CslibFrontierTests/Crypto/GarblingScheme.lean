@@ -156,7 +156,7 @@ theorem prvSimSecureUniversal_identityScheme :
   refine ⟨identitySim, ?_, fun σ encσ B _ => ?_⟩
   · have h : ComputableInPolyTime (fun p : ℕ × List Bool × ℕ =>
         (⟨[], p.2.1, List.replicate p.2.1.length false⟩ : PrvView))
-        (encPair encUnary (encPair encBits encUnary)) encPrvView := by
+        (encProd encUnary (encProd encBits encUnary)) encPrvView := by
       polytime
     exact h.isPPTOn.congr fun ⟨_, _, _⟩ => rfl
   · refine negligible_of_eventually_le negligible_zero (Filter.Eventually.of_forall fun k => ?_)
@@ -196,11 +196,11 @@ noncomputable def bitGuesser : ℕ → PrvSimAdversary ℕ (List Bool) := fun _ 
     guess := fun w V => pure ((V.getD ⟨[], [], []⟩).input.getD 0 false == w.getD 0 false) }
 
 theorem isPPT_bitGuesser :
-    TwoStage.IsPPT encUnit (encQuery ℕ encUnary) (encOption encPrvView) encBool encBits
+    TwoStage.IsPPT encUnit (encQuery ℕ encUnary) (encSilentOption encPrvView) encBool encBits
       bitGuesser where
   choose := by
     have h : ComputableInPolyTime (fun p : (ℕ × Unit) × List Bool => ((⟨1, p.2⟩ : Query ℕ), p.2))
-        (encPair (encPair encUnary encUnit) encBits) (encPair (encQuery ℕ encUnary) encBits) := by
+        (encProd (encProd encUnary encUnit) encBits) (encProd (encQuery ℕ encUnary) encBits) := by
       polytime
     refine (IsPPTOn.of_seeded (count := fun _ : ℕ × Unit => 1) (.const 1) h).congr fun x => ?_
     simp only [bitGuesser, ProbComp.eval_map, ProbComp.eval_bind, ProbComp.eval_pure]
@@ -208,10 +208,10 @@ theorem isPPT_bitGuesser :
   guess := by
     have hX : ComputableInPolyTime (fun p : ℕ × List Bool × Option PrvView =>
         (p.2.2.getD ⟨[], [], []⟩).input.getD 0 false)
-        (encPair encUnary (encPair encBits (encOption encPrvView))) encBool := by
+        (encProd encUnary (encProd encBits (encSilentOption encPrvView))) encBool := by
       fun_prop
     have hw : ComputableInPolyTime (fun p : ℕ × List Bool × Option PrvView => p.2.1.getD 0 false)
-        (encPair encUnary (encPair encBits (encOption encPrvView))) encBool := by
+        (encProd encUnary (encProd encBits (encSilentOption encPrvView))) encBool := by
       fun_prop
     exact ((ComputableInPolyTime.of_finite fun q : Bool × Bool => q.1 == q.2).comp
       (hX.prod hw)).isPPTOn.congr fun ⟨_, _, _⟩ => rfl

@@ -34,9 +34,9 @@ example : ComputableInDegree (fun _ : List Bool => false) encBits encBool 1 0 :=
 
 -- The list client composes a migrated operation with an existing projection provider.
 example : ComputableInDegree (fun p : (ℕ × Bool) × Bool => List.replicate p.1.1 p.1.2)
-    (encPair (encPair encUnary encBool) encBool) (encList encBool) 3 2 := by
+    (encProd (encProd encUnary encBool) encBool) (encList encBool) 3 2 := by
   simpa [Function.comp_def] using (ComputableInDegree.replicate encBool).comp
-    (ComputableInDegree.fst (encPair encUnary encBool) encBool)
+    (ComputableInDegree.fst (encProd encUnary encBool) encBool)
 
 -- A nonempty left fold records the last bit. Reversing traversal changes this result.
 example : ComputableInDegree
@@ -55,7 +55,7 @@ example : ([true, false] : List Bool).reverse.foldl (fun _ b => b) true = true :
 
 -- Ordinary list clients use the first match and preserve the surviving elements' order.
 example : ComputableInDegree
-    (fun l : List Bool => l.find? fun b => b) (encList encBool) (encOption encBool) 2 1 := by
+    (fun l : List Bool => l.find? fun b => b) (encList encBool) (encSilentOption encBool) 2 1 := by
   simpa using ComputableInDegree.findWith
     (ComputableInDegree.snd encBool encBool) (ComputableInDegree.const false)
     (ComputableInDegree.of_eq (encIn := encList encBool) fun _ => rfl)

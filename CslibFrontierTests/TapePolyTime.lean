@@ -22,21 +22,21 @@ private def encEmpty : Empty ↪ List Bool := ⟨Empty.elim, fun value => value.
 -- Tape and list operations over infinite, generic, and empty alphabets.
 example {Symbol : Type} (enc : Symbol ↪ List Bool) (tape : BiTape Bool) :
     ComputableInPolyTime writeWordAndMove
-      (encPair (encBiTape encBits) encBits) (encBiTape encBits) ∧
+      (encProd (encBiTape encBits) encBits) (encBiTape encBits) ∧
     ComputableInPolyTime (fun values : List ℕ => (BiTape.mk₁ values.tail).head)
-      (encList encUnary) (encOption encUnary) ∧
+      (encList encUnary) (encSilentOption encUnary) ∧
     ComputableInPolyTime (fun values : List Symbol => StackTape.mapSome values.tail)
       (encList enc) (encStackTape enc) ∧
     ComputableInPolyTime
       (fun pair : Option (List Bool) × StackTape (List Bool) => StackTape.cons pair.1 pair.2)
-      (encPair (encOption encBits) (encStackTape encBits)) (encStackTape encBits) ∧
+      (encProd (encSilentOption encBits) (encStackTape encBits)) (encStackTape encBits) ∧
     ComputableInPolyTime (fun tape : BiTape Empty => tape.step (some none, .neg))
       (encBiTape encEmpty) (encBiTape encEmpty) ∧
     encStackTape encBool (StackTape.cons none StackTape.nil) = [] ∧
     (encStackTape encBool (StackTape.cons none (StackTape.mapSome [true]))).length = 6 ∧
     (encBiTape encBool tape).length ≤ 12 * tape.spaceUsed ∧
     ComputableInPolyTime (List.head? (α := Empty))
-      (encList encEmpty) (encOption encEmpty) ∧
+      (encList encEmpty) (encSilentOption encEmpty) ∧
     ComputableInPolyTime (List.isEmpty (α := Symbol)) (encList enc) encBool ∧
     ComputableInPolyTime (List.isEmpty (α := Bool)) encBits encBool ∧
     ComputableInPolyTime (fun values : List ℕ => values.isEmpty)

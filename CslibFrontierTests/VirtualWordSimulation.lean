@@ -25,7 +25,7 @@ open Turing Turing.MultiTapeTM Turing.MultiTapeTM.ComputableInSpace VirtualWord
 
 -- `Simulation.encState` reproduces the exact former pair encoding (`rfl`).
 example {σ : Type} (enc : σ ↪ List Bool) (rt : Runtime.State) (s : σ) :
-    Simulation.encState enc ⟨rt, s⟩ = encPair Runtime.encState enc (rt, s) :=
+    Simulation.encState enc ⟨rt, s⟩ = encProd Runtime.encState enc (rt, s) :=
   rfl
 
 /-- Copy symbols until the first missing symbol, retaining an unbounded binary cursor. -/
@@ -39,21 +39,21 @@ example {σ : Type} (enc : σ ↪ List Bool) (rt : Runtime.State) (s : σ) :
 
 /-- All outer components are native, including the binary final-address output. -/
 theorem outer_components :
-    ComputableInSpace copier.query (encPair encNat encBool) encNat
-      (fun s => (encPair encNat encBool s).length) ∧
-    ComputableInSpace copier.next (encPair (encPair encNat encBool) (encOption encBool))
-      (encPair encNat encBool)
-      (fun p => (encPair (encPair encNat encBool) (encOption encBool) p).length) ∧
-    ComputableInSpace copier.emit (encPair (encPair encNat encBool) (encOption encBool))
-      encBits (fun p => (encPair (encPair encNat encBool) (encOption encBool) p).length) ∧
-    ComputableInSpace copier.halted (encPair encNat encBool) encBool
-      (fun s => (encPair encNat encBool s).length) ∧
-    ComputableInSpace copier.finish (encPair encNat encBool) encBits
-      (fun s => (encPair encNat encBool s).length) := by
-  have hp := fst (encPair encNat encBool) (encOption encBool)
-  have hb := snd (encPair encNat encBool) (encOption encBool)
-  have hf : ComputableInSpace copier.finish (encPair encNat encBool) encBits
-      (fun s => (encPair encNat encBool s).length) :=
+    ComputableInSpace copier.query (encProd encNat encBool) encNat
+      (fun s => (encProd encNat encBool s).length) ∧
+    ComputableInSpace copier.next (encProd (encProd encNat encBool) (encSilentOption encBool))
+      (encProd encNat encBool)
+      (fun p => (encProd (encProd encNat encBool) (encSilentOption encBool) p).length) ∧
+    ComputableInSpace copier.emit (encProd (encProd encNat encBool) (encSilentOption encBool))
+      encBits (fun p => (encProd (encProd encNat encBool) (encSilentOption encBool) p).length) ∧
+    ComputableInSpace copier.halted (encProd encNat encBool) encBool
+      (fun s => (encProd encNat encBool s).length) ∧
+    ComputableInSpace copier.finish (encProd encNat encBool) encBits
+      (fun s => (encProd encNat encBool s).length) := by
+  have hp := fst (encProd encNat encBool) (encSilentOption encBool)
+  have hb := snd (encProd encNat encBool) (encSilentOption encBool)
+  have hf : ComputableInSpace copier.finish (encProd encNat encBool) encBits
+      (fun s => (encProd encNat encBool s).length) :=
     (fst encNat encBool).of_enc_eq (fun _ => rfl)
   exact ⟨fst _ _, budget_prod (budget_natSucc hp.fst')
     (budget_finite (encC := encBool) Option.isNone hb),
@@ -85,7 +85,7 @@ theorem native_copier : ∃ time c, ComputableInTimeAndSpace
       (Nat.log2 (word p.val.original p.val.data.cut p.val.data.suffix).length + 2) + 2 +
       (encData p.val.data).length + Nat.log2 (Simulation.encInput p).length + 1)) := by
   obtain ⟨hq, hn, he, hh, hf⟩ := outer_components
-  refine Simulation.computableInSpace copier (encPair encNat encBool) hq hn he hh hf encBits
+  refine Simulation.computableInSpace copier (encProd encNat encBool) hq hn he hh hf encBits
     _ (fun p => (word p.val.original p.val.data.cut p.val.data.suffix).length + 1)
     (fun p => 2 * (Nat.log2 (word p.val.original p.val.data.cut p.val.data.suffix).length + 2) + 2)
     ?_ ?_ (fun _ => rfl) ?_
@@ -96,7 +96,7 @@ theorem native_copier : ∃ time c, ComputableInTimeAndSpace
     rw [copier_run _ (by omega)]
     simp [copier, show ¬(word p.val.original p.val.data.cut p.val.data.suffix).length < k by omega]
   · intro p k hk
-    rw [copier_run _ hk, length_encPair]
+    rw [copier_run _ hk, length_encProd]
     have hb := length_encNat_le_log2_add_two hk
     simp only [encBool_apply, List.length_singleton]
     omega
@@ -109,11 +109,11 @@ example : (Simulation.machine copier).output
 
 -- The virtual end is none even if the physical tail still has a symbol there.
 example : Simulation.symbol copier
-    ⟨Evaluator.loaded ⟨⟨1, [], 0⟩, [false, true]⟩, (1, false)⟩ (some true) = none := by decide
+    ⟨Runtime.loaded ⟨⟨1, [], 0⟩, [false, true]⟩, (1, false)⟩ (some true) = none := by decide
 
 -- Some false remains present, rather than ending the outer computation.
 example : Simulation.symbol copier
-    ⟨Evaluator.loaded ⟨⟨0, [false], 0⟩, []⟩, (0, false)⟩ none = some false := by decide
+    ⟨Runtime.loaded ⟨⟨0, [false], 0⟩, []⟩, (0, false)⟩ none = some false := by decide
 
 -- Empty virtual input: one EOF transition, then the binary final-address continuation.
 example : (Simulation.machine copier).output (Runtime.encInput ⟨⟨0, [], 0⟩, [true]⟩)
@@ -122,19 +122,19 @@ example : (Simulation.machine copier).output (Runtime.encInput ⟨⟨0, [], 0⟩
 -- An arbitrary saved outer cursor resumes without resetting either it or the loaded header.
 example : ((Simulation.machine copier).step
     (Runtime.encInput ⟨⟨2, [true], 0⟩, [false, false, false]⟩))^[2]
-    ⟨Evaluator.loaded ⟨⟨2, [true], 0⟩, [false, false, false]⟩, (2, false)⟩ =
-      ⟨Evaluator.loaded ⟨⟨2, [true], 0⟩, [false, false, false]⟩, (4, true)⟩ := by decide
+    ⟨Runtime.loaded ⟨⟨2, [true], 0⟩, [false, false, false]⟩, (2, false)⟩ =
+      ⟨Runtime.loaded ⟨⟨2, [true], 0⟩, [false, false, false]⟩, (4, true)⟩ := by decide
 
 -- A halted noninitial state is fixed, including its header and original-word offset.
 example : (Simulation.machine copier).step (Runtime.encInput ⟨⟨0, [], 0⟩, []⟩)
-    ⟨Evaluator.loaded ⟨⟨0, [], 0⟩, []⟩, (1000, true)⟩ =
-      ⟨Evaluator.loaded ⟨⟨0, [], 0⟩, []⟩, (1000, true)⟩ := by decide
+    ⟨Runtime.loaded ⟨⟨0, [], 0⟩, []⟩, (1000, true)⟩ =
+      ⟨Runtime.loaded ⟨⟨0, [], 0⟩, []⟩, (1000, true)⟩ := by decide
 
 /-- Unbounded counter states are simulated for every valid runtime header and every clock. -/
 theorem run_client (p : Simulation.Input) (k : ℕ) :
     (Simulation.machine copier).run (Simulation.encInput p)
       (2 * (encData p.val.data).length + 2 + k) =
-      ⟨Evaluator.loaded p.val,
+      ⟨Runtime.loaded p.val,
         copier.run (word p.val.original p.val.data.cut p.val.data.suffix) k⟩ :=
   Simulation.run_loaded copier p.val p.property k
 

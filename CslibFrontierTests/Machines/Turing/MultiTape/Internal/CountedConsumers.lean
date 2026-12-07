@@ -45,22 +45,22 @@ def stopped : ReadMachine Unit where
 example :
     stopped.toStepMachine.init = ((), 1) ∧
     stopped.toStepMachine.halt ((), 0) = true ∧
-    stopped.toStepMachine.step ((), 0) none = (((), 0), 0, []) ∧
+    stopped.toStepMachine.step ((), 0) none = ⟨((), 0), 0, []⟩ ∧
     ReadMachine.stateT unitWord (fun _ => 0) (fun _ => 0) ((), 0) = 36 ∧
     ReadMachine.stateS unitWord (fun _ => 0) ((), 0) = 6 :=
   ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 /-- All three component certificates may have zero state-dependent bounds. -/
 theorem stoppedResource : stopped.toStepMachine.ResourceCertificate
-    (encPair unitWord encNat)
+    (encProd unitWord encNat)
     (ReadMachine.stateT unitWord (fun _ => 0) (fun _ => 0))
     (ReadMachine.stateS unitWord (fun _ => 0)) := by
   refine stopped.toStepMachine_resourceCertificate ?_ ?_ ?_
   · exact ComputableInO.constZero true
   · exact ComputableInO.constZero none
   · have h : ComputableInO (fun _ : Unit × Bool => ((), ([] : List Bool)))
-        (encPair unitWord encBool) (encPair unitWord encBits)
-        (fun p => (encPair unitWord encBool p).length) (fun _ => 0) :=
+        (encProd unitWord encBool) (encProd unitWord encBits)
+        (fun p => (encProd unitWord encBool p).length) (fun _ => 0) :=
       .constZero ((), [])
     exact h.mono 3 (fun _ => by change 2 ≤ 3; decide)
       (fun _ => by change 0 ≤ 3; decide)

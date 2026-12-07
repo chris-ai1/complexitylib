@@ -7,6 +7,7 @@ Authors: Samuel Schlesinger
 module
 -- upstream: candidate
 
+public import CslibFrontier.Computability.Machines.Turing.MultiTape.Encodings.Pair
 public import CslibFrontier.Crypto.Protocols.MPC.Composition
 public import CslibFrontier.Computability.Probabilistic.Oracle.Composition
 public import CslibFrontier.Languages.Probabilistic.Oracle.Interaction
@@ -145,7 +146,7 @@ party outputs. -/
     (encView : (i : Fin m) → PartyView In Coins sc i → List Bool)
     (encOut : (i : Fin m) → Out i → List Bool)
     (vo : ((i : Fin m) → PartyView In Coins sc i) × ((i : Fin m) → Out i)) : List Bool :=
-  encPair (encList encBits) (encList encBits)
+  encProd (encList encBits) (encList encBits)
     ((List.finRange m).map (fun i => encView i (vo.1 i)),
      (List.finRange m).map (fun i => encOut i (vo.2 i)))
 

@@ -61,11 +61,11 @@ abbrev RequestArgs (γ : Type) := γ × Params × Need
 
 /-- Encode the reader context beside the one uniform controller state. -/
 abbrev encContext {γ : Type} (encG : γ ↪ List Bool) : Context γ ↪ List Bool :=
-  encPair encG encFullState
+  encProd encG encFullState
 
 /-- Encode a concrete reader request, without the suspended register bank. -/
 abbrev encRequestArgs {γ : Type} (encG : γ ↪ List Bool) : RequestArgs γ ↪ List Bool :=
-  encPair encG (encPair encParams encNeed)
+  encProd encG (encProd encParams encNeed)
 
 variable {γ τ : Type}
 
@@ -104,7 +104,7 @@ variable {γ τ : Type}
 /-- Encode an active caller or a suspended caller paired with its callee state. -/
 abbrev encMachineState (encG : γ ↪ List Bool) (encT : τ ↪ List Bool) :
     Context γ ⊕ (Context γ × τ) ↪ List Bool :=
-  encSum (encContext encG) (encPair (encContext encG) encT)
+  encSum (encContext encG) (encProd (encContext encG) encT)
 
 /-- A non-requesting raw transition is independent of the default reply supplied to it. -/
 theorem step_reply_independent {p d r : ℕ} (q : State) (hneed : need p d r q = none)
@@ -181,15 +181,15 @@ theorem runFrom_requested (initial : Context γ) (N : QueryMachine τ)
 
 private theorem some_budget {α β : Type} {encIn : α ↪ List Bool} {encB : β ↪ List Bool}
     {f : α → β} {S : α → ℕ} (hf : ComputableInSpace f encIn encB S) :
-    ComputableInSpace (fun a => some (f a)) encIn (encOption encB) S :=
+    ComputableInSpace (fun a => some (f a)) encIn (encSilentOption encB) S :=
   budget_comp_linear
-    (of_inO (ComputableInDegree.optionSome (enc₁ := encB) (enc := encOption encB)).inO_one) hf
+    (of_inO (ComputableInDegree.optionSome (enc₁ := encB) (enc := encSilentOption encB)).inO_one) hf
 
 private theorem request_inSpace (encG : γ ↪ List Bool) (encT : τ ↪ List Bool)
     (start : RequestArgs γ → τ)
     (hstart : ComputableInSpace start (encRequestArgs encG) encT
       (fun q => (encRequestArgs encG q).length)) :
-    ComputableInSpace (request start) (encContext encG) (encOption encT)
+    ComputableInSpace (request start) (encContext encG) (encSilentOption encT)
       (fun q => (encContext encG q).length) := by
   have hctx := fst (encContext encG) encNeed
   have hmeta := fst' hctx
@@ -198,7 +198,7 @@ private theorem request_inSpace (encG : γ ↪ List Bool) (encT : τ ↪ List Bo
   have harg := budget_prod hmeta (budget_prod hpar hreq)
   have hsome := some_budget (budget_comp_linear hstart harg)
   have hnone : ComputableInSpace (fun _ : Context γ => (none : Option τ))
-      (encContext encG) (encOption encT) (fun q => (encContext encG q).length) :=
+      (encContext encG) (encSilentOption encT) (fun q => (encContext encG q).length) :=
     budget_const none
   have hid : ComputableInSpace (fun q : Context γ => q) (encContext encG) (encContext encG)
       (fun q => (encContext encG q).length) := of_inO ComputableInDegree.id'.inO_one
@@ -209,8 +209,8 @@ private theorem request_inSpace (encG : γ ↪ List Bool) (encT : τ ↪ List Bo
 
 private theorem advance_inSpace (encG : γ ↪ List Bool) :
     ComputableInSpace (fun a : Context γ × Reply => advance a.1 a.2)
-      (encPair (encContext encG) encReply) (encContext encG)
-      (fun a => (encPair (encContext encG) encReply a).length) := by
+      (encProd (encContext encG) encReply) (encContext encG)
+      (fun a => (encProd (encContext encG) encReply a).length) := by
   have hq := fst (encContext encG) encReply
   have hmeta := fst' hq
   have hfull := snd' hq
@@ -222,18 +222,18 @@ private theorem resume_inSpace (encG : γ ↪ List Bool) (encT : τ ↪ List Boo
     (answer : τ → Reply)
     (hanswer : ComputableInSpace answer encT encReply (fun t => (encT t).length)) :
     ComputableInSpace (fun a : Context γ × τ => resume answer a.1 a.2)
-      (encPair (encContext encG) encT) (encContext encG)
-      (fun a => (encPair (encContext encG) encT a).length) := by
+      (encProd (encContext encG) encT) (encContext encG)
+      (fun a => (encProd (encContext encG) encT a).length) := by
   have hq := fst (encContext encG) encT
   have ht := snd (encContext encG) encT
   exact budget_comp_linear (advance_inSpace encG)
     (budget_prod hq (budget_comp_linear hanswer ht))
 
 private theorem caller_next_inSpace (encG : γ ↪ List Bool) (initial : Context γ) :
-    ComputableInSpace (caller initial).next (encPair (encContext encG) (encOption encBool))
-      (encContext encG) (fun a => (encPair (encContext encG) (encOption encBool) a).length) :=
+    ComputableInSpace (caller initial).next (encProd (encContext encG) (encSilentOption encBool))
+      (encContext encG) (fun a => (encProd (encContext encG) (encSilentOption encBool) a).length) :=
   (budget_comp_linear (advance_inSpace encG)
-    (budget_prod (fst (encContext encG) (encOption encBool))
+    (budget_prod (fst (encContext encG) (encSilentOption encBool))
       (budget_const (encB := encReply) (0, [])))).of_enc_eq fun _ => rfl
 
 private theorem caller_halted_inSpace (encG : γ ↪ List Bool) (initial : Context γ) :
@@ -257,15 +257,15 @@ theorem machine_query_inSpace (encG : γ ↪ List Bool) (encT : τ ↪ List Bool
 theorem machine_next_inSpace (encG : γ ↪ List Bool) (encT : τ ↪ List Bool)
     (initial : Context γ) (N : QueryMachine τ)
     (start : RequestArgs γ → τ) (answer : τ → Reply)
-    (hnext : ComputableInSpace N.next (encPair encT (encOption encBool)) encT
-      (fun q => (encPair encT (encOption encBool) q).length))
+    (hnext : ComputableInSpace N.next (encProd encT (encSilentOption encBool)) encT
+      (fun q => (encProd encT (encSilentOption encBool) q).length))
     (hhalt : ComputableInSpace N.halted encT encBool (fun t => (encT t).length))
     (hstart : ComputableInSpace start (encRequestArgs encG) encT
       (fun q => (encRequestArgs encG q).length))
     (hanswer : ComputableInSpace answer encT encReply (fun t => (encT t).length)) :
     ComputableInSpace (machine initial N start answer).next
-      (encPair (encMachineState encG encT) (encOption encBool)) (encMachineState encG encT)
-      (fun q => (encPair (encMachineState encG encT) (encOption encBool) q).length) :=
+      (encProd (encMachineState encG encT) (encSilentOption encBool)) (encMachineState encG encT)
+      (fun q => (encProd (encMachineState encG encT) (encSilentOption encBool) q).length) :=
   QueryMachine.withCalls_next_inSpace _ _ _ _ _ _ (caller_next_inSpace encG initial)
     hnext hhalt (request_inSpace encG encT start hstart) (resume_inSpace encG encT answer hanswer)
 
@@ -276,8 +276,8 @@ theorem machine_emit_inSpace (encG : γ ↪ List Bool) (encT : τ ↪ List Bool)
     (hstart : ComputableInSpace start (encRequestArgs encG) encT
       (fun q => (encRequestArgs encG q).length)) :
     ComputableInSpace (machine initial N start answer).emit
-      (encPair (encMachineState encG encT) (encOption encBool)) encBits
-      (fun q => (encPair (encMachineState encG encT) (encOption encBool) q).length) :=
+      (encProd (encMachineState encG encT) (encSilentOption encBool)) encBits
+      (fun q => (encProd (encMachineState encG encT) (encSilentOption encBool) q).length) :=
   QueryMachine.withCalls_emit_inSpace _ _ _ _ _ _ (budget_const [])
     (request_inSpace encG encT start hstart)
 
@@ -593,7 +593,7 @@ theorem exists_runFrom_root_encoded_bound (encG : γ ↪ List Bool) (encT : τ �
         (Ary.Iter.runFrom hd e E (units p) T.nodeAt (Ary.Iter.initialCfg S c t) n))).length ≤
           2 * (encG ctx).length + 1 + fullSpaceBound p d r H := by
     have hr := length_encFullState_ofCfg_le _ (controlBounds_runFrom_units hd e E T S c t n)
-    rw [length_encPair]
+    rw [length_encProd]
     dsimp only [Prod.fst, Prod.snd]
     omega
   obtain ⟨clock, hresult, hbound⟩ := exists_runFrom_root_bounded encG encT initial N start

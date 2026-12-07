@@ -33,12 +33,6 @@ open StateTransitionSpec (clientResult_bind clientState_bind clientResult_pure c
 
 attribute [local client_simps] runClient_read runClient_write
 
-/-- `omega` after unfolding the layout abbreviations and reducing projections. -/
-local macro "ek_omega" : tactic => `(tactic| (
-  dsimp -failIfUnchanged only [CtxFits, ekScratch, ekBound, capAddr, flowAddr, distAddr,
-    predAddr, Prod.fst, Prod.snd] at *
-  omega))
-
 /-! ### Memory-operation counts -/
 
 private theorem memoryCost_readResCap_le (d : (Ctx × ℕ) × ℕ) (s : Memory.State) :
@@ -51,7 +45,7 @@ private theorem memoryCost_readResCap_le (d : (Ctx × ℕ) × ℕ) (s : Memory.S
 
 private theorem memoryCost_bfsInnerStep_le (d : ((Ctx × ℕ) × ℕ) × ℕ) (s : Memory.State) :
     memoryCost (bfsInnerStep d) s ≤ 6 := by
-  unfold bfsInnerStep
+  unfold bfsInnerStep ResidualBfs.visitNeighbor
   exact le_trans (memoryCost_bind_le (memoryCost_read _ _).le fun _ t1 =>
     memoryCost_bind_le (memoryCost_readResCap_le _ t1) fun _ t2 =>
       memoryCost_ite_le (memoryCost_bind_le (memoryCost_write _ _ t2).le fun _ t3 =>
@@ -109,7 +103,7 @@ private theorem memoryCost_bfsLayerStep_le (c : Ctx) (layer : ℕ) (hl : layer +
     memoryCost (bfsLayerStep (c, layer)) t ≤
       1 + c.n + 6 * c.n *
         (Finset.univ.filter fun x : Fin c.n => t.mem (distAddr c x.val) = layer).card := by
-  unfold bfsLayerStep
+  unfold bfsLayerStep ResidualBfs.visitLayer
   dsimp only
   rw [memoryCost_bind', memoryCost_read, clientState_read, memoryCost_bind',
     memoryCost_pure]
@@ -145,7 +139,7 @@ private theorem memoryCost_bfsLayerStep_le (c : Ctx) (layer : ℕ) (hl : layer +
     simp only [Finset.mem_filter, Finset.mem_univ, true_and, hsame x]
   have hcost : memoryCost (bfsMidStep ((c, layer), u)) t' ≤
       1 + if t'.mem (distAddr c u) = layer then 6 * c.n else 0 := by
-    unfold bfsMidStep
+    unfold bfsMidStep ResidualBfs.visitVertex
     dsimp only
     rw [memoryCost_bind', memoryCost_read, clientState_read, clientResult_read]
     split_ifs with hdu
@@ -159,15 +153,17 @@ private theorem memoryCost_bfsLayerStep_le (c : Ctx) (layer : ℕ) (hl : layer +
   split_ifs at hcost ⊢ <;> rw [Nat.mul_add] <;> omega
 
 
-private theorem memoryCost_bfsProg_le (d : Ctx × ℕ) (s : Memory.State) :
+/-- A complete residual search uses at most eight times the squared successor of the vertex count
+in memory operations. -/
+theorem memoryCost_bfsProg_le (d : Ctx × ℕ) (s : Memory.State) :
     memoryCost (bfsProg d) s ≤ 8 * (d.1.n + 1) ^ 2 := by
   obtain ⟨c, src⟩ := d
   dsimp only
-  unfold bfsProg
+  unfold bfsProg ResidualBfs.search
   dsimp only
   rw [memoryCost_bind', memoryCost_bind', memoryCost_write, memoryCost_bind', memoryCost_write,
     memoryCost_bind', memoryCost_pure]
-  have hfill := memoryCost_fillRange_le (distAddr c 0) c.n c.n s
+  have hfill := memoryCost_fillConstProg_le (distAddr c 0) c.n c.n s
   set t₀ := (Memory.spec 0).clientState _ (Memory.write (predAddr c src) src)
   have hlayers := memoryCost_iterate_le_potential bfsLayerStep c
     (fun j (layer : ℕ) _ => layer + j = c.n - 1)
@@ -186,12 +182,12 @@ private theorem memoryCost_bfsProg_le (d : Ctx × ℕ) (s : Memory.State) :
   intro j layer t' hsum
   have hl : layer + 1 < c.n := by omega
   have hres : (Memory.spec 0).clientResult t' (bfsLayerStep (c, layer)) = layer + 1 := by
-    unfold bfsLayerStep; simp only [client_simps]
+    unfold bfsLayerStep ResidualBfs.visitLayer; simp only [client_simps]
   rw [hres]
   refine ⟨by omega, ?_⟩
   have hcost := memoryCost_bfsLayerStep_le c layer hl t'
   have hrel : DistRel c layer t' ((Memory.spec 0).clientState t' (bfsLayerStep (c, layer))) := by
-    unfold bfsLayerStep
+    unfold bfsLayerStep ResidualBfs.visitLayer
     dsimp only
     rw [clientState_bind_read, clientState_bind,
       clientState_pure]
@@ -278,14 +274,6 @@ theorem memoryCost_cutOuterStep_le (d : Ctx × (ℕ × ℕ)) (s : Memory.State) 
 abbrev EkReady (w : ℕ) (c : Ctx) (t : Memory.State) : Prop :=
   Memory.WellFormed w t ∧ c.scratchBase + ekScratch c.n ≤ t.frontier
 
-private theorem ekReady_write {w : ℕ} {c : Ctx} {t : Memory.State} (ht : EkReady w c t)
-    (a v : ℕ) (hv : Fits w v) : EkReady w c ⟨Function.update t.mem a v, t.frontier⟩ := by
-  refine ⟨⟨ht.1.frontier_fits, fun b => ?_⟩, ht.2⟩
-  dsimp only
-  by_cases hb : b = a
-  · subst hb; simpa using hv
-  · rw [Function.update_of_ne hb]; exact ht.1.mem_fits b
-
 private theorem validHistory_readResCap {w : ℕ} {d : (Ctx × ℕ) × ℕ} {t : Memory.State}
     (ht : EkReady w d.1.1 t) (hlay : d.1.1.matBase + d.1.1.n * d.1.1.n ≤ d.1.1.scratchBase)
     (hu : d.1.2 < d.1.1.n) (hv : d.2 < d.1.1.n) :
@@ -299,42 +287,37 @@ private theorem validHistory_readResCap {w : ℕ} {d : (Ctx × ℕ) × ℕ} {t :
   iterate 3 refine validHistory_read_bind (by ek_omega) ?_
   exact validHistory_ite (fun _ => validHistory_pure _ _ _) (fun _ => validHistory_pure _ _ _)
 
-private theorem validHistory_bfsProg {w : ℕ} {d : Ctx × ℕ} {t : Memory.State}
+/-- The residual search accesses valid words when the context fits and its scratch is allocated. -/
+theorem validHistory_bfsProg {w : ℕ} {d : Ctx × ℕ} {t : Memory.State}
     (hc : CtxFits w d.1) (hs : d.2 < d.1.n) (ht : EkReady w d.1 t) :
     (Memory.spec w).ValidHistory t ((Memory.spec w).clientHistory t (bfsProg d)) := by
   obtain ⟨c, src⟩ := d
   dsimp only at hc hs ht
   obtain ⟨hlay, hws, hwb⟩ := hc
-  unfold bfsProg
+  unfold bfsProg ResidualBfs.search
   dsimp only
-  have hfill := validHistory_fillRange (base := distAddr c 0) (val := c.n) (len := c.n) ht.1
-    (by have := ht.2; ek_omega) (hws.of_le (by ek_omega))
-  refine validHistory_bind_step hfill ?_
-  have ht1 : EkReady w c _ := MonotoneMemInv.pres ht hfill
-  refine validHistory_write_bind (by have := ht1.2; ek_omega) (fits_zero w) ?_
-  have ht2 := ekReady_write ht1 (distAddr c src) 0 (fits_zero w)
-  refine validHistory_write_bind (by have := ht2.2; ek_omega) (hws.of_le (by ek_omega)) ?_
-  have ht3 := ekReady_write ht2 (predAddr c src) src (hws.of_le (by ek_omega))
-  refine validHistory_bind_step
-    (validHistory_iterate_nat (Inv := EkReady w c) (c.n - 1) 0
-      (fun layer hlayer t' ht' => ⟨?_, ?_⟩) ht3) (validHistory_pure _ _ _)
-  · unfold bfsLayerStep
+  refine validHistory_bind_inv ht (validHistory_fillConstProg (base := distAddr c 0) (val := c.n)
+    (count := c.n) ht.1 (by have := ht.2; ek_omega) (hws.of_le (by ek_omega))) fun _ t1 ht1 => ?_
+  refine validHistory_bind_inv ht1 (validHistory_write (by have := ht1.2; ek_omega) (fits_zero w))
+    fun _ t2 ht2 => ?_
+  refine validHistory_bind_inv ht2
+    (validHistory_write (by have := ht2.2; ek_omega) (hws.of_le (by ek_omega)))
+    fun _ t3 ht3 => ?_
+  refine validHistory_iterate_nat_bind ht3 (fun layer hlayer t' ht' => ⟨?_, ?_⟩)
+    fun _ _ _ => validHistory_pure _ _ _
+  · unfold bfsLayerStep ResidualBfs.visitLayer
     refine validHistory_read_bind (by have := ht'.2; ek_omega) ?_
-    refine validHistory_bind_step
-      (validHistory_iterate_nat (Inv := EkReady w c) c.n 0
-        (fun u hu t'' ht'' => ⟨?_, ?_⟩) ht') (validHistory_pure _ _ _)
-    · unfold bfsMidStep
+    refine validHistory_iterate_nat_bind ht' (fun u hu t'' ht'' => ⟨?_, ?_⟩)
+      fun _ _ _ => validHistory_pure _ _ _
+    · unfold bfsMidStep ResidualBfs.visitVertex
       refine validHistory_read_bind (by have := ht''.2; ek_omega) ?_
       refine validHistory_ite (fun _ => ?_) (fun _ => validHistory_pure _ _ _)
-      refine validHistory_bind_step
-        (validHistory_iterate_nat (Inv := EkReady w c) c.n 0
-          (fun v hv t3 ht3 => ⟨?_, ?_⟩) ht'') (validHistory_pure _ _ _)
-      · unfold bfsInnerStep
+      refine validHistory_iterate_nat_bind ht'' (fun v hv t3 ht3 => ⟨?_, ?_⟩)
+        fun _ _ _ => validHistory_pure _ _ _
+      · unfold bfsInnerStep ResidualBfs.visitNeighbor
         refine validHistory_read_bind (by have := ht3.2; ek_omega) ?_
-        have hrc := validHistory_readResCap (d := ((c, u), v)) ht3 hlay (by ek_omega)
-          (by ek_omega)
-        refine validHistory_bind_step hrc ?_
-        have ht4 : EkReady w c _ := MonotoneMemInv.pres ht3 hrc
+        refine validHistory_bind_inv ht3
+          (validHistory_readResCap (d := ((c, u), v)) ht3 hlay hu hv) fun _ t4 ht4 => ?_
         refine validHistory_ite (fun _ => ?_) (fun _ => validHistory_pure _ _ _)
         refine validHistory_write_bind (by have := ht4.2; ek_omega)
           (hws.of_le (by ek_omega)) ?_
@@ -342,7 +325,7 @@ private theorem validHistory_bfsProg {w : ℕ} {d : Ctx × ℕ} {t : Memory.Stat
           (hws.of_le (by ek_omega)) (validHistory_pure _ _ _)
       · exact clientResult_bfsInnerStep _ _
     · exact clientResult_bfsMidStep _ _
-  · unfold bfsLayerStep
+  · unfold bfsLayerStep ResidualBfs.visitLayer
     simp only [client_simps]
 
 private theorem validHistory_bnStep {w : ℕ} {d : Ctx × (ℕ × ℕ)} {t : Memory.State}
@@ -392,21 +375,16 @@ theorem validHistory_roundStep {w : ℕ} {d : (Ctx × (ℕ × ℕ)) × ℕ} {t :
   dsimp only
   refine validHistory_read_bind (by have := ht.2; ek_omega) ?_
   refine validHistory_ite (fun _ => ?_) (fun _ => validHistory_pure _ _ _)
-  have hb := validHistory_bfsProg (d := (c, src)) hc hs ht
-  refine validHistory_bind_step hb ?_
-  have ht1 : EkReady w c _ := MonotoneMemInv.pres ht hb
+  refine validHistory_bind_inv ht (validHistory_bfsProg (d := (c, src)) hc hs ht) fun _ t1 ht1 => ?_
   refine validHistory_read_bind (by have := ht1.2; ek_omega) ?_
   refine validHistory_ite (fun _ => ?_) (fun _ => validHistory_pure _ _ _)
-  have hbn : ∀ m, (Memory.spec w).ValidHistory _ ((Memory.spec w).clientHistory _
-      (iterate bnStep c m (snk, 2 * c.capBound))) := fun m =>
-    validHistory_iterate_inv (EkReady w c) bnStep c
-      (fun a t' ht' => validHistory_bnStep (d := (c, a)) hc.1 hn ht') m _ ht1
-  refine validHistory_bind_step (hbn _) ?_
-  exact validHistory_bind_step
-    (validHistory_iterate_inv (EkReady w c) augStep _
-      (fun a t' ht' => validHistory_augStep (d := ((c, _), a)) hc hn ht') _ snk
-      (MonotoneMemInv.pres ht1 (hbn _)))
-    (validHistory_pure _ _ _)
+  refine validHistory_bind_inv ht1
+    (validHistory_iterate_inv (EkReady w c) bnStep c
+      (fun a t' ht' => validHistory_bnStep (d := (c, a)) hc.1 hn ht') _ _ ht1)
+    fun r t2 ht2 => validHistory_bind_step
+      (validHistory_iterate_inv (EkReady w c) augStep (c, r.2)
+        (fun a t' ht' => validHistory_augStep (d := ((c, r.2), a)) hc hn ht') _ snk ht2)
+      (validHistory_pure _ _ _)
 
 theorem validHistory_cutOuterStep {w : ℕ} {d : Ctx × (ℕ × ℕ)} {t : Memory.State}
     (hlay : d.1.matBase + d.1.n * d.1.n ≤ d.1.scratchBase)

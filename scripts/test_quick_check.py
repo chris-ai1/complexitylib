@@ -78,8 +78,7 @@ class QuickCheckTests(unittest.TestCase):
     def test_focused_defers_only_unedited_global_test_leaves(self):
         with (self.root / "lakefile.toml").open("a") as stream:
             stream.write('[[lean_lib]]\nname = "CslibFrontierTests"\nroots = []\nglobs = ["CslibFrontierTests.+"]\n')
-        for test in ("Smoke", "Axioms"):
-            self.write(f"CslibFrontierTests/{test}.lean", "import Demo\n")
+        self.write("CslibFrontierTests/Axioms.lean", "import Demo\n")
         self.commit()
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
         self.write("Demo/Base.lean", "def value := 2\n")
@@ -87,11 +86,14 @@ class QuickCheckTests(unittest.TestCase):
             return quick.make_plan(self.root, parser=self.simple_headers, focused=True)
 
         plan = focused()
-        self.assertEqual(plan.deferred, ["CslibFrontierTests.Axioms", "CslibFrontierTests.Smoke"])
+        self.assertEqual(plan.deferred, ["CslibFrontierTests.Axioms"])
         self.assertEqual(set(self.plan().targets) - set(plan.targets), set(plan.deferred))
         self.assertIn("DemoTests.AllClient", plan.targets)
         self.assertNotIn("CslibFrontierTests/Axioms.lean", plan.restore_files)
-        self.write("CslibFrontierTests/Smoke.lean", "import Demo\n-- changed\n")
+        self.write("CslibFrontierTests/Axioms.lean", "import Demo\n-- changed\n")
+        self.assertEqual(focused().deferred, [])
+        self.assertIn("CslibFrontierTests.Axioms", focused().targets)
+        self.write("CslibFrontierTests/Axioms.lean", "import Demo\n")
         self.write("CslibFrontierTests/Client.lean", "import CslibFrontierTests.Axioms\n")
         self.assertEqual(focused().deferred, [])
         self.assertIn("CslibFrontierTests.Axioms", focused().targets)
@@ -217,7 +219,15 @@ class QuickCheckTests(unittest.TestCase):
             ("missing slice subdirectory",
              'defaultTargets = ["Demo"]\n' + base_libs
              + '[[lean_lib]]\nname = "DemoSlice"\nroots = []\nglobs = ["Demo.Missing.+"]\n'),
+            # Lake rebuilds a library needing an input file by its own modules, which a slice
+            # does not have under its name (`library_inputs`).
+            ("slice needing an input file",
+             'defaultTargets = ["Demo"]\n' + base_libs
+             + '[[lean_lib]]\nname = "DemoSlice"\nroots = []\nglobs = ["Demo.Sub.+"]\n'
+             'needs = ["@/fixture"]\n'
+             '[[input_file]]\nname = "fixture"\npath = "DemoTests/Data/f.txt"\ntext = true\n'),
         ]
+        self.write("DemoTests/Data/f.txt", "first\n")
         for label, body in cases:
             with self.subTest(label=label):
                 self.write("lakefile.toml", 'name = "quickfixture"\n' + body)
@@ -495,6 +505,96 @@ class QuickCheckTests(unittest.TestCase):
         with self.assertRaises(quick.FullCheck):
             self.plan()
 
+    def need_input_file(self, library="DemoTests", needs='["@/fixture"]',
+                        declaration='name = "fixture"\npath = "DemoTests/Data/f.txt"\ntext = true\n'):
+        # A file read with `include_str`, which Lake tracks only through `needs` (#9371).
+        self.write("DemoTests/Data/f.txt", "first\n")
+        config = (self.root / "lakefile.toml").read_text()
+        header = f'[[lean_lib]]\nname = "{library}"\n'
+        self.assertIn(header, config)
+        self.write("lakefile.toml", config.replace(header, f"{header}needs = {needs}\n")
+                   + f"[[input_file]]\n{declaration}")
+        self.commit()
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+
+    def test_library_needing_declared_input_files_stays_in_quick_scope(self):
+        self.need_input_file()
+        self.assertEqual(quick.library_inputs(self.root), {"DemoTests": ["DemoTests/Data/f.txt"]})
+        self.assertIn("DemoTests.Client", quick.source_modules(self.root)[0])
+        self.assertEqual(self.plan().targets, [])
+        self.write("Demo/Base.lean", "def value : Nat := 2\n")
+        self.assertEqual(self.plan().targets,
+                         ["Demo.Base", "Demo.Middle", "DemoTests.AllClient", "DemoTests.Client"])
+
+    def test_changed_input_file_rebuilds_every_module_of_the_library_needing_it(self):
+        # Lake rebuilds each module of a library when a file it needs changes, and then their
+        # importing clients; the input file itself is not a source for the hygiene checks.
+        for library, targets in (
+                ("DemoTests", ["DemoTests.AllClient", "DemoTests.Client"]),
+                ("Demo", ["Demo.Base", "Demo.Middle", "DemoTests.AllClient", "DemoTests.Client"])):
+            with self.subTest(library=library):
+                self.setUp()
+                self.need_input_file(library)
+                self.write("DemoTests/Data/f.txt", "second\n")
+                with patch.object(quick, "HYGIENE_ROOTS", ("Demo/", "DemoTests/")):
+                    plan = self.plan()
+                self.assertEqual(plan.targets, targets)
+                self.assertEqual(plan.checks, [])
+                self.assertIn("DemoTests/Client.lean", plan.restore_files)
+                focused = quick.make_plan(self.root, parser=self.simple_headers, focused=True)
+                self.assertEqual(focused.targets, targets)
+
+    def test_needs_other_than_declared_input_files_fall_back(self):
+        fixture = 'name = "fixture"\npath = "DemoTests/Data/f.txt"\n'
+        for needs, declaration in (
+                ('["fixture"]', fixture),
+                ('["@/other"]', fixture),
+                ('["@/fixture", "Demo:olean"]', fixture),
+                ('["@/demo"]', 'name = "fixture"\npath = "DemoTests/Data/f.txt"\n'
+                               '[[lean_exe]]\nname = "demo"\nroot = "Demo.Base"\n'),
+                ('["@/fixture"]', 'name = "fixture"\npath = "DemoTests/Data/f.txt"\n'
+                                  'text = true\nsomething = 1\n'),
+                ('["@/fixture"]', 'name = "fixture"\npath = "./DemoTests/Data/f.txt"\n'),
+                ('["@/fixture"]', 'name = "fixture"\npath = "DemoTests/../DemoTests/Data/f.txt"\n'),
+                ('["@/fixture"]', 'name = "fixture"\npath = "DemoTests/Data/missing.txt"\n'),
+                # A Lean module declared as an input file would leave the module selection.
+                ('["@/fixture"]', 'name = "fixture"\npath = "Demo/Base.lean"\n'),
+                ('[]', fixture)):
+            with self.subTest(needs=needs, declaration=declaration):
+                self.setUp()
+                self.need_input_file(needs=needs, declaration=declaration)
+                with self.assertRaises(quick.FullCheck):
+                    quick.source_modules(self.root)
+                with self.assertRaises(quick.FullCheck):
+                    self.plan()
+
+    def test_unneeded_ignored_or_symlinked_input_files_fall_back(self):
+        self.need_input_file()
+        # An input file no library needs is an ordinary non-Lean change.
+        self.write("DemoTests/Data/g.txt", "unneeded\n")
+        with (self.root / "lakefile.toml").open("a") as f:
+            f.write('[[input_file]]\nname = "unneeded"\npath = "DemoTests/Data/g.txt"\n')
+        self.commit()
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.write("DemoTests/Data/g.txt", "changed\n")
+        with self.assertRaises(quick.FullCheck):
+            self.plan()
+        self.git("checkout", "--", "DemoTests/Data/g.txt")
+        # A needed file Git ignores has no change record.
+        self.write(".gitignore", ".lake/\nDemoTests/Data/f.txt\n")
+        self.git("rm", "-q", "--cached", "DemoTests/Data/f.txt")
+        self.commit()
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        with self.assertRaises(quick.FullCheck):
+            self.plan()
+        # A symlinked needed file falls back before any plan is made.
+        self.write(".gitignore", ".lake/\n")
+        (self.root / "DemoTests/Data/f.txt").unlink()
+        self.write("DemoTests/Data/real.txt", "real\n")
+        (self.root / "DemoTests/Data/f.txt").symlink_to("real.txt")
+        with self.assertRaises(quick.FullCheck):
+            quick.source_modules(self.root)
+
     def test_missing_local_import_falls_back(self):
         self.write("Demo/Middle.lean", "import Demo.Missing\n")
         with self.assertRaises(quick.FullCheck):
@@ -517,8 +617,7 @@ class QuickCheckTests(unittest.TestCase):
             stream.write('[[lean_lib]]\nname = "CslibFrontierTests"\nroots = []\nglobs = ["CslibFrontierTests.+"]\n')
         self.write("Demo/Unchanged.lean", "import Init\ndef stable : Nat := 7\n")
         self.write("Demo.lean", "import Demo.Base\nimport Demo.Middle\nimport Demo.Unchanged\n")
-        for test in ("Smoke", "Axioms"):
-            self.write(f"CslibFrontierTests/{test}.lean", "import Demo\n")
+        self.write("CslibFrontierTests/Axioms.lean", "import Demo\n")
         self.add_executable("import Demo.Unchanged")
         self.write("Demo/Base.lean", "def value : Nat := 2\n")
         plan = self.plan()
@@ -526,15 +625,14 @@ class QuickCheckTests(unittest.TestCase):
         self.assertNotIn("tools/Tool.lean", plan.restore_files)
         focused = quick.make_plan(self.root, parser=self.simple_headers, focused=True)
         self.assertNotIn("@/demoTool", focused.targets)
-        self.assertEqual(focused.deferred, ["CslibFrontierTests.Axioms", "CslibFrontierTests.Smoke"])
+        self.assertEqual(focused.deferred, ["CslibFrontierTests.Axioms"])
         self.assertNotIn("CslibFrontierTests.Axioms", focused.targets)
         # Even when an executable with only indexed library imports is itself affected,
         # unedited global test leaves not imported by the executable remain deferred.
         self.write("Demo/Unchanged.lean", "import Init\ndef stable : Nat := 8\n")
         focused_with_exe = quick.make_plan(self.root, parser=self.simple_headers, focused=True)
         self.assertIn("@/demoTool", focused_with_exe.targets)
-        self.assertEqual(focused_with_exe.deferred,
-                         ["CslibFrontierTests.Axioms", "CslibFrontierTests.Smoke"])
+        self.assertEqual(focused_with_exe.deferred, ["CslibFrontierTests.Axioms"])
 
     def test_executable_local_helper_cannot_hide_an_importing_client(self):
         self.write("tools/Helper.lean", "import Demo.Base\ndef result : Nat := value\n")
@@ -652,19 +750,21 @@ class QuickCheckTests(unittest.TestCase):
         source_lints = ("changed-file source lints (doc-name lint skipped)",
                         [sys.executable, "-B", "scripts/check_changed_files.py", "--base", base,
                          "--source-only"])
-        labels = ["source hygiene (changed files)", source_lints[0],
+        dead_code = ("dead code (changed files)",
+                     [sys.executable, "-B", "scripts/check_dead_code.py", "--base", base])
+        labels = ["source hygiene (changed files)", source_lints[0], dead_code[0],
                   "encoding readability ratchet", "projection chain ratchet"]
         with patch.object(quick, "HYGIENE_ROOTS", ("Demo/", "DemoTests/")), \
              patch.object(quick, "RATCHET_ROOT", "Demo/"):
             self.write("DemoTests/Client.lean", "import Demo.Middle\nexample : Nat := middle + 0\n")
             self.assertEqual(self.plan().checks, [
                 ("source hygiene (changed files)", [*hygiene, "DemoTests/Client.lean"]),
-                source_lints])
+                source_lints, dead_code])
             self.write("Demo/Base.lean", "def value : Nat := 2\n")
             self.assertEqual(self.plan().checks, [
                 ("source hygiene (changed files)",
-                 [*hygiene, "Demo/Base.lean", "DemoTests/Client.lean"]), source_lints, encoding,
-                projection])
+                 [*hygiene, "Demo/Base.lean", "DemoTests/Client.lean"]), source_lints, dead_code,
+                encoding, projection])
             # A changed baseline already selects its ratchet; each ratchet runs once.
             for baseline in ("scripts/encoding_readability_baseline.json",
                              "scripts/projection_chains_baseline.json"):
@@ -673,7 +773,8 @@ class QuickCheckTests(unittest.TestCase):
                     self.assertEqual(sorted(label for label, _ in self.plan().checks),
                                      sorted(labels))
         # The aggregates sit outside both roots, as `CslibFrontier.lean` does.
-        self.assertEqual(quick.HYGIENE_ROOTS, ("CslibFrontier/", "CslibFrontierTests/"))
+        self.assertEqual(quick.HYGIENE_ROOTS,
+                         ("CslibFrontier/", "CslibFrontierTests/", "CslibFrontierKiCadTests/"))
 
     def test_quick_failure_from_importing_client_is_not_dropped(self):
         self.write("Demo/Base.lean", "def value : Bool := true\n")
@@ -775,14 +876,155 @@ class QuickCheckTests(unittest.TestCase):
         self.assertEqual(rc, quick.NO_FALLBACK_STATUS)
         self.assertEqual(lake_calls, [])
 
-        # Non-Lean script edit falls back to `lake lint` and propagates its exit code.
+        # Unsupported configuration/linter-input edits fall back to `lake lint` and propagate exit code.
         lake_rc[0] = 5
-        self.write("scripts/tool.py", "print(1)\n")
+        self.write("lean-toolchain", "leanprover/lean4:v4.99.0\n")
         with patch.object(quick.subprocess, "run", side_effect=fake_run), \
              patch("sys.stdout", new_callable=io.StringIO):
             rc = quick.run_lint_only(self.root, "origin/main", parser=self.simple_headers)
         self.assertEqual(rc, 5)
         self.assertEqual(lake_calls, [(["lake", "lint"], self.root)])
+
+    def test_lint_only_skips_workflow_and_script_only_changes(self):
+        self._enable_batteries_linter()
+        self.write(".github/workflows/old.yml", "name: Old\n")
+        self.write("scripts/old_helper.py", "x = 1\n")
+        self.commit()
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+
+        real_run = subprocess.run
+        lake_calls = []
+
+        def fake_run(cmd, *args, **kwargs):
+            if cmd and cmd[0] == "lake":
+                lake_calls.append(cmd)
+                return subprocess.CompletedProcess(cmd, 0)
+            return real_run(cmd, *args, **kwargs)
+
+        cases = [
+            ("workflow add/edit", lambda: self.write(".github/workflows/ci.yml", "name: CI\n")),
+            ("script add/edit", lambda: self.write("scripts/ci/helper.py", "print(1)\n")),
+            # `scripts/nolints-style.txt` is read only by `lake exe lint-style`, not `lake lint`.
+            ("lint-style nolints", lambda: self.write("scripts/nolints-style.txt", "line\n")),
+            ("workflow and script deletion", lambda: (
+                (self.root / ".github/workflows/old.yml").unlink(),
+                (self.root / "scripts/old_helper.py").unlink(),
+            )),
+        ]
+        for label, mutate in cases:
+            with self.subTest(label=label):
+                self.git("reset", "--hard", "origin/main")
+                self.git("clean", "-fd")
+                lake_calls.clear()
+                mutate()
+                with patch.object(quick, "run_lint") as lint_mock, \
+                     patch.object(quick.subprocess, "run", side_effect=fake_run), \
+                     patch("sys.stdout", new_callable=io.StringIO) as out:
+                    rc = quick.run_lint_only(
+                        self.root, "origin/main",
+                        parser=lambda *_: self.fail("should skip QuickImports on workflow/script-only diff"))
+                self.assertEqual(rc, 0)
+                lint_mock.assert_not_called()
+                self.assertEqual(lake_calls, [])
+                self.assertIn("no affected library modules to lint", out.getvalue())
+
+    def test_lint_only_mixed_script_and_lean_change_lints_only_affected_modules(self):
+        self._enable_batteries_linter()
+        self.write(".github/workflows/ci.yml", "name: CI\n")
+        self.write("scripts/helper.py", "print(1)\n")
+        self.write("Demo/Middle.lean", "import Demo.Base\ndef middle : Nat := value + 2\n")
+        commands = []
+        with patch.object(quick, "run_check",
+                          side_effect=lambda _root, cmd, label, **_kw: (commands.append((label, cmd)), 0)[1]), \
+             patch("sys.stdout", new_callable=io.StringIO) as out:
+            rc = quick.run_lint_only(self.root, "origin/main", parser=self.simple_headers)
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(commands), 1)
+        self.assertEqual(commands[0][0], "lint Demo.Middle")
+        self.assertIn("--no-build", commands[0][1])
+        self.assertIn("1 affected library module(s)", out.getvalue())
+
+    def test_lint_only_keeps_fallback_for_config_lint_inputs_and_script_lean(self):
+        self._enable_batteries_linter()
+        real_run = subprocess.run
+        lake_calls = []
+
+        def fake_run(cmd, *args, **kwargs):
+            if cmd and cmd[0] == "lake":
+                lake_calls.append(list(cmd))
+                return subprocess.CompletedProcess(cmd, 0)
+            return real_run(cmd, *args, **kwargs)
+
+        # Adding `scripts/nolints.json` when none exists at base must fall back.
+        self.write("scripts/nolints.json", "[]\n")
+        with patch.object(quick.subprocess, "run", side_effect=fake_run), \
+             patch("sys.stdout", new_callable=io.StringIO) as out:
+            rc = quick.run_lint_only(self.root, "origin/main", parser=self.simple_headers)
+        self.assertEqual(rc, 0)
+        self.assertEqual(lake_calls, [["lake", "lint"]])
+        self.assertIn("falls back to whole-library `lake lint`", out.getvalue())
+
+        self.write("lake-manifest.json", "{}\n")
+        self.write("lean-toolchain", "leanprover/lean4:v4.0.0\n")
+        self.commit()
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+
+        fallback_cases = [
+            ("lakefile.toml", lambda: self.write(
+                "lakefile.toml", (self.root / "lakefile.toml").read_text() + "# comment\n")),
+            ("lake-manifest.json", lambda: self.write("lake-manifest.json", '{"version": 1}\n')),
+            ("lean-toolchain", lambda: self.write("lean-toolchain", "leanprover/lean4:v4.1.0\n")),
+            ("scripts/nolints.json edit", lambda: self.write("scripts/nolints.json", '[["a", "b"]]\n')),
+            ("scripts/nolints.json delete", lambda: (self.root / "scripts/nolints.json").unlink()),
+            ("scripts Lean source", lambda: self.write("scripts/Tool.lean", "def main : IO Unit := pure ()\n")),
+            ("symlink under scripts", lambda: (self.root / "scripts/link.py").symlink_to(self.root / "Demo/Base.lean")),
+        ]
+        for label, mutate in fallback_cases:
+            with self.subTest(label=label):
+                self.git("reset", "--hard", "origin/main")
+                self.git("clean", "-fd")
+                lake_calls.clear()
+                mutate()
+                with patch.object(quick.subprocess, "run", side_effect=fake_run), \
+                     patch("sys.stdout", new_callable=io.StringIO) as out:
+                    rc = quick.run_lint_only(self.root, "origin/main", parser=self.simple_headers)
+                self.assertEqual(rc, 0)
+                self.assertEqual(lake_calls, [["lake", "lint"]])
+                self.assertIn("falls back to whole-library `lake lint`", out.getvalue())
+
+    def test_lint_only_still_lints_library_needing_input_file_even_under_scripts(self):
+        self._enable_batteries_linter()
+        self.write("scripts/data.txt", "first\n")
+        config = (self.root / "lakefile.toml").read_text()
+        self.write("lakefile.toml",
+                   config.replace('[[lean_lib]]\nname = "Demo"\n',
+                                  '[[lean_lib]]\nname = "Demo"\nneeds = ["@/scriptData"]\n')
+                   + '[[input_file]]\nname = "scriptData"\npath = "scripts/data.txt"\ntext = true\n')
+        self.commit()
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+
+        self.write("scripts/data.txt", "second\n")
+        plan = quick.make_plan(self.root, "origin/main", parser=self.simple_headers, lint_only=True)
+        self.assertEqual(plan.lint, {"Demo.Middle": ["Demo.Base", "Demo.Middle"]})
+
+    def test_local_quick_plan_still_falls_back_on_workflow_and_script_changes(self):
+        self._enable_batteries_linter()
+        for path in (".github/workflows/ci.yml", "scripts/tool.py", "scripts/nolints-style.txt"):
+            with self.subTest(path=path):
+                self.write(path, "changed\n")
+                with self.assertRaisesRegex(quick.FullCheck, "non-Lean change"):
+                    self.plan()
+                (self.root / path).unlink()
+
+    def test_lint_unaffected_path_rejects_sensitive_and_unnormalized_paths(self):
+        for path in (".github/workflows/lean_action_ci.yml", "scripts/quick_check.py",
+                     "scripts/ci/select_checks.py", "scripts/nolints-style.txt"):
+            self.assertTrue(quick.lint_unaffected_path(path), path)
+        for path in ("scripts/nolints.json", "scripts/NoLints.json", "scripts/QuickImports.lean",
+                     "scripts/Foo.LEAN", ".github/Foo.lean", "lakefile.toml", "lake-manifest.json",
+                     "lean-toolchain", "scripts/../lakefile.toml", "scripts/./nolints.json",
+                     "/scripts/tool.py", "scripts//tool.py"):
+            self.assertFalse(quick.lint_unaffected_path(path), path)
 
     def test_lint_only_flag_rejects_focused_and_negative_bounds(self):
         with self.assertRaises(SystemExit) as err:
@@ -929,9 +1171,33 @@ class RepositoryLayoutTests(unittest.TestCase):
         # check; #1729's `defaultFacets = []` once did so unnoticed.
         modules, aggregates, roots = quick.source_modules(REPO)
         self.assertEqual(aggregates, {"CslibFrontier", "CslibFrontierResults"})
-        self.assertEqual(roots, {"CslibFrontier", "CslibFrontierResults", "CslibFrontierTests"})
+        self.assertEqual(roots, {"CslibFrontier", "CslibFrontierResults", "CslibFrontierTests",
+                                 "CslibFrontierKiCadTests"})
         self.assertIn("CslibFrontierTests.Axioms", modules)
         self.assertIn("CslibFrontier.Languages.SQL.Query", modules)
+        # The KiCad exports read with `include_str` are input files of their own small test
+        # library, so editing one rebuilds that library only (and `CslibFrontierTests.KiCad`,
+        # which imports it), not every test.
+        self.assertIn("CslibFrontierKiCadTests.NetlistSubckt", modules)
+        inputs = quick.library_inputs(REPO)
+        self.assertEqual(set(inputs), {"CslibFrontierKiCadTests"})
+        self.assertIn("CslibFrontierKiCadTests/Data/KiCad/rc2/rc2.cir",
+                      inputs["CslibFrontierKiCadTests"])
+
+    def test_test_driver_imports_every_kicad_test(self):
+        # `lake test` builds only `CslibFrontierTests`, which reaches the KiCad tests through
+        # `CslibFrontierTests.KiCad`; a module it does not import would never be checked.
+        modules, _, _ = quick.source_modules(REPO)
+        kicad = {m for m in modules if m.startswith("CslibFrontierKiCadTests.")}
+        shim = "CslibFrontierTests/KiCad.lean"
+        self.assertTrue(kicad)
+        # The header parser of the hub check, which skips comments and reads `public import`.
+        spec = importlib.util.spec_from_file_location(
+            "check_hub_impact", Path(__file__).with_name("check_hub_impact.py"))
+        hub = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(hub)
+        _, imports = hub.scan_local_imports(REPO / shim)
+        self.assertEqual(kicad - {header.module for header in imports}, set())
 
     def test_repository_lint_driver_is_in_quick_scope(self):
         # Another lint driver or invalid default targets would send every quick check to the full
@@ -945,7 +1211,7 @@ class RepositoryLayoutTests(unittest.TestCase):
 
     def test_repository_executables_have_no_unindexed_local_helpers(self):
         # An unindexed local helper in a repository executable disables `--focused` deferral of
-        # `Smoke`/`Axioms` and builds that executable on every library edit.
+        # `Axioms` and builds that executable on every library edit.
         modules, _, roots = quick.source_modules(REPO)
         for exe in quick.executable_sources(REPO):
             for dependency in QuickCheckTests.simple_headers(REPO, [exe.path])[exe.path]:
