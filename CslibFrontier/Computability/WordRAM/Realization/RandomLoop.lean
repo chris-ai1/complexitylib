@@ -9,6 +9,7 @@ module
 
 public import CslibFrontier.Computability.WordRAM.Realization.Loop
 public import CslibFrontier.Computability.WordRAM.Realization.Random
+public import CslibFrontier.Computability.WordRAM.Realization.RandomCost
 
 /-!
 # Runtime-bounded loops with private coins
@@ -25,9 +26,23 @@ within the uniform per-iteration budgets `T` and `R`, at every state that the lo
 positive probability. With `n` iterations the loop then takes `n * (T + 1)` units of time and at
 most `n * R` `rand` calls on every path. Its law is the law of the loop's run.
 
+The canonical loop is `randIterate body d n a`, the randomized `iterate`. With `iterationMax`,
+the largest body time over the states reached before the cutoff, `RealizesRand.iterateMax` needs
+no per-iteration budgets: its domain only asks for the body's domain at the reached states. A
+guarded loop with a cutoff, `randWhile`, is the iteration of the guarded body for the whole
+cutoff (`randWhile_eq_randIterate`), so it is certified by `iterateMax` and `branch`; its time
+counts the cutoff rather than the iterations actually run.
+
+## Main definitions
+
+* `randIterate`, `randWhile`: runtime-bounded and guarded loops of clients with coins.
+* `iterationMax`: the maximum of a grade over the states reached by the first iterations.
+
 ## Main results
 
 * `RealizesRand.iterate`: one uniform body certificate realizes a runtime-bounded loop.
+* `RealizesRand.iterateMax`: the same with canonical per-iteration budgets.
+* `randIterate_congr`, `randWhile_eq_randIterate`: transport of loops.
 
 The rule is original infrastructure over the existing native loop and `ExecRandLaw`.
 -/
@@ -173,5 +188,106 @@ theorem iterate (input : δ ↪ (Fin k → ℕ)) (output : σ ↪ (Fin l → ℕ
   nlinarith [Nat.zero_le (fuel * T₀ * (l + 5))]
 
 end RealizesRand
+
+/-- Run a randomized body a runtime-bounded number of times. -/
+def randIterate (body : δ × σ → ProbOracleComp Memory.Op.Result σ) (d : δ) :
+    ℕ → σ → ProbOracleComp Memory.Op.Result σ
+  | 0, a => pure a
+  | n + 1, a => body (d, a) >>= randIterate body d n
+
+/-- Loops whose bodies agree at a fixed environment agree. -/
+theorem randIterate_congr {ε : Type} (body : δ × σ → ProbOracleComp Memory.Op.Result σ)
+    (step : ε × σ → ProbOracleComp Memory.Op.Result σ) (d : δ) (e : ε)
+    (h : ∀ a, body (d, a) = step (e, a)) (n : ℕ) (a : σ) :
+    randIterate body d n a = randIterate step e n a := by
+  induction n generalizing a with
+  | zero => rfl
+  | succ n ih =>
+    change body (d, a) >>= randIterate body d n = step (e, a) >>= randIterate step e n
+    rw [h]
+    exact congrArg _ (funext ih)
+
+/-- The largest value of `g` at the states reached after fewer than `fuel` iterations. -/
+def iterationMax (body : δ × σ → ProbOracleComp Memory.Op.Result σ)
+    (g : δ × σ → Memory.State → ℕ) (d : δ) (fuel : ℕ) (a : σ) (s : Memory.State) : ℕ :=
+  (Finset.range fuel).sup fun j => pathMax (randIterate body d j a) (fun b => g (d, b)) s
+
+/-- With a constant grade, the iteration maximum is that constant, unless there is no
+iteration. -/
+@[simp, client_simps] theorem iterationMax_const (body : δ × σ → ProbOracleComp Memory.Op.Result σ)
+    (K : ℕ) (d : δ) (fuel : ℕ) (a : σ) (s : Memory.State) :
+    iterationMax body (fun _ _ => K) d fuel a s ≤ K := by
+  refine Finset.sup_le fun j _ => ?_
+  rw [pathMax_const]
+
+namespace RealizesRand
+
+/-- **Loops with canonical budgets.** The per-iteration time and `rand` budgets are the
+maxima of the body's over the states reached before the cutoff. -/
+theorem iterateMax (input : δ ↪ (Fin k → ℕ)) (output : σ ↪ (Fin l → ℕ))
+    {body : δ × σ → ProbOracleComp Memory.Op.Result σ}
+    {safe : ℕ → δ × σ → Memory.State → Prop} {time calls : δ × σ → Memory.State → ℕ}
+    (h : RealizesRand .exact body (appendWords input output) output safe time calls) :
+    RealizesRand .exact (fun ((d, a), fuel) => randIterate body d fuel a)
+      (((appendWords input output).prodMap (Equiv.funUnique (Fin 1) ℕ).symm.toEmbedding).trans
+        (Fin.appendEquiv (k + l) 1).toEmbedding) output
+      (fun w ((d, a), fuel) s => ∀ j < fuel, ∀ b s',
+        (b, s') ∈ ((Memory.spec w).toRandomized.withCoins.run (randIterate body d j a) s).support →
+          safe w (d, b) s')
+      (fun ((d, a), fuel) s => fuel * (iterationMax body time d fuel a s + 1))
+      (fun ((d, a), fuel) s => fuel * iterationMax body calls d fuel a s) :=
+  (iterate input output (loop := randIterate body) (fun _ _ => rfl) (fun _ _ _ => rfl)
+    (fun ((d, a), fuel) s => iterationMax body time d fuel a s)
+    (fun ((d, a), fuel) s => iterationMax body calls d fuel a s) h).consequence
+    fun _ ⟨⟨d, a⟩, _⟩ s _ _ hs => ⟨fun j hj b s' hm => ⟨hs j hj b s' hm,
+      (le_pathMax (g := fun b => time (d, b)) hm).trans
+        (Finset.le_sup (f := fun j => pathMax (randIterate body d j a) (fun b => time (d, b)) s)
+          (Finset.mem_range.mpr hj)),
+      (le_pathMax (g := fun b => calls (d, b)) hm).trans
+        (Finset.le_sup (f := fun j => pathMax (randIterate body d j a) (fun b => calls (d, b)) s)
+          (Finset.mem_range.mpr hj))⟩, le_rfl, le_rfl⟩
+
+end RealizesRand
+
+section While
+
+variable (guard : δ → σ → Prop) [∀ d a, Decidable (guard d a)]
+  (body : δ × σ → ProbOracleComp Memory.Op.Result σ)
+
+/-- A guarded randomized loop with a cutoff: it runs the body while the guard holds, at most
+`n` times. -/
+def randWhile (d : δ) : ℕ → σ → ProbOracleComp Memory.Op.Result σ
+  | 0, a => pure a
+  | n + 1, a => if guard d a then body (d, a) >>= randWhile d n else pure a
+
+/-- The body guarded by the loop's test, which returns the state unchanged once it fails. -/
+def guardedBody (x : δ × σ) : ProbOracleComp Memory.Op.Result σ :=
+  if guard x.1 x.2 then body x else pure x.2
+
+/-- Once the guard fails, the guarded iteration returns the state unchanged. -/
+theorem randIterate_guardedBody_of_not (d : δ) (a : σ) (hg : ¬guard d a) (n : ℕ) :
+    randIterate (guardedBody guard body) d n a = pure a := by
+  induction n with
+  | zero => rfl
+  | succ n ih =>
+    change guardedBody guard body (d, a) >>= _ = _
+    rw [guardedBody, ite_eq_right hg, pure_bind, ih]
+
+/-- A guarded loop is the iteration of its guarded body for the whole cutoff. -/
+theorem randWhile_eq_randIterate (d : δ) (n : ℕ) (a : σ) :
+    randWhile guard body d n a = randIterate (guardedBody guard body) d n a := by
+  induction n generalizing a with
+  | zero => rfl
+  | succ n ih =>
+    by_cases hg : guard d a
+    · change (if guard d a then body (d, a) >>= randWhile guard body d n else pure a) =
+        guardedBody guard body (d, a) >>= _
+      rw [ite_eq_left hg, guardedBody, ite_eq_left hg]
+      exact congrArg _ (funext ih)
+    · rw [randIterate_guardedBody_of_not guard body d a hg]
+      change (if guard d a then _ else pure a) = _
+      rw [ite_eq_right hg]
+
+end While
 
 end Cslib.WordRAM.Realization

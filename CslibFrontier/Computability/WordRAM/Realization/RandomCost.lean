@@ -92,7 +92,8 @@ variable {c : ℕ} {charge : Memory.State → Memory.Op → ℕ}
 /-- Path costs are sequential: the continuation's cost is the first client's final charge. -/
 @[simp, client_simps] theorem pathCost_bind (p : ProbOracleComp Memory.Op.Result α)
     (q : α → ProbOracleComp Memory.Op.Result β) (g : β → Memory.State → ℕ) (s : Memory.State) :
-    pathCost c charge (p >>= q) g s = pathCost c charge p (fun a => pathCost c charge (q a) g) s := by
+    pathCost c charge (p >>= q) g s =
+      pathCost c charge p (fun a => pathCost c charge (q a) g) s := by
   induction p generalizing s with
   | pure a => rfl
   | liftBind o k ih =>
@@ -126,7 +127,8 @@ variable {c : ℕ} {charge : Memory.State → Memory.Op → ℕ}
   congr 1
   refine le_antisymm (Finset.sup_le fun i _ => Finset.le_sup (f := fun i => g i s)
     (Finset.mem_range.mpr i.isLt)) (Finset.sup_le fun i hi => ?_)
-  exact Finset.le_sup (f := fun i : Fin (n + 1) => g i s) (Finset.mem_univ ⟨i, Finset.mem_range.mp hi⟩)
+  exact Finset.le_sup (f := fun i : Fin (n + 1) => g i s)
+    (Finset.mem_univ ⟨i, Finset.mem_range.mp hi⟩)
 
 /-! The same equations for the three canonical instances, which `rw` does not unfold. -/
 
