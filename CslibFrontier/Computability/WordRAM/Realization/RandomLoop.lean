@@ -42,7 +42,7 @@ counts the cutoff rather than the iterations actually run.
 
 * `RealizesRand.iterate`: one uniform body certificate realizes a runtime-bounded loop.
 * `RealizesRand.iterateMax`: the same with canonical per-iteration budgets.
-* `iterationMax_le`: a bound on the grade bounds its iteration maximum.
+* `iterationMax_le`, `mul_iterationMax_const`: bounds and constant grades.
 * `randIterate_inv`: an iteration-indexed invariant of the reached states.
 * `randIterate_congr`, `randWhile_eq_randIterate`: transport of loops.
 
@@ -192,7 +192,7 @@ theorem iterate (input : δ ↪ (Fin k → ℕ)) (output : σ ↪ (Fin l → ℕ
 end RealizesRand
 
 /-- Run a randomized body a runtime-bounded number of times. -/
-def randIterate (body : δ × σ → ProbOracleComp Memory.Op.Result σ) (d : δ) :
+@[expose] def randIterate (body : δ × σ → ProbOracleComp Memory.Op.Result σ) (d : δ) :
     ℕ → σ → ProbOracleComp Memory.Op.Result σ
   | 0, a => pure a
   | n + 1, a => body (d, a) >>= randIterate body d n
@@ -230,51 +230,80 @@ theorem randIterate_inv {w : ℕ} {body : δ × σ → ProbOracleComp Memory.Op.
     have := randIterate_inv I hstep n (j + 1) c t (hstep j a s h c t hc) b s' hm
     rwa [Nat.add_right_comm, Nat.add_assoc] at this
 
-/-- The largest value of `g` at the states reached after fewer than `fuel` iterations. -/
-def iterationMax (body : δ × σ → ProbOracleComp Memory.Op.Result σ)
-    (g : δ × σ → Memory.State → ℕ) (d : δ) (fuel : ℕ) (a : σ) (s : Memory.State) : ℕ :=
-  (Finset.range fuel).sup fun j => pathMax (randIterate body d j a) (fun b => g (d, b)) s
-
-/-- With a constant grade, the iteration maximum is that constant, unless there is no
-iteration. -/
-@[simp, client_simps] theorem iterationMax_const (body : δ × σ → ProbOracleComp Memory.Op.Result σ)
-    (K : ℕ) (d : δ) (fuel : ℕ) (a : σ) (s : Memory.State) :
-    iterationMax body (fun _ _ => K) d fuel a s ≤ K := by
-  refine Finset.sup_le fun j _ => ?_
-  rw [pathMax_const]
+/-- The largest value of `g` at the states that the loop `loop` (iterations of a body) reaches
+after fewer than `fuel` iterations from `a` and `s`. -/
+@[expose] def iterationMax (loop : ℕ → σ → ProbOracleComp Memory.Op.Result σ)
+    (g : σ → Memory.State → ℕ) (fuel : ℕ) (a : σ) (s : Memory.State) : ℕ :=
+  (Finset.range fuel).sup fun j => pathMax (loop j a) g s
 
 /-- A grade bounded everywhere bounds its iteration maximum. -/
-theorem iterationMax_le {body : δ × σ → ProbOracleComp Memory.Op.Result σ}
-    {g : δ × σ → Memory.State → ℕ} {K : ℕ} (h : ∀ x s, g x s ≤ K) (d : δ) (fuel : ℕ) (a : σ)
-    (s : Memory.State) : iterationMax body g d fuel a s ≤ K :=
-  Finset.sup_le fun _ _ => (pathCost_mono (fun b t => h (d, b) t) s).trans_eq (pathMax_const _ _ _)
+theorem iterationMax_le {loop : ℕ → σ → ProbOracleComp Memory.Op.Result σ}
+    {g : σ → Memory.State → ℕ} {K : ℕ} (h : ∀ b s, g b s ≤ K) (fuel : ℕ) (a : σ)
+    (s : Memory.State) : iterationMax loop g fuel a s ≤ K :=
+  Finset.sup_le fun _ _ => (pathCost_mono h s).trans_eq (pathMax_const _ _ _)
+
+/-- A constant grade bounds its iteration maximum. -/
+theorem iterationMax_const (loop : ℕ → σ → ProbOracleComp Memory.Op.Result σ) (K fuel : ℕ)
+    (a : σ) (s : Memory.State) : iterationMax loop (fun _ _ => K) fuel a s ≤ K :=
+  iterationMax_le (fun _ _ => le_rfl) fuel a s
+
+/-- With a constant grade, `fuel` iterations are charged the constant each. -/
+@[simp, client_simps] theorem mul_iterationMax_const
+    (loop : ℕ → σ → ProbOracleComp Memory.Op.Result σ) (K fuel : ℕ) (a : σ) (s : Memory.State) :
+    fuel * iterationMax loop (fun _ _ => K) fuel a s = fuel * K := by
+  rcases Nat.eq_zero_or_pos fuel with rfl | h
+  · simp
+  · congr 1
+    refine le_antisymm (iterationMax_const loop K fuel a s) ?_
+    exact (pathMax_const (loop 0 a) K s).symm.trans_le
+      (Finset.le_sup (f := fun j => pathMax (loop j a) (fun _ _ => K) s) (Finset.mem_range.mpr h))
+
+/-- With a constant grade, `fuel` iterations are charged the constant and control each. -/
+@[simp, client_simps] theorem mul_iterationMax_const_add_one
+    (loop : ℕ → σ → ProbOracleComp Memory.Op.Result σ) (K fuel : ℕ) (a : σ) (s : Memory.State) :
+    fuel * (iterationMax loop (fun _ _ => K) fuel a s + 1) = fuel * (K + 1) := by
+  rw [Nat.mul_add, mul_iterationMax_const, Nat.mul_add]
+
+/-- Every supported state reached before the cutoff is bounded by the iteration maximum. -/
+theorem le_iterationMax {w : ℕ} {loop : ℕ → σ → ProbOracleComp Memory.Op.Result σ}
+    {g : σ → Memory.State → ℕ} {fuel j : ℕ} {a b : σ} {s s' : Memory.State} (hj : j < fuel)
+    (hm : (b, s') ∈ ((Memory.spec w).toRandomized.withCoins.run (loop j a) s).support) :
+    g b s' ≤ iterationMax loop g fuel a s :=
+  (le_pathMax hm).trans
+    (Finset.le_sup (f := fun j => pathMax (loop j a) g s) (Finset.mem_range.mpr hj))
 
 namespace RealizesRand
 
-/-- **Loops with canonical budgets.** The per-iteration time and `rand` budgets are the
-maxima of the body's over the states reached before the cutoff. -/
-theorem iterateMax (input : δ ↪ (Fin k → ℕ)) (output : σ ↪ (Fin l → ℕ))
+/-- **Loops with canonical budgets.** A body certified over the environment `δ` iterates the
+client's step `step` at the environment `D d` (`hbody`; `D` and `step` may be the identity and
+the body itself). The per-iteration time and `rand` budgets are the maxima of the body's over
+the states reached before the cutoff, and the body's domain is required at each of them; both
+are stated for the client's loop `randIterate step (D d)`. -/
+theorem iterateMax {ε : Type} (input : δ ↪ (Fin k → ℕ)) (output : σ ↪ (Fin l → ℕ))
     {body : δ × σ → ProbOracleComp Memory.Op.Result σ}
+    {step : ε × σ → ProbOracleComp Memory.Op.Result σ} {D : δ → ε}
+    (hbody : ∀ d a, body (d, a) = step (D d, a))
     {safe : ℕ → δ × σ → Memory.State → Prop} {time calls : δ × σ → Memory.State → ℕ}
     (h : RealizesRand .exact body (appendWords input output) output safe time calls) :
-    RealizesRand .exact (fun x : (δ × σ) × ℕ => randIterate body x.1.1 x.2 x.1.2)
+    RealizesRand .exact (fun x : (δ × σ) × ℕ => randIterate step (D x.1.1) x.2 x.1.2)
       (((appendWords input output).prodMap (Equiv.funUnique (Fin 1) ℕ).symm.toEmbedding).trans
         (Fin.appendEquiv (k + l) 1).toEmbedding) output
-      (fun w x s => ∀ j < x.2, ∀ b s', (b, s') ∈
-        ((Memory.spec w).toRandomized.withCoins.run (randIterate body x.1.1 j x.1.2) s).support →
-          safe w (x.1.1, b) s')
-      (fun x s => x.2 * (iterationMax body time x.1.1 x.2 x.1.2 s + 1))
-      (fun x s => x.2 * iterationMax body calls x.1.1 x.2 x.1.2 s) :=
-  (iterate input output (loop := randIterate body) (fun _ _ => rfl) (fun _ _ _ => rfl)
-    (fun x s => iterationMax body time x.1.1 x.2 x.1.2 s)
-    (fun x s => iterationMax body calls x.1.1 x.2 x.1.2 s) h).consequence
-    fun _ ⟨⟨d, a⟩, _⟩ s _ _ hs => ⟨fun j hj b s' hm => ⟨hs j hj b s' hm,
-      (le_pathMax (g := fun b => time (d, b)) hm).trans
-        (Finset.le_sup (f := fun j => pathMax (randIterate body d j a) (fun b => time (d, b)) s)
-          (Finset.mem_range.mpr hj)),
-      (le_pathMax (g := fun b => calls (d, b)) hm).trans
-        (Finset.le_sup (f := fun j => pathMax (randIterate body d j a) (fun b => calls (d, b)) s)
-          (Finset.mem_range.mpr hj))⟩, le_rfl, le_rfl⟩
+      (fun w x s => ∀ j < x.2, ∀ b s', (b, s') ∈ ((Memory.spec w).toRandomized.withCoins.run
+          (randIterate step (D x.1.1) j x.1.2) s).support → safe w (x.1.1, b) s')
+      (fun x s => x.2 * (iterationMax (randIterate step (D x.1.1)) (fun b => time (x.1.1, b))
+        x.2 x.1.2 s + 1))
+      (fun x s => x.2 *
+        iterationMax (randIterate step (D x.1.1)) (fun b => calls (x.1.1, b)) x.2 x.1.2 s) := by
+  have hl : ∀ d n a, randIterate body d n a = randIterate step (D d) n a :=
+    fun d => randIterate_congr body step d (D d) (hbody d)
+  refine ((iterate input output (loop := randIterate body) (fun _ _ => rfl) (fun _ _ _ => rfl)
+    (fun x s => iterationMax (randIterate step (D x.1.1)) (fun b => time (x.1.1, b)) x.2 x.1.2 s)
+    (fun x s => iterationMax (randIterate step (D x.1.1)) (fun b => calls (x.1.1, b)) x.2 x.1.2 s)
+    h).congr fun x => hl x.1.1 x.2 x.1.2).consequence
+    fun _ ⟨⟨d, a⟩, _⟩ s _ _ hs => ⟨fun j hj b s' hm => ?_, le_rfl, le_rfl⟩
+  rw [hl] at hm
+  exact ⟨hs j hj b s' hm, le_iterationMax (g := fun b => time (d, b)) hj hm,
+    le_iterationMax (g := fun b => calls (d, b)) hj hm⟩
 
 end RealizesRand
 
@@ -285,12 +314,12 @@ variable (guard : δ → σ → Prop) [∀ d a, Decidable (guard d a)]
 
 /-- A guarded randomized loop with a cutoff: it runs the body while the guard holds, at most
 `n` times. -/
-def randWhile (d : δ) : ℕ → σ → ProbOracleComp Memory.Op.Result σ
+@[expose] def randWhile (d : δ) : ℕ → σ → ProbOracleComp Memory.Op.Result σ
   | 0, a => pure a
   | n + 1, a => if guard d a then body (d, a) >>= randWhile d n else pure a
 
 /-- The body guarded by the loop's test, which returns the state unchanged once it fails. -/
-def guardedBody (x : δ × σ) : ProbOracleComp Memory.Op.Result σ :=
+@[expose] def guardedBody (x : δ × σ) : ProbOracleComp Memory.Op.Result σ :=
   if guard x.1 x.2 then body x else pure x.2
 
 /-- Once the guard fails, the guarded iteration returns the state unchanged. -/

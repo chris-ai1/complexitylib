@@ -65,9 +65,9 @@ example : RealizesRand .exact (fun d : ℕ × ℕ => coinSum d.1 d.2) WordEncodi
     (fun d _ => d.2) := by
   realize
   · intro j hj b s' hm i hi
-    have hb := randIterate_inv (w := w) (body := fun x : (ℕ × ℕ) × ℕ => do
-        let c ← coinWord x.1.1
-        pure (x.2 + c)) (d := d) (fun j b _ => b ≤ j * d.1)
+    have hb := randIterate_inv (w := w) (body := fun x : ℕ × ℕ => do
+        let c ← coinWord x.1
+        pure (x.2 + c)) (d := d.1) (fun j b _ => b ≤ j * d.1)
       (fun j a t ha b t' hm => by
         obtain ⟨c, hc, hm⟩ := mem_support_run_coinWord_bind.mp hm
         obtain ⟨rfl, -⟩ := mem_support_run_pure.mp hm
@@ -79,10 +79,6 @@ example : RealizesRand .exact (fun d : ℕ × ℕ => coinSum d.1 d.2) WordEncodi
     rw [Nat.zero_add] at hb
     rw [Nat.mul_comm j, Nat.mul_succ] at *
     omega
-  · exact (Nat.mul_le_mul_left _
-      (Nat.succ_le_succ (iterationMax_le (fun _ _ => le_rfl) _ _ _ _))).trans (Nat.mul_one _).le
-  · exact (Nat.mul_le_mul_left _ (iterationMax_le (fun _ _ => le_rfl) _ _ _ _)).trans
-      (Nat.mul_one _).le
 
 /-- A coin, then a read at a computed address. -/
 def readCoin (d : ℕ × ℕ) : ProbOracleComp Memory.Op.Result ℕ := do
@@ -120,9 +116,7 @@ example : RealizesRand .exact randomWalk WordEncoding.encode WordEncoding.encode
   · intro j _ b s' _
     split_ifs with hb
     exact ⟨h.of_le (by omega), fun i hi => h.of_le (by omega)⟩
-  · exact (Nat.mul_le_mul_left _
-      (Nat.succ_le_succ (iterationMax_le (fun _ _ => le_rfl) _ _ _ _))).trans (Nat.mul_one _).le
-  · exact (Nat.mul_le_mul_left _ (iterationMax_le (fun _ _ => by split <;> omega) _ _ _ _)).trans
+  · exact (Nat.mul_le_mul_left _ (iterationMax_le (fun _ _ => by split <;> omega) _ _ _)).trans
       (Nat.mul_one _).le
 
 /-- The certificate gives one standard-basis flat program with the law of the client. -/

@@ -119,8 +119,7 @@ def coinBound? (e : Expr) : MetaM (Option Expr) := do
   unless e.isAppOfArity ``Functor.map 6 do return none
   let f := e.getArg! 4
   let m ← whnfR (e.getArg! 5)
-  unless (← whnfR f).isAppOfArity ``Fin.val 1 || f.isConstOf ``Fin.val ||
-      (← withReducible (isDefEq f (← mkConstWithFreshMVarLevels ``Fin.val)).run') do
+  unless f.getAppFn.isConstOf ``Fin.val || (← whnfR f).getAppFn.isConstOf ``Fin.val do
     return none
   unless m.isAppOfArity ``Cslib.ProbOracleComp.sample 4 do return none
   let q ← whnfR m.appArg!
@@ -367,14 +366,20 @@ partial def realizeIterateR (ctx : Ctx) (env : Env) (d : Expr) (_atoms : Array E
   let l ← encodingWidth out
   let envB ← extend env σ out l
   let simple := D == d && !step.containsFVar d.fvarId!
+  let Dfun ← mkLambdaFVars #[d] D
   let bodyE ← if simple then pure step else
     withLocalDeclD `x envB.ty fun x => do
       let x1 ← mkAppM ``Prod.fst #[x]
       let x2 ← mkAppM ``Prod.snd #[x]
-      let Dx := (← mkLambdaFVars #[d] D).beta #[x1]
-      mkLambdaFVars #[x] (mkApp (step.replaceFVar d x1) (← mkAppM ``Prod.mk #[Dx, x2]))
+      mkLambdaFVars #[x] (mkApp (step.replaceFVar d x1) (← mkAppM ``Prod.mk #[Dfun.beta #[x1], x2]))
   let hB ← realizeR ctx envB bodyE (some out)
-  let hLoop ← mkAppM ``RealizesRand.iterateMax #[env.input, out, hB.proof]
+  let hbody ← withLocalDeclD `e env.ty fun e => withLocalDeclD `a σ fun x => do
+    let lhs := mkApp bodyE (← mkAppM ``Prod.mk #[e, x])
+    let rhs := mkApp step (← mkAppM ``Prod.mk #[Dfun.beta #[e], x])
+    mkLambdaFVars #[e, x] (← mkExpectedTypeHint (← mkEqRefl lhs) (← mkEq lhs rhs))
+  let hLoop ← mkAppOptM ``RealizesRand.iterateMax
+    #[none, none, none, none, none, env.input, out, bodyE, step, Dfun, hbody, none, none, none,
+      hB.proof]
   let word ← encodingOf (mkConst ``Nat)
   let ty ← whnfR (← inferType body)
   let M := ty.appFn!
@@ -399,17 +404,8 @@ partial def realizeIterateR (ctx : Ctx) (env : Env) (d : Expr) (_atoms : Array E
   let h ← mkAppM ``RealizesRand.bind_of_run #[hA.proof, h2, reply, next, hrun]
   let h ← mkAppM ``RealizesRand.drop_one #[(← readOut h).proof]
   -- the client's loop
-  let loopB ← mkAppM ``randIterate #[bodyE, d, n, a]
-  let eq ← if simple then mkEqRefl body else
-    withLocalDeclD `x σ fun x => do
-      let lhs := mkApp bodyE (← mkAppM ``Prod.mk #[d, x])
-      let rhs := mkApp step (← mkAppM ``Prod.mk #[D, x])
-      let hb ← mkLambdaFVars #[x] (← mkExpectedTypeHint (← mkEqRefl lhs) (← mkEq lhs rhs))
-      mkAppOptM ``randIterate_congr #[none, none, none, bodyE, step, d, D, hb, n, a]
-  let eq ← mkExpectedTypeHint eq (← mkEq loopB body)
   let prog := (← instantiateMVars (← inferType h)).getArg! 5
-  let eq ← mkEqTrans (← mkExpectedTypeHint (← mkEqRefl (mkApp prog d))
-    (← mkEq (mkApp prog d) loopB)) eq
+  let eq ← mkExpectedTypeHint (← mkEqRefl body) (← mkEq (mkApp prog d) body)
   readOut (← mkAppM ``RealizesRand.congr #[h, ← mkLambdaFVars #[d] eq])
 
 /-- Reuse a local `RealizesRand` certificate before unfolding a call. Arguments that are not
@@ -506,7 +502,8 @@ def elabRealizeRand : TacticM Unit := withMainContext do
   for g in [gt, gc] do
     setGoals [g]
     evalTactic (← `(tactic| try simp only [Nat.zero_add, Nat.add_zero, pathMax_const,
-      finset_sup_zero, finset_sup_range_succ_const, ite_self]))
+      finset_sup_zero, finset_sup_range_succ_const, ite_self, mul_iterationMax_const,
+      mul_iterationMax_const_add_one]))
     evalTactic (← `(tactic| try first | exact le_rfl | exact Nat.zero_le _ | omega))
     grades := grades ++ (← getGoals).toArray
   setGoals (kept.toList ++ grades.toList)
