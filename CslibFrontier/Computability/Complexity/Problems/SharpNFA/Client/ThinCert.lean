@@ -350,4 +350,66 @@ theorem realizes_stageReplica :
     have := le_bankTotal (mem := s.mem) (R := R) (r := r) (bankMeta := bankMeta) hj
     omega
 
+/-- The domain of `finishStep`. -/
+def FinishStepFits (w : ℕ) : (ℕ × ℕ × ℕ × ℕ × ℕ × ℕ) × (ℕ × ℕ) → Memory.State → Prop
+  | ((src, out, nn, nd, pn, pd), (k, cursor)), _ =>
+    Fits w (src + k + 1) ∧ 1 ≤ pn * nd ∧ Fits w (pn * nd) ∧ Fits w (nn * pd) ∧
+      Fits w (out + cursor + 1)
+
+theorem realizes_finishStep :
+    RealizesRand .exact finishStep WordEncoding.encode WordEncoding.encode FinishStepFits
+      (fun _ _ => 2) (fun _ _ => 1) := by
+  realize [realizes_thinTag]
+  all_goals
+    obtain ⟨⟨src, out, nn, nd, pn, pd⟩, ⟨k, cursor⟩⟩ := d
+    obtain ⟨h1, h2, h3, h4, h5⟩ := h
+    dsimp only at *
+  · exact h1.of_le (by omega)
+  · exact ⟨h2, h3, h4, h5⟩
+  · intro _ _ _
+    exact h1.of_le (by omega)
+
+theorem appended_finishStep {w : ℕ} {src out nn nd pn pd k cursor : ℕ} {b : ℕ × ℕ}
+    {s s' : Memory.State}
+    (h : (b, s') ∈
+      (runAt w (finishStep ((src, out, nn, nd, pn, pd), (k, cursor))) s).support) :
+    b.1 = k + 1 ∧ Appended out cursor 1 s b.2 s' := by
+  dsimp only [finishStep] at h
+  rw [mem_support_run_read_bind, mem_support_run_bind] at h
+  obtain ⟨c, t, hc, h⟩ := h
+  obtain ⟨rfl, rfl⟩ := mem_support_run_pure.mp h
+  exact ⟨rfl, appended_thinTag hc⟩
+
+/-- The domain of `finishSlice`: the staged slice lies below the output area, the coin's
+products fit, and there is room for every staged tag. -/
+def FinishSliceFits (w : ℕ) : ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ → Memory.State → Prop
+  | (src, len, out, nn, nd, pn, pd, c), _ =>
+    src + len ≤ out ∧ 1 ≤ pn * nd ∧ Fits w (pn * nd) ∧ Fits w (nn * pd) ∧
+      Fits w (out + c + len + 1)
+
+theorem realizes_finishSlice :
+    RealizesRand .exact finishSlice WordEncoding.encode WordEncoding.encode FinishSliceFits
+      (fun d _ => 3 * d.2.1) (fun d _ => d.2.1) := by
+  realize [realizes_finishStep]
+  all_goals
+    obtain ⟨src, len, out, nn, nd, pn, pd, c⟩ := d
+    obtain ⟨h1, h2, h3, h4, h5⟩ := h
+    dsimp only at *
+  · intro j hj b s' hs
+    obtain ⟨hb, happ⟩ := randIterate_inv (w := w) (body := finishStep)
+      (d := (src, out, nn, nd, pn, pd)) (fun j b s' => b.1 = j ∧ Appended out c j s b.2 s')
+      (fun j b t ⟨hb, ht⟩ b' t' hm => by
+        obtain ⟨b1, b2⟩ := b
+        dsimp only at hb
+        subst hb
+        obtain ⟨hb', happ⟩ := appended_finishStep hm
+        exact ⟨hb', ht.trans happ⟩) j 0 (0, c) s ⟨rfl, Appended.refl _ _ _ _⟩ b s' hs
+    obtain ⟨-, hle, -, -⟩ := happ
+    rw [Nat.zero_add] at hb
+    exact ⟨h5.of_le (by omega), h2, h3, h4, h5.of_le (by omega)⟩
+  · intro _ _ _
+    trivial
+  · omega
+  · omega
+
 end Cslib.Complexity.SharpNFA.Client
