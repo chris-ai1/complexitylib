@@ -14,8 +14,22 @@ import CslibFrontier.Tactic.Realize
 # Sample banks as memory clients
 
 `prepareExtensions` writes both witness rows of every sample of a layer (the extensions of
-`prepareLayerWith extendCache`), and `initBanks` writes the initial rates, bank metadata and
-cache rows (`initialCachedSamples`).
+`prepareLayerWith extendCache`), `initBanks` writes the initial rates, bank metadata and
+cache rows (`initialCachedSamples`), and `copyRetained` copies the membership rows of retained
+tags to the next cache.
+
+## Main definitions
+
+* `prepareExtensions`, `initBanks`, `copyRetained`: the clients.
+* `WitnessesHold`: the witness rows of the samples of a cache are in memory.
+
+## Main results
+
+* `realizes_prepareExtensions`, `realizes_initBanks`, `realizes_copyRetained`: `Realizes .exact`
+  certificates built by `realize`.
+* `prepareExtensions_spec`: the witness rows of every sample, at cost `count (4 m² + 2 m)`.
+* `initBanks_spec`, `decodeBanks_init`: the initial memory decodes to `initialCachedSamples`.
+* `copyRetained_spec`: the next cache rows are the membership rows of the retained tags.
 -/
 
 @[expose] public section

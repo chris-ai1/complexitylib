@@ -17,6 +17,22 @@ The deterministic rate computations of one destination: the minimum of the live 
 rates (`cachedPredecessorRate`), the batch totals of the staged slice lengths
 (`replicaBatchTotals`), their upper median by rank counting (`median`), and the rate update
 (`Rate.update`).
+
+## Main definitions
+
+* `minimumRate`, `groupTotals`, `rankMedian`, `rateUpdate`: the clients.
+
+## Main results
+
+* `realizes_minimumRate`, `realizes_groupTotals`, `realizes_rankMedian`, `realizes_rateUpdate`:
+  `Realizes .exact` certificates built by `realize`.
+* `minimumRate_spec`, `minimumFold_eq_cachedPredecessorRate`: the scan is the cached predecessor
+  rate of the decoded banks, at cost `5 m`.
+* `groupTotals_spec`, `valuesAt_groupTotals`: the totals are `replicaBatchTotals`.
+* `rankMedian_spec`: the upper median, at cost `(γ + 1) γ` for `γ` totals.
+* `rateUpdate_eq`: the update on the two words of a rate.
+* `sorted_getElem_iff_lt_countP`, `mergeSort_getElem_eq_iff` (general section): rank
+  characterization of the entries of a sorted list.
 -/
 
 @[expose] public section
@@ -327,7 +343,15 @@ theorem countLoop_spec {w totals n c : ℕ} {s : Memory.State} (h : totals + n �
   all_goals
     refine ⟨hk, ?_, rfl⟩
     simp only [valuesAt_succ, List.countP_append, List.countP_singleton]
-    split_ifs <;> simp_all <;> omega
+  · rename_i h₁
+    rw [decide_eq_true h₁, decide_eq_true h₁.le]
+    rfl
+  · rename_i h₁ h₂
+    rw [decide_eq_false h₁, decide_eq_true h₂.le]
+    rfl
+  · rename_i h₁ h₂
+    rw [decide_eq_false h₁, decide_eq_false (by omega)]
+    rfl
 
 /-- The domain of `selectStep`. -/
 def SelectStepFits (w : ℕ) : (ℕ × ℕ × ℕ) × (ℕ × ℕ) → Memory.State → Prop

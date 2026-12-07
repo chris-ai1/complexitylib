@@ -48,41 +48,54 @@ the sample cap `cap`:
 
 ## Decomposition
 
-1. `liveTable`: the live table, by `witnessRow` (one `witnessEntry` scan per destination) and
-   `membershipRow` (union of two witness rows).
-2. `initBanks`: the initial rates, bank metadata and cache rows (`initialCachedSamples`).
-3. `prepareExtensions`: both witness rows of every sample of the layer.
-4. Per destination `j` (`sampleCachedState_eq`):
-   * `minimumRate`: the first-stage rate `cachedPredecessorRate`, scanning the live row and both
-     columns of `j`;
-   * `stageReplica` (randomized): for each replica, scan the source banks in state order, the
-     samples in bank order and the two letters, select the tags whose witness entry for `j` is
-     the source, and keep each with a coin of probability `prior / rate source`
-     (`normalize prior (cachedStateCandidates …)`);
-   * `groupTotals`, `rankMedian` and `rateUpdate`: `replicaBatchTotals`, `median` and
-     `Rate.update`;
-   * `finishReplica` (randomized): thin each staged slice with probability `next / prior`, then
-     `copyRetained` writes the membership rows of the retained tags to the next cache and the
-     bank metadata, counting them into the cumulative total.
-5. The layer loop checks the cap after each destination (`sampleCachedLayer_some`); the core
-   loop runs the layers and reads the accepting state's rate (`runCachedCoreRate_of_live`); the
-   outer loop repeats the core and takes the median of the decoded estimates (`estimate`).
+1. `liveTable` (`Client.Rows`): the live table, by `witnessRow` (one `witnessEntry` scan per
+   destination) and `membershipRow` (union of two witness rows). Refines
+   `Instance.reachableAtLength` (`liveTable_spec`).
+2. `initBanks` (`Client.Banks`): the initial rates, bank metadata and cache rows. Refines
+   `initialCachedSamples` (`initBanks_spec`).
+3. `prepareExtensions` (`Client.Banks`): both witness rows of every sample of the layer
+   (`WitnessesHold`), the extensions of `prepareLayerWith extendCache`.
+4. Per destination `j`, the steps of `sampleCachedState_eq`:
+   * `minimumRate` (`Client.Rates`): the first-stage rate, scanning the live row and both columns
+     of `j`; refines `cachedPredecessorRate` (`minimumFold_eq_cachedPredecessorRate`);
+   * `stageReplica` (`Client.Thin`, coins): for each replica, scan the source banks in state
+     order, the samples in bank order and the two letters, select the tags whose witness entry for
+     `j` is the source, and keep each with probability `prior / rate source`. The staged rows have
+     the law of `normalize prior (cachedStateCandidates …)` (`stageReplica_law`);
+   * `groupTotals`, `rankMedian` and `rateUpdate` (`Client.Rates`): `replicaBatchTotals`, the
+     upper median of `sampleCachedState_eq`, and `Rate.update`;
+   * `finishSlice` (`Client.Thin`, coins): thin each staged slice with probability
+     `next / prior`, with the law of the second pass (`finishSlice_law`); then `copyRetained`
+     (`Client.Banks`) writes the membership rows of the retained tags as the next cache rows.
+5. To be assembled: the per-destination client and its bank metadata and count bookkeeping, the
+   layer loop with the cap check after each destination (`sampleCachedLayer_some`), the core loop
+   over the layers reading the accepting state's rate (`runCachedCoreRate_of_live`), and the outer
+   loop repeating the core with the median of the packed estimates (`estimate`).
 
 The coins of the thinning phases draw `u` uniform below `q.num * p.den` and keep a candidate
 when `u < p.num * q.den`; this is `ProbComp.bernoulliRat (p.value / q.value)` in law
-(`Rate.ratioCoin_law` does the same natively).
+(`run_ratioCoin`; `Rate.ratioCoin_law` is the native counterpart).
 
 ## Abstraction
 
-`decodeRate`, `decodeRow` and `decodeBanks` read rates, rows and the banks of a layer back from
-memory; refinement lemmas state that a phase's final memory decodes to the corresponding
-`Sampler` object, given that its initial memory decodes to the inputs of that object.
+`decodeRate`, `decodeRow`, `decodeBank` and `decodeBanks` read rates, rows and the banks of a
+layer back from memory; `LiveHolds`, `ColumnsHold` and `WitnessesHold` state that the live table,
+the input matrices and the extension witness rows are in memory. A deterministic phase has a
+`Memory.FramedTriple` specification: its cost bound, the region it modifies, and its result and
+final memory in terms of these objects. A randomized phase has a `ThinLaw`: the law of its run is
+that of `normalize` on an explicit candidate list, read out through the appended tags; decoded
+through the witness rows (`stagedRows`), this is the corresponding `Sampler` law.
 
 ## Main definitions
 
 * `optionWord`, `rowAt`, `ColumnsHold`: words of optional states, Boolean rows, the input matrices.
 * `decodeRate`, `decodeRow`, `decodeBank`, `decodeBanks`: the abstraction of a layer.
 * `firstIndex`: the first index of a Boolean predicate below a bound, as a word.
+
+## Main results
+
+* `firstIndex_predecessor`: a witness scan over memory computes `Instance.predecessor`.
+* `iterationSafe_of_invariant` (general section): a loop domain from a reached-state invariant.
 -/
 
 @[expose] public section

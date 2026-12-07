@@ -12,7 +12,25 @@ public import CslibFrontier.Computability.WordRAM.Realization.Structure
 import CslibFrontier.Tactic.Realize
 
 /-!
-# Witness rows as memory clients
+# Witness rows and the live table as memory clients
+
+`witnessEntry` scans a Boolean row and one destination column for the first common source;
+`witnessRow` does so for every destination of one letter's matrix, and `membershipRow` writes the
+union of the nonzero patterns of two rows. `liveTable` builds the reachability rows of lengths
+`0, …, n` from the start indicator by one pair of witness rows and one union per layer.
+
+## Main definitions
+
+* `witnessEntry`, `witnessRow`, `membershipRow`, `liveTable`: the clients.
+* `LiveHolds`: the live table is in memory.
+
+## Main results
+
+* `realizes_witnessEntry`, `realizes_witnessRow`, `realizes_membershipRow`, `realizes_liveTable`:
+  `Realizes .exact` certificates built by `realize`.
+* `witnessRow_spec`: a witness row is `optionWord ∘ Instance.predecessor`.
+* `liveTable_spec`: the table holds `Instance.reachableAtLength`, at cost
+  `m + n * (4 m² + 5 m)`.
 -/
 
 @[expose] public section
