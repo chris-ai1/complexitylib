@@ -244,4 +244,103 @@ theorem realizes_coreRun :
       CoreRunFits (fun y _ => coreTime y.1 y.2.1) (fun y _ => coreTime y.1 y.2.1) :=
   realizes_coreRunBranch.congr coreRunBranch_eq
 
+/-! ## One repetition -/
+
+/-- `repStep` with the key's `if` as branches, the form `realize` certifies. -/
+def repStepBranch : (CoreEnv × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ) × ℕ → Rand ℕ
+  | ((c, n, start, accept, scratch, keys, base), k) => do
+    let r ← coreRun (c, n, start, accept, scratch)
+    if r.1 = 0 then OracleComp.liftRight (Memory.write (keys + k) 0)
+    else OracleComp.liftRight (Memory.write (keys + k)
+      ((base * base * r.2.2 / r.2.1 * base + r.2.2) * base + r.2.1))
+    Pure.pure (k + 1)
+
+theorem repStepBranch_eq (y : (CoreEnv × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ) × ℕ) :
+    repStepBranch y = repStep y := by
+  obtain ⟨⟨c, n, start, accept, scratch, keys, base⟩, k⟩ := y
+  simp only [repStepBranch, repStep, packedEstimate, pow_two]
+  congr 1
+  funext r
+  split_ifs <;> rfl
+
+theorem CoreLayout.coreRun_refines {x : Instance} {params : SamplerParameters} {w : ℕ}
+    {c : CoreEnv} {cols : Bool → ℕ} {scratch : ℕ} {s : Memory.State}
+    (hlay : CoreLayout x params w c cols scratch s.frontier) (hcols : ColumnsHold x cols s.mem) :
+    Refines w (coreRun (c, x.length, x.start.val, x.accept.val, scratch)) s
+      (runCachedCoreRate x params) fun o out => decodeCoreRate out.1 = o ∧
+        (out.1.1 ≠ 0 → 0 < out.1.2.1 ∧ out.1.2.1 ≤ out.1.2.2 ∧
+          out.1.2.2 ≤ (c.beta + 2 * c.cap) ^ x.length) ∧
+        out.2.frontier = s.frontier ∧ ∀ a < c.live, out.2.mem a = s.mem a :=
+  Client.coreRun_refines x params w s c cols scratch hlay.states hlay.colF hlay.colT hcols
+    hlay.colF_le hlay.colT_le hlay.scratch_le hlay.init₀ hlay.init₁ hlay.init₂ hlay.init₃
+    hlay.last hlay.layers hlay.beta hlay.gamma hlay.cap hlay.replicas hlay.beta_pos hlay.front
+    hlay.states_fit hlay.prod hlay.cap_fit
+
+/-- The domain of a repetition: a core run's, and room for the key `k` below the live table. -/
+def RepStepFits (w : ℕ) (y : (CoreEnv × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ) × ℕ) (s : Memory.State) :
+    Prop :=
+  ∃ (x : Instance) (params : SamplerParameters) (cols : Bool → ℕ), y.1.2.1 = x.length ∧
+    y.1.2.2.1 = x.start.val ∧ y.1.2.2.2.1 = x.accept.val ∧
+    CoreLayout x params w y.1.1 cols y.1.2.2.2.2.1 s.frontier ∧ ColumnsHold x cols s.mem ∧
+    y.1.2.2.2.2.2.1 + y.2 < y.1.1.live ∧
+    (y.1.1.beta + 2 * y.1.1.cap) ^ x.length < y.1.2.2.2.2.2.2 ∧
+    Fits w (y.1.2.2.2.2.2.2 ^ 5)
+
+/-- The packed key of a rate below `base` and its intermediate words fit. -/
+theorem packed_fits {w base num den : ℕ} (hn : 0 < num) (hnd : num ≤ den) (hd : den < base)
+    (hb : Fits w (base ^ 5)) :
+    num ≠ 0 ∧ Fits w ((base * base * den / num * base + den) * base + num) ∧
+      Fits w (base * base * den / num * base + den) ∧ Fits w (base * base * den) ∧
+      Fits w (base * base) := by
+  have hlt := packedEstimate_lt (show num < base by omega) hd
+  unfold packedEstimate at hlt
+  rw [pow_two] at hlt
+  have h1 : 1 ≤ base := by omega
+  have e2 : base * base ≤ base * base * den := Nat.le_mul_of_pos_right _ (by omega)
+  have e3 : base * base * den ≤ base * base * den / num * base + den := by
+    have : base * base * den / num * num ≤ base * base * den / num * base :=
+      Nat.mul_le_mul_left _ (by omega)
+    have := Nat.div_mul_le_self (base * base * den) num
+    have := Nat.lt_div_mul_add (a := base * base * den) hn
+    nlinarith
+  have e4 : base * base * den / num * base + den ≤
+      (base * base * den / num * base + den) * base + num :=
+    Nat.le_add_right_of_le (Nat.le_mul_of_pos_right _ h1)
+  exact ⟨by omega, hb.of_le hlt.le, hb.of_le (e4.trans hlt.le),
+    hb.of_le ((e3.trans e4).trans hlt.le), hb.of_le (((e2.trans e3).trans e4).trans hlt.le)⟩
+
+theorem realizes_repStepBranch :
+    RealizesRand .exact repStepBranch WordEncoding.encode WordEncoding.encode RepStepFits
+      (fun y _ => coreTime y.1.1 y.1.2.1 + 2) (fun y _ => coreTime y.1.1 y.1.2.1 + 2) := by
+  realize [realizes_coreRun]
+  all_goals
+    obtain ⟨⟨c, n, start, accept, scratch, keys, base⟩, k⟩ := d
+    obtain ⟨x, params, cols, hn, hst, hac, hlay, hcols, hkey, hbase, hbfit⟩ := h
+    dsimp only at *
+    subst hn hst hac
+    have hfr := hlay.front
+    have g3 := hlay.scratch_le; have g4 := hlay.init₀; have g5 := hlay.init₁
+    have g6 := hlay.init₂; have g7 := hlay.init₃
+    have hlive : keys + k + 1 ≤ s.frontier := by omega
+  · exact ⟨x, params, cols, rfl, rfl, rfl, hlay, hcols⟩
+  · intro a s' hm
+    obtain ⟨o, -, -, hvalid, -, -⟩ := (hlay.coreRun_refines hcols).exists_of_mem_support hm
+    obtain ⟨ok, num, den⟩ := a
+    dsimp only at hvalid ⊢
+    split_ifs with h0
+    · exact ⟨hfr.of_le (by omega), hfr.of_le (by omega)⟩
+    · obtain ⟨g1, g2, g3⟩ := hvalid h0
+      exact ⟨⟨hfr.of_le (by omega), packed_fits g1 g2 (by omega) hbfit⟩, hfr.of_le (by omega)⟩
+  have hp := pathMax_le (p := coreRun (c, x.length, x.start.val, x.accept.val, scratch))
+    (s := s) (K := 1) (g := fun a s => if a.1 = 0 then memoryCost (Memory.write (keys + k) 0) s
+      else memoryCost (Memory.write (keys + k)
+        ((base * base * a.2.2 / a.2.1 * base + a.2.2) * base + a.2.1)) s)
+    fun a s' _ => by split_ifs <;> simp only [memoryCost_write, le_refl]
+  omega
+
+theorem realizes_repStep :
+    RealizesRand .exact repStep WordEncoding.encode WordEncoding.encode RepStepFits
+      (fun y _ => coreTime y.1.1 y.1.2.1 + 2) (fun y _ => coreTime y.1.1 y.1.2.1 + 2) :=
+  realizes_repStepBranch.congr repStepBranch_eq
+
 end Cslib.Complexity.SharpNFA.Client
