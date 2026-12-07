@@ -8,7 +8,8 @@ import CslibFrontier.Tactic.RealizeRand
 
 /-! `realize` on the shapes reported in the last rounds of the #NFA sampler port: calls whose
 staged arguments the kernel compared by unfolding the callee (R15), computed words given by
-definitions or long `abbrev` chains (R16). -/
+definitions or long `abbrev` chains (R16), equal-printing atoms in time goals (R13), and wide
+products and loop lemmas after `realize` (R17). -/
 
 namespace CslibFrontierTests.WordRAMRealizePort
 
@@ -160,5 +161,60 @@ example : RealizesRand .exact (fun d : ℕ × ℕ × ℕ × ℕ =>
   realize
   all_goals
     exact h.of_le (by simp only [a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11]; omega)
+
+/-! ## Equal-printing atoms in time goals (R13) -/
+
+/-- A client by pattern matching: unfolding its `match` yields raw projections `d.2.1`. -/
+def callPair (c : ℕ × ℕ → Memory.Prog ℕ) : ℕ × ℕ × ℕ → ProbOracleComp Memory.Op.Result ℕ
+  | (_, a, b) => OracleComp.liftRight (c (a, b))
+
+/-- The time goal states the callee's cost with named projections (`realize.namedProjections`),
+as the instantiated cost lemma does, so that `omega` sees one atom. With the raw projections
+of the unfolded `match`, the two terms print alike but are different atoms. -/
+example (c : ℕ × ℕ → Memory.Prog ℕ)
+    (hc : Realizes .exact c WordEncoding.encode WordEncoding.encode (fun _ _ _ => True)
+      (fun _ _ => 0))
+    (hcost : ∀ a b s, memoryCost (c (a, b)) s ≤ a + b) :
+    RealizesRand .exact (callPair c) WordEncoding.encode WordEncoding.encode
+      (fun _ _ _ => True) (fun d _ => d.2.1 + d.2.2 + 1) (fun _ _ => 0) := by
+  realize [hc]
+  have := hcost d.2.1 d.2.2 s
+  omega
+
+/-! ## Wide products (R17) -/
+
+/-- `omega` reaches the maximum recursion depth on such products of products; with the maximal
+products generalized first (`omega_products`) it sees the same atoms and succeeds. -/
+example (n m p c B : ℕ)
+    (hb : 32 * (128 * (n + 1) * ((p + 1) * (p + 1))) * (8 * c + 1) * (1 + n * m) ≤ B)
+    (hm : 32 * (128 * (n + 1) * ((p + 1) * (p + 1))) * (8 * c + 1) ≤
+      32 * (128 * (n + 1) * ((p + 1) * (p + 1))) * (8 * c + 1) * (1 + n * m)) :
+    32 * (128 * (n + 1) * ((p + 1) * (p + 1))) * (8 * c + 1) ≤ B := by
+  omega_products
+
+/-- A doubling step. -/
+def dblStep : ℕ × ℕ → Memory.Prog ℕ
+  | (_, b) => pure (2 * b)
+
+/-- Its domain. -/
+def DblFits (w : ℕ) (x : ℕ × ℕ) (_ : Memory.State) : Prop := Fits w (2 * x.2)
+
+theorem realizes_dblStep :
+    Realizes .exact dblStep WordEncoding.encode WordEncoding.encode DblFits (fun _ _ => 0) := by
+  realize
+  exact h
+
+/-- R17: the loop's domain is stated for the client's own step `dblStep` and environment
+`d.1 + 1` (`realize.clientLoopDomains`), so a loop lemma for `dblStep` applies with its
+parameters inferred by first-order unification, without `(X := …)` or `fun _ => rfl`. -/
+example (hloop : ∀ {w X n : ℕ} {s : Memory.State}, Fits w (2 ^ (n + 1)) →
+      iterationSafe dblStep DblFits w X n 1 s) :
+    Realizes .exact (fun d : ℕ × ℕ => iterate dblStep (d.1 + 1) d.2 1) WordEncoding.encode
+      WordEncoding.encode (fun w d _ => Fits w (d.1 + 1) ∧ Fits w (2 ^ (d.2 + 1)))
+      (fun d s => iterationWork dblStep (fun _ _ => 0) (d.1 + 1) d.2 1 s) := by
+  realize [realizes_dblStep]
+  · exact h.1
+  · exact h.1.of_le (by omega)
+  · exact hloop h.2
 
 end CslibFrontierTests.WordRAMRealizePort

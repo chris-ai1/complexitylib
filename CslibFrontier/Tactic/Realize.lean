@@ -12,6 +12,7 @@ public import CslibFrontier.Computability.WordRAM.Realization.Reindex
 public import CslibFrontier.Computability.WordRAM.Realization.Consequence
 public import CslibFrontier.Computability.WordRAM.Realization.QueryPaid
 public meta import Mathlib.Tactic.FunProp.Theorems
+public import CslibFrontier.Tactic.ProductAtoms
 
 /-!
 # The `realize` tactic
@@ -156,6 +157,10 @@ interpreter's run. The kernel checks, locally at each form, that the rule's stat
   `realize.namedProjections`, `realize.hoistBranchGoals`, `realize.closeNumerals`,
   `realize.closeFromDomain`.
 * `realize`: the tactic.
+
+`omega_products` (`CslibFrontier.Tactic.ProductAtoms`, imported here) closes the fit and budget
+goals whose values are wide products of earlier words, on which `omega` alone exceeds the maximum
+recursion depth.
 -/
 
 public meta section
