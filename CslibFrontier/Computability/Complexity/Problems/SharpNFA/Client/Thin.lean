@@ -17,10 +17,10 @@ import CslibFrontier.Probability.UniformNat
 /-!
 # Thinning with private coins
 
-The randomized phases of the sampler are `ProbOracleComp Memory.Op.Result` clients. Their
-coins are uniform draws: `ratioCoin` keeps a candidate with probability `p / q` for two
-unreduced rates by drawing below `q.num * p.den` and comparing with `p.num * q.den`, which is
-`ProbComp.bernoulliRat (p.value / q.value)` in law (`run_ratioCoin`).
+The randomized phases of the sampler are `ProbOracleComp Memory.Op.Result` clients. A candidate
+is kept by `thinTag`, whose coin is a uniform word `coinWord (q.num * p.den - 1)` compared with
+`p.num * q.den`; this is `ProbComp.bernoulliRat (p.value / q.value)` in law
+(`eval_ratioCoinDraw`). Loops are the library's `randIterate`.
 
 A thinning scan appends the tags of its retained candidates to an output area. Its law is
 `ThinLaw`: the run of the client is the law of `normalize rho L` for an explicit candidate list
@@ -33,14 +33,15 @@ candidate (`ThinLaw.thinTag`), and a deterministic read-only prefix has the empt
 
 * `Rand`, `runAt`, `lift`: clients with coins, their run against memory at word size `w`, and
   deterministic memory clients inside them.
-* `ratioCoin`, `thinTag`: one rate-ratio coin, and one candidate appended when retained.
-* `randIterate`: runtime-bounded iteration of a client with coins.
-* `writeTags`, `ThinLaw`: appended tags and the law of a thinning scan.
+* `thinTag`, `stageReplica`, `finishSlice`: one candidate, the staging pass of a replica, and
+  the second pass of a staged slice.
+* `writeTags`, `appendOut`, `ThinLaw`: appended tags and the law of a thinning scan.
 
 ## Main results
 
-* `run_ratioCoin`: the coin has the law of `bernoulliRat (p.value / q.value)`.
+* `eval_ratioCoinDraw`: the threshold coin has the law of `bernoulliRat (p.value / q.value)`.
 * `ThinLaw.bind`, `ThinLaw.iterate`, `ThinLaw.pure`, `ThinLaw.thinTag`: the composition rules.
+* `ThinLaw.stageReplica`, `ThinLaw.finishSlice`: the laws of the two passes.
 -/
 
 @[expose] public section

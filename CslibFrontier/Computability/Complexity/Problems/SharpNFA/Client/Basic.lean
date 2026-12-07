@@ -67,10 +67,14 @@ the sample cap `cap`:
    * `finishSlice` (`Client.Thin`, coins): thin each staged slice with probability
      `next / prior`, with the law of the second pass (`finishSlice_law`); then `copyRetained`
      (`Client.Banks`) writes the membership rows of the retained tags as the next cache rows.
-5. To be assembled: the per-destination client and its bank metadata and count bookkeeping, the
-   layer loop with the cap check after each destination (`sampleCachedLayer_some`), the core loop
-   over the layers reading the accepting state's rate (`runCachedCoreRate_of_live`), and the outer
-   loop repeating the core with the median of the packed estimates (`estimate`).
+   The whole step is `destination` (`Client.Dest`); its staging loop (`stageLoop_refines`) and
+   finishing loop (`finishLoop_refines`) are coupled with the replicas' passes. The randomized
+   clients have `RealizesRand` certificates (`Client.ThinCert`) and admissibility lemmas.
+5. To be assembled: the coupling and certificate of the whole destination step with its middle
+   deterministic part, the layer loop with the cap check after each destination
+   (`sampleCachedLayer_some`), the core loop over the layers reading the accepting state's rate
+   (`runCachedCoreRate_of_live`), and the outer loop repeating the core with the median of the
+   packed estimates (`estimate`).
 
 The coins of the thinning phases draw `u` uniform below `q.num * p.den` and keep a candidate
 when `u < p.num * q.den`; this is `ProbComp.bernoulliRat (p.value / q.value)` in law
@@ -84,7 +88,10 @@ the input matrices and the extension witness rows are in memory. A deterministic
 `Memory.FramedTriple` specification: its cost bound, the region it modifies, and its result and
 final memory in terms of these objects. A randomized phase has a `ThinLaw`: the law of its run is
 that of `normalize` on an explicit candidate list, read out through the appended tags; decoded
-through the witness rows (`stagedRows`), this is the corresponding `Sampler` law.
+through the witness rows (`stagedRows`), this is the corresponding `Sampler` law. Multi-phase
+clients are related to `Sampler` programs by couplings (`Refines`, `Client.Refine`): an
+admissible client run and a probabilistic program with a joint law whose support satisfies a
+relation; the relation may leave scratch memory unconstrained.
 
 ## Main definitions
 
