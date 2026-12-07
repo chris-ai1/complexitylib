@@ -495,11 +495,16 @@ def elabRealizeRand : TacticM Unit := withMainContext do
   let [gs, gt, gc] ← getGoals | throwError "realize: internal error splitting the obligations"
   setGoals [gs]
   evalTactic (← `(tactic| try simp only [true_and, and_true, and_self, Nat.add_zero]))
-  let domain ← (← getGoals).flatMapM fun g => liftMetaM (splitDomain g)
-  -- state the goals with named projections and without re-assembled structures, as the user's
-  -- hypotheses are
-  let domain ← domain.mapM fun g => g.withContext do
-    g.replaceTargetDefEq (← etaContractStructures (← instantiateMVars (← g.getType)))
+  -- the same presentation as the deterministic entry: conditions common to both branches of an
+  -- `if` once, named projections, and conditions closed by numerals or by the domain `h`
+  let hoist := realize.hoistBranchGoals.get (← getOptions)
+  let domain ← (← getGoals).flatMapM fun g => liftMetaM (splitDomain g hoist)
+  let domain ← if realize.namedProjections.get (← getOptions) then
+      domain.mapM fun g => g.withContext do
+        g.replaceTargetDefEq (← etaContractStructures (← instantiateMVars (← g.getType)))
+    else pure domain
+  let domain ← domain.filterM fun g => do
+    return !(← liftMetaM (closeNumeral g)) && !(← liftMetaM (closeFromDomain g))
   let mut kept : Array MVarId := #[]
   for g in domain do
     let t ← instantiateMVars (← g.getType)
