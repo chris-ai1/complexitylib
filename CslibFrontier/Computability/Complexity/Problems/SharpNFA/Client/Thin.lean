@@ -316,9 +316,6 @@ def tagCandidates (mem : ℕ → ℕ) (e : StageEnv) (R r rates bankMeta : ℕ) 
       sampleCandidates mem e i (storedRate mem rates i).value
         (mem (bankMeta + 2 * (R * i + r)) + k)
 
-theorem appendOut_fst_snd (s : Memory.State) (base cursor : ℕ) (t : List ℕ) :
-    (appendOut s base cursor t).2.frontier = s.frontier := rfl
-
 /-- One candidate test, at any state reached by appending to the output area. -/
 theorem ThinLaw.stageTag (w : ℕ) (s : Memory.State) (e : StageEnv) (prior q : Rate)
     (hp : e.priorNum = prior.num ∧ e.priorDen = prior.den) (i tag c : ℕ) (t : List ℕ)

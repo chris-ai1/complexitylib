@@ -129,14 +129,6 @@ def optionWord {m : ℕ} : Option (Fin m) → ℕ
   | none => 0
   | some i => i.val + 1
 
-theorem optionWord_le {m : ℕ} (o : Option (Fin m)) : optionWord o ≤ m := by
-  cases o with
-  | none => exact Nat.zero_le _
-  | some i => exact i.isLt
-
-theorem optionWord_ne_zero {m : ℕ} (o : Option (Fin m)) : optionWord o ≠ 0 ↔ o.isSome := by
-  cases o <;> simp [optionWord]
-
 /-- The Boolean row of `m` cells at `base`; a cell is set when it is nonzero. -/
 def rowAt (mem : ℕ → ℕ) (base m : ℕ) : Fin m → Bool := fun j => mem (base + j.val) ≠ 0
 

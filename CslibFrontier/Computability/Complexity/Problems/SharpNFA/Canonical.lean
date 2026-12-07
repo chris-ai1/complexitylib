@@ -102,26 +102,6 @@ theorem PrefixSite.ancestor_sound {x : Instance} {site previous : PrefixSite x} 
     exact ⟨suffix ++ [b], by simp [hlen], by rw [← List.append_assoc, hsuffix, hb],
       hpath.comp _ hstep⟩
 
-/-- The distinct suffixes whose paths pass through the specified prefix and state. -/
-def Instance.canonicalSuffixes (x : Instance) {depth : ℕ} (word : Fin depth → Bool)
-    (via target : Fin x.states) (remaining : ℕ) : Finset (Fin remaining → Bool) :=
-  Finset.univ.filter fun z =>
-    (⟨List.ofFn (Fin.append word z), target⟩ : PrefixSite x).ancestor remaining =
-      some ⟨List.ofFn word, via⟩
-
-/-- Fixing the shared prefix site bounds its possible partner words. The same bound applies
-to the subset whose paths first diverge immediately after that site. -/
-theorem Instance.card_wordsAt_mul_card_canonicalSuffixes_le (x : Instance) {depth remaining : ℕ}
-    (word : Fin depth → Bool) (via target : Fin x.states) :
-    (x.wordsAt depth via).card * (x.canonicalSuffixes word via target remaining).card ≤
-      (x.wordsAt (depth + remaining) target).card := by
-  apply x.card_wordsAt_mul_card_le
-  intro z hz
-  obtain ⟨suffix, _, hsuffix, hpath⟩ := PrefixSite.ancestor_sound (Finset.mem_filter.mp hz).2
-  rw [List.ofFn_fin_append] at hsuffix
-  have he : suffix = List.ofFn z := List.append_cancel_left hsuffix
-  exact he ▸ hpath
-
 open scoped BigOperators
 
 private theorem card_wordsAt_mul_card_ancestorPartners_le (x : Instance) (site : PrefixSite x)

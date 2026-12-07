@@ -98,18 +98,6 @@ theorem update_value (p : Rate) (batchSize middle : ℕ) (hbatch : 0 < batchSize
   · rw [min_eq_left ((le_div_iff₀ hmr).mpr (by gcongr; exact_mod_cast Nat.le_of_not_gt h)),
       update, dite_eq_right h]
 
-/-- A rate chosen from the previous layer needs just one factor of the count bound per layer. -/
-theorem update_components_le (p : Rate) {bound layer batchSize middle : ℕ}
-    (hbatch : 0 < batchSize) (hb : batchSize ≤ bound) (hm : middle ≤ bound)
-    (hpnum : p.num ≤ bound ^ layer) (hpden : p.den ≤ bound ^ layer) :
-    (p.update batchSize middle hbatch).num ≤ bound ^ (layer + 1) ∧
-      (p.update batchSize middle hbatch).den ≤ bound ^ (layer + 1) := by
-  simp only [update, pow_succ]
-  split
-  · exact ⟨Nat.mul_le_mul hpnum hb, Nat.mul_le_mul hpden hm⟩
-  · have hstep := Nat.le_mul_of_pos_right (bound ^ layer) (hbatch.trans_le hb)
-    exact ⟨hpnum.trans hstep, hpden.trans hstep⟩
-
 /-- A ratio of rates is represented by their opposite cross products. -/
 theorem div_value (p q : Rate) :
     p.value / q.value = ((p.num * q.den : ℕ) : ℚ) / (q.num * p.den : ℕ) := by
