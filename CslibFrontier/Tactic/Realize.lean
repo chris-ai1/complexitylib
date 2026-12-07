@@ -107,8 +107,11 @@ leaves the generated work's comparison with the requested budget under the same 
 Entry goals and `h` are stated in the normal form `projNf` (`realize.namedProjections`): `let`s
 and `match`es on tuples are reduced, projections of literals are reduced and the remaining ones
 are named projections (`d.1.2`, `e.replicas`), as user hypotheses are, so that `omega` sees the
-same atoms. `proj_nf at *` puts user hypotheses (such as those obtained by destructuring a domain
-defined with `let (a, b) := x`) in the same form.
+same atoms: unfolding a client's `match` yields raw projections, which print like the
+projection functions of user terms (`d.2.1`) but are different `omega` atoms (so are the costs
+`memoryCost (c (d.2.1, d.2.2)) s` of the randomized time grades built from them). `proj_nf at *`
+puts user hypotheses (such as those obtained by destructuring a domain defined with
+`let (a, b) := x`) in the same form.
 
 The refinements above are on by default; each is an option that can be switched off, for instance
 `set_option realize.clientLoopDomains false in`, to recover the earlier statement. Three further
