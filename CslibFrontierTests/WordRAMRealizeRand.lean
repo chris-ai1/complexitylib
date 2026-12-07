@@ -39,8 +39,7 @@ example : RealizesRand .exact
     WordEncoding.encode WordEncoding.encode
     (fun _ a s => a < s.frontier) (fun _ _ => 2) (fun _ _ => 1) := by
   realize
-  · simp
-  · simp
+  simp
 
 /-- A computed coin bound and a mapped coin. -/
 example : RealizesRand .exact (fun n : ℕ => (· + 1) <$> coinWord (n + 1)) WordEncoding.encode
@@ -95,7 +94,6 @@ example (hc : RealizesRand .exact readCoin WordEncoding.encode WordEncoding.enco
     (fun w d s => d.2 + d.1 < s.frontier ∧ Fits w (d.1 + 1) ∧
       ∀ x, x + (d.1 + 1) < s.frontier) (fun _ _ => 3) (fun _ _ => 2) := by
   realize [hc]
-  · exact h.1
   · intro a s' hm
     rw [readCoin] at hm
     obtain ⟨i, -, hm⟩ := mem_support_run_coinWord_bind.mp hm
@@ -136,5 +134,21 @@ example : ∃ r C : ℕ, ∃ prog : Program .standard r, ¬prog.ReadsWidth ∧ �
     (p := fun n : ℕ => coinWord n) (input := WordEncoding.encode)
     (safe := fun _ _ _ => True) (time := fun _ _ => 0) (calls := fun _ _ => 1)
     (by realize) 0
+
+/-- Two branches drawing the same coin. -/
+def coinBranches : ℕ × ℕ → ProbOracleComp Memory.Op.Result ℕ
+  | (a, b) => if a = 0 then do let c ← coinWord b; pure (c + 1)
+    else do let c ← coinWord b; pure (c + 1)
+
+/-- R11: the same condition in both branches stays one goal per branch, so that destructuring
+the environment in each does not leave the other branch's hypothesis in the proof (a kernel
+error about free variables). -/
+example : RealizesRand .exact coinBranches WordEncoding.encode WordEncoding.encode
+    (fun w _ _ => Fits w 1 ∧ ∀ c, Fits w (c + 1)) (fun _ _ => 0) (fun _ _ => 1) := by
+  realize
+  all_goals
+    obtain ⟨a, b⟩ := d
+    dsimp only at *
+    exact fun i _ => h.2 i
 
 end CslibFrontierTests.WordRAMRealizeRand

@@ -63,15 +63,19 @@ leaves, combined by sums, `pathMax`, `Finset.sup` over coin ranges, `if`, and
 
 After composition, `realize` introduces `w d s hwords hmem hv h`: the width, the environment,
 the memory, the input fits, memory well-formedness, the client's admissibility
-(`DemonicValid`) and the goal's domain. It splits the generated domain into goals, stated with
-named projections of the environment, and presented with the same `realize.*` options as the
-deterministic entry (`realize.tidy`), then leaves
+(`DemonicValid`) and the goal's domain. It splits the generated domain into goals and leaves
 the comparison of the generated time and `rand` budget with the requested ones (closed when
-they agree definitionally).
+they agree definitionally, or by `omega`). Domain goals, `h` and the time and `rand` grades are
+stated in the normal form `Cslib.Tactic.Realize.projNf` (named projections, `e.replicas` rather
+than `e.2`), with the same `realize.*` options as the deterministic entry. Unlike there, the goal
+closers are on by default (`randOption`): conditions about numerals only, conjuncts of the
+requested domain `h` and support conditions `∀ a s', … → True` are closed; set
+`realize.closeNumerals` or `realize.closeFromDomain` to `false` to keep them.
 
 ## Main definitions
 
 * `Cslib.Tactic.RealizeRand.elabRealizeRand`: the elaborator for `RealizesRand` goals.
+* `Cslib.Tactic.RealizeRand.randOption`: the goal closers' options, on unless set to `false`.
 -/
 
 public meta section
@@ -80,6 +84,12 @@ namespace Cslib.Tactic.RealizeRand
 
 open Lean Meta Elab Tactic Cslib.DataStructure Cslib.WordRAM Cslib.WordRAM.Realization
 open Cslib.Tactic.Realize
+
+/-- A goal closer of the randomized entry: on unless the option is explicitly set to `false`
+(the deterministic entry keeps it off by default). -/
+def randOption (o : Lean.Option Bool) : CoreM Bool := do
+  let opts ← getOptions
+  return if opts.contains o.name then o.get opts || realize.tidy.get opts else true
 
 /-- A randomized certificate built by `realize`. -/
 structure ROut where
@@ -444,6 +454,11 @@ partial def tryRandCall (ctx : Ctx) (env : Env) (d : Expr) (atoms : Array Expr) 
       if let some o := output? then
         unless ← isDefEq o out.output do continue
       return some out
+    -- an argument selected by an `if`, possibly inside a definition (R12): one call per branch
+    if let some (rhs, eq) ← liftArgumentIte? d body then
+      let out ← realizeR ctx env (← mkLambdaFVars #[d] rhs) output?
+      let eq ← mkLambdaFVars #[d] eq
+      return some { out with proof := ← mkAppM ``RealizesRand.congr #[out.proof, eq] }
     -- compute the whole argument first, then call on the new live words
     let argTy ← inferType arg
     let M := (← whnfR (← inferType body)).appFn!
@@ -488,10 +503,14 @@ def elabRealizeRand : TacticM Unit := withMainContext do
   evalTactic (← `(tactic| clear $hcert:ident))
   let [g] ← getGoals | throwError "realize: internal error in `consequence`"
   let (_, g) ← g.introN 7 [`w, `d, `s, `hwords, `hmem, `hv, `h]
+  -- the goal and the domain `h` in the normal form `projNf`, as in the deterministic entry
+  let named ← realizeOption realize.namedProjections
+  let norm (e : Expr) : MetaM Expr := do
+    if named then projNf e else Core.betaReduce e
   let g ← g.withContext do
-    let g ← g.replaceTargetDefEq (← Core.betaReduce (← g.getType))
+    let g ← g.replaceTargetDefEq (← norm (← g.getType))
     let hdecl := (← getLCtx).lastDecl.get!
-    g.replaceLocalDeclDefEq hdecl.fvarId (← Core.betaReduce hdecl.type)
+    g.replaceLocalDeclDefEq hdecl.fvarId (← norm hdecl.type)
   setGoals [g]
   evalTactic (← `(tactic| refine ⟨?_, ?_, ?_⟩))
   let [gs, gt, gc] ← getGoals | throwError "realize: internal error splitting the obligations"
@@ -503,10 +522,10 @@ def elabRealizeRand : TacticM Unit := withMainContext do
   let domain ← (← getGoals).flatMapM fun g => liftMetaM (splitDomain g hoist)
   -- named projections are always on here, as in the first version of this entry
   let domain ← domain.mapM fun g => g.withContext do
-    g.replaceTargetDefEq (← etaContractStructures (← instantiateMVars (← g.getType)))
+    g.replaceTargetDefEq (← projNf (← g.getType))
   -- with `realize.closeNumerals`, a support-quantified condition `∀ a s', … → True` (a
   -- continuation without a domain) is closed
-  let closeTrivial ← realizeOption realize.closeNumerals
+  let closeTrivial ← randOption realize.closeNumerals
   let domain ← domain.filterM fun g => g.withContext do
     let t ← instantiateMVars (← g.getType)
     if closeTrivial && t.isForall && t.getForallBody.isConstOf ``True then
@@ -514,17 +533,28 @@ def elabRealizeRand : TacticM Unit := withMainContext do
       g.assign pf
       return false
     return true
+  let fromDomain ← randOption realize.closeFromDomain
   let domain ← domain.filterM fun g => do
-    return !(← liftMetaM (closeNumeral g)) && !(← liftMetaM (closeFromDomain g))
+    -- (a nested `←` would run the closers unconditionally)
+    if closeTrivial then if ← liftMetaM (closeNumeral g) then return false
+    if fromDomain then if ← liftMetaM (closeFromDomain g) then return false
+    return true
+  -- A condition repeated in the same local context is proved once. Only in the same context: a
+  -- proof in another branch may use that branch's hypothesis (a kernel error on free variables).
   let mut kept : Array MVarId := #[]
   for g in domain do
     let t ← instantiateMVars (← g.getType)
-    let dup? ← kept.findM? fun g' => do return (← instantiateMVars (← g'.getType)) == t
+    let lctx := (← g.getDecl).lctx
+    let dup? ← kept.findM? fun g' => do
+      return (← g'.getDecl).lctx.getFVarIds == lctx.getFVarIds &&
+        (← instantiateMVars (← g'.getType)) == t
     match dup? with
     | some g' => g.assign (mkMVar g')
     | none => kept := kept.push g
   let mut grades : Array MVarId := #[]
   for g in [gt, gc] do
+    -- grades with named projections too (`e.replicas`, not `e.2`)
+    let g ← g.withContext do g.replaceTargetDefEq (← norm (← g.getType))
     setGoals [g]
     evalTactic (← `(tactic| try simp only [Nat.zero_add, Nat.add_zero, pathMax_const,
       finset_sup_zero, finset_sup_range_succ_const, ite_self, mul_iterationMax_const,

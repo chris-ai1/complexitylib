@@ -533,7 +533,7 @@ private theorem realizesRand_samplePermLoop :
   realize [realizesRand_fyStepGen] rewriting [samplePermLoop_eq_randIterate]
   obtain ⟨⟨⟨senv, permBitOff⟩, idx₀⟩, fuel⟩ := d
   intro j hj b s' hm
-  dsimp only at hj hm ⊢
+  dsimp only at hj hm h ⊢
   rw [← samplePermLoop_eq_randIterate] at hm
   have ⟨_, hw_eq, heb, hebw, _, _, _⟩ := h
   obtain ⟨hb_eq, hfr_eq, -, -⟩ :=
