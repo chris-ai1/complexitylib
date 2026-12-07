@@ -216,4 +216,107 @@ theorem realizes_arenaRun :
       | (rw [hfr, Nat.add_sub_cancel' (by omega)]; exact hO)
       | exact Nat.le_succ_of_le le_rfl
       | (rw [memoryCost_allocDirty, Nat.add_comm]; exact le_rfl)
+
+/-! ## The words of an instance -/
+
+theorem ArenaParams.size_eq (a : ArenaParams) : a.size = 7 + 2 * (a.m * a.m) + a.reps +
+    a.m * (a.n + 1) + 2 * a.m + 2 * a.m + 2 * (a.R * a.m) + a.m * (3 * a.cap + a.R) +
+    a.m * (3 * a.cap) + 2 * (a.R * a.m) + 2 * a.m + a.m * (3 * a.cap) + 2 * (a.R * a.m) +
+    2 * a.m + a.m * (2 * a.cap) + 2 * a.cap + 1 + 2 * a.R + 1 + a.γ + 2 * a.cap + 1 +
+    3 * a.reps := rfl
+
+theorem ArenaParams.recs_eq (a : ArenaParams) : a.recs + 3 * a.reps = a.size := rfl
+
+theorem ArenaParams.keys_le_recs (a : ArenaParams) : a.keys + a.reps ≤ a.recs := by
+  simp only [ArenaParams.recs, ArenaParams.finish, ArenaParams.totals, ArenaParams.stageMeta,
+    ArenaParams.stage, ArenaParams.wit, ArenaParams.ratesB, ArenaParams.metaB,
+    ArenaParams.cacheB, ArenaParams.ratesA, ArenaParams.metaA, ArenaParams.cacheA,
+    ArenaParams.initCache, ArenaParams.initMeta, ArenaParams.initRates, ArenaParams.scratch,
+    ArenaParams.live]
+  omega
+
+/-- The binary logarithm of the key digits: `2 ^ keyLog x p > β + 2 * cap`. -/
+def keyLog (x : Instance) (p : ℕ) : ℕ :=
+  Nat.clog 2 ((cubicParameters x p).batchSize + 2 * (cubicParameters x p).sampleCap + 1)
+
+/-- The base of the packed keys, `(2 ^ keyLog x p) ^ x.length`. -/
+def keyBase (x : Instance) (p : ℕ) : ℕ := (2 ^ keyLog x p) ^ x.length
+
+/-- The words `arenaRun` is called with on the input of `x`, `p`, `t`. -/
+def clientWords (x : Instance) (p t : ℕ) : (ℕ × ℕ × ℕ × ℕ) × (ℕ × ℕ × ℕ × ℕ) × (ℕ × ℕ × ℕ) :=
+  ((x.states, x.length, x.start.val, x.accept.val),
+    ((cubicParameters x p).batches * (cubicParameters x p).batchSize,
+      (cubicParameters x p).batchSize, (cubicParameters x p).batches,
+      (cubicParameters x p).sampleCap),
+    (keyBase x p, 8 * t + 1, 5 * (x.length * keyLog x p)))
+
+/-- The largest small word: the arena with the space of the radix passes. -/
+def outerBound (x : Instance) (p t : ℕ) : ℕ :=
+  (arenaOfWords (clientWords x p t)).size + 3 +
+    5 * (x.length * keyLog x p) * (3 + 3 * (8 * t + 1))
+
+/-- **The required word width**: the packed keys below `keyBase x p ^ 5`, and every address and
+count below `outerBound x p t`. -/
+def countNFAWidth (x : Instance) (p t : ℕ) : ℕ :=
+  max (5 * (x.length * keyLog x p) + 1) (Nat.clog 2 (outerBound x p t + 1))
+
+theorem fits_of_le_outerBound {x : Instance} {p t w v : ℕ} (hw : countNFAWidth x p t ≤ w)
+    (hv : v ≤ outerBound x p t) : Fits w v := by
+  have h1 := Nat.le_pow_clog (by norm_num : 1 < 2) (outerBound x p t + 1)
+  have h2 : 2 ^ Nat.clog 2 (outerBound x p t + 1) ≤ 2 ^ w :=
+    Nat.pow_le_pow_right (by norm_num) ((le_max_right _ _).trans hw)
+  exact Nat.lt_of_lt_of_le (by omega) h2
+
+theorem keyBase_pow_five (x : Instance) (p : ℕ) :
+    keyBase x p ^ 5 = 2 ^ (5 * (x.length * keyLog x p)) := by
+  rw [keyBase, ← pow_mul, ← pow_mul]
+  ring_nf
+
+theorem fits_keyBase {x : Instance} {p t w : ℕ} (hw : countNFAWidth x p t ≤ w) :
+    Fits w (keyBase x p ^ 5) := by
+  rw [keyBase_pow_five]
+  exact Nat.pow_lt_pow_right (by norm_num) (by have := le_max_left _ _ |>.trans hw; omega)
+
+theorem rate_lt_keyBase (x : Instance) (p : ℕ) (hn : 0 < x.length) :
+    ((cubicParameters x p).batchSize + 2 * (cubicParameters x p).sampleCap) ^ x.length <
+      keyBase x p :=
+  Nat.pow_lt_pow_left (Nat.le_pow_clog (by norm_num) _) (by omega)
+
+theorem one_le_keyBase (x : Instance) (p : ℕ) : 1 ≤ keyBase x p :=
+  Nat.one_le_pow _ _ (Nat.one_le_two_pow)
+
+/-- **The domain of the arena** on the input of an instance. -/
+theorem arenaFits_init (x : Instance) (p t w : ℕ) (hn : 0 < x.length)
+    (hw : countNFAWidth x p t ≤ w) :
+    ArenaFits w (clientWords x p t) (Memory.State.init (countNFAInput x p t)) := by
+  have hm : 0 < x.states := x.start.pos
+  have hβ : 0 < (cubicParameters x p).batchSize := by simp only [cubicParameters]; positivity
+  have hS := ArenaParams.size_eq (arenaOfWords (clientWords x p t))
+  have hB : outerBound x p t = (arenaOfWords (clientWords x p t)).size + 3 +
+      5 * (x.length * keyLog x p) * (3 + 3 * (8 * t + 1)) := rfl
+  have F : ∀ v, v ≤ (arenaOfWords (clientWords x p t)).size → Fits w v := fun v hv =>
+    fits_of_le_outerBound hw (by omega)
+  rw [hS] at F
+  simp only [arenaOfWords, clientWords] at hS F
+  have h1 : x.length + 1 ≤ x.states * (x.length + 1) := Nat.le_mul_of_pos_left _ hm
+  have h2 : 3 * (cubicParameters x p).sampleCap ≤
+      x.states * (3 * (cubicParameters x p).sampleCap) := Nat.le_mul_of_pos_left _ hm
+  have h3 : x.states ≤ x.states * x.states := Nat.le_mul_of_pos_left _ hm
+  have hK := rate_lt_keyBase x p hn
+  have hK1 := one_le_keyBase x p
+  have hkb := fits_keyBase (t := t) hw
+  have hkr := ArenaParams.keys_le_recs (arenaOfWords (clientWords x p t))
+  refine ⟨hm, (init_header x p t).2.2.2.2.2.2, F _ hS.le, x, cubicParameters x p,
+    inputCols x.states, rfl, rfl, rfl, ?_, input_columns x p t, ?_, ?_, le_refl _, hK, hkb, hkr,
+    le_refl _, (keyBase_pow_five x p).le, Nat.succ_pos _, fits_of_le_outerBound hw le_rfl⟩
+  · refine arena_coreLayout x (cubicParameters x p) w (8 * t + 1) _ hβ le_rfl (F _ hS.le)
+      (F _ (by omega)) (hkb.of_le ?_) (F _ (by omega)) (F _ (by omega))
+    have := Nat.pow_le_pow_left hK.le 2
+    rw [← pow_mul, Nat.mul_comm x.length 2] at this
+    exact this.trans (Nat.pow_le_pow_right hK1 (show 2 ≤ 5 by norm_num))
+  · change 7 + x.states * x.states ≤ 7 + 2 * (x.states * x.states)
+    omega
+  · change 7 + x.states * x.states + x.states * x.states ≤ 7 + 2 * (x.states * x.states)
+    omega
+
 end Cslib.Complexity.SharpNFA.Client
