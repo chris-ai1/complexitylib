@@ -129,8 +129,9 @@ theorem WitnessesHold.congr {x : Instance} {cache wit count : ℕ} {cm mem cm' m
   rw [hw _ (by omega) (by omega), h k hk b j, hrow]
 
 /-- The geometry of a layer at depth `d ≤ n` with the cap `cap`: the input matrices and the live
-table, the two copies of the banks (in either order), the witness rows and the scratch areas, in
-this order below the frontier. -/
+table, the next banks (cache, metadata, rates), the witness rows and the scratch areas, in this
+order below the frontier. The current banks lie above the live table and below the witness rows,
+each region disjoint from the next banks. -/
 structure LayerLayout (x : Instance) (e : DestEnv) (cols : Bool → ℕ)
     (oldCache live n d cap frontier : ℕ) : Prop where
   states : e.states = x.states
@@ -142,12 +143,17 @@ structure LayerLayout (x : Instance) (e : DestEnv) (cols : Bool → ℕ)
   depth : d ≤ n
   live_old : live + x.states * (n + 1) ≤ oldCache
   live_new : live + x.states * (n + 1) ≤ e.newCache
-  oldCache_le : oldCache + x.states * (3 * cap) ≤ e.oldMeta
-  oldMeta_le : e.oldMeta + 2 * (e.replicas * x.states) ≤ e.oldRates
+  oldCache_le : oldCache + x.states * (3 * cap) ≤ e.wit
+  oldMeta_le : e.oldMeta + 2 * (e.replicas * x.states) ≤ e.wit
+  oldRates_le : e.oldRates + 2 * x.states ≤ e.wit
+  oldCache_disj : oldCache + x.states * (3 * cap) ≤ e.newCache ∨
+    e.newRates + 2 * x.states ≤ oldCache
+  oldMeta_disj : e.oldMeta + 2 * (e.replicas * x.states) ≤ e.newCache ∨
+    e.newRates + 2 * x.states ≤ e.oldMeta
+  oldRates_disj : e.oldRates + 2 * x.states ≤ e.newCache ∨
+    e.newRates + 2 * x.states ≤ e.oldRates
   newCache_le : e.newCache + x.states * (3 * cap) ≤ e.newMeta
   newMeta_le : e.newMeta + 2 * (e.replicas * x.states) ≤ e.newRates
-  disjoint : e.oldRates + 2 * x.states ≤ e.newCache ∨ e.newRates + 2 * x.states ≤ oldCache
-  oldRates_le : e.oldRates + 2 * x.states ≤ e.wit
   newRates_le : e.newRates + 2 * x.states ≤ e.wit
   wit_le : e.wit + x.states * (2 * cap) ≤ e.stage
   stage_le : e.stage + 2 * cap + 1 ≤ e.stageMeta
@@ -260,7 +266,7 @@ theorem layerRun_refines (x : Instance) (params : SamplerParameters) (w : ℕ) (
   have h7 := hL.wit_le; have h8 := hL.stage_le; have h9 := hL.stageMeta_le
   have h10 := hL.totals_le; have h11 := hL.finish_lt; have h12 := hL.newCache_le
   have h13 := hL.newMeta_le; have h14 := hL.newRates_le; have h15 := hL.live_new
-  have h16 := hL.disjoint
+  have h16 := hL.oldCache_disj; have h17 := hL.oldMeta_disj; have h18 := hL.oldRates_disj
   have hmc : x.states * count ≤ x.states * (3 * params.sampleCap) :=
     Nat.mul_le_mul_left _ (by omega)
   have hmc2 : x.states * (2 * count) ≤ x.states * (2 * params.sampleCap) :=
