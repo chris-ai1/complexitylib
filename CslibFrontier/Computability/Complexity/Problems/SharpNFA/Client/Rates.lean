@@ -140,10 +140,6 @@ def MinimumRateFits (w : ℕ) : ℕ × ℕ × ℕ × ℕ × ℕ → Memory.State
         ∀ i < m, 0 < s.mem (rates + 2 * i) ∧ s.mem (rates + 2 * i) ≤ s.mem (rates + 2 * i + 1) ∧
           s.mem (rates + 2 * i + 1) ≤ B
 
-/-- The rates stored at `rates`, decoded. -/
-def storedRate (mem : ℕ → ℕ) (rates i : ℕ) : Rate :=
-  decodeRate (mem (rates + 2 * i)) (mem (rates + 2 * i + 1))
-
 theorem ratesHold_storedRate {mem : ℕ → ℕ} {rates m : ℕ}
     (h : ∀ i < m, 0 < mem (rates + 2 * i) ∧ mem (rates + 2 * i) ≤ mem (rates + 2 * i + 1)) :
     RatesHold (storedRate mem rates) rates m mem := fun i hi => by

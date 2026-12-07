@@ -172,6 +172,15 @@ theorem bind {p : Rand σ} {k : σ → Rand τ} {L₁ L₂ : List (ℕ × ℚ)}
   simp only [PMF.pure_map]
   rfl
 
+/-- A returned function of a scan's result. -/
+theorem bind_pure {p : Rand σ} {g : σ → τ} {L : List (ℕ × ℚ)}
+    {out₁ : List ℕ → σ × Memory.State} {out : List ℕ → τ × Memory.State}
+    (hp : ThinLaw w p s rho L out₁) (h : ∀ t, out t = (g (out₁ t).1, (out₁ t).2)) :
+    ThinLaw w (p >>= fun a => Pure.pure (g a)) s rho L out := by
+  have := ThinLaw.bind (k := fun a => Pure.pure (g a)) (L₂ := []) (out := out) hp
+    fun t₁ => ThinLaw.pure (by rw [List.append_nil, h])
+  rwa [List.append_nil] at this
+
 /-- A deterministic read-only prefix adds no candidate. -/
 theorem lift_bind {α : Type} {q : Memory.Prog α} {k : α → Rand σ} {L : List (ℕ × ℚ)}
     {out : List ℕ → σ × Memory.State} (hq : (Memory.spec 0).clientState s q = s)
@@ -228,14 +237,14 @@ def iterateRand {δ σ : Type} (body : δ × σ → Rand σ) (d : δ) : ℕ → 
     let a' ← body (d, a)
     iterateRand body d n a'
 
-/-- **Loops.** If iteration `k`, run from the state that the retained tags `t` of the earlier
+/-- **Loops.** If iteration `k < N`, run from the state that the retained tags `t` of the earlier
 iterations reach, thins the candidates `L k` and continues the readout, the loop thins their
 concatenation. -/
 theorem ThinLaw.iterate {δ σ : Type} {w : ℕ} {rho : ℚ} (body : δ × σ → Rand σ) (d : δ)
-    (L : ℕ → List (ℕ × ℚ)) (out : ℕ → List ℕ → σ × Memory.State)
-    (hstep : ∀ k t, ThinLaw w (body (d, (out k t).1)) (out k t).2 rho (L k)
+    (L : ℕ → List (ℕ × ℚ)) (out : ℕ → List ℕ → σ × Memory.State) (N : ℕ)
+    (hstep : ∀ k < N, ∀ t, ThinLaw w (body (d, (out k t).1)) (out k t).2 rho (L k)
       fun t' => out (k + 1) (t ++ t'))
-    (n k : ℕ) (t : List ℕ) :
+    (n k : ℕ) (hn : k + n ≤ N) (t : List ℕ) :
     ThinLaw w (iterateRand body d n (out k t).1) (out k t).2 rho
       ((List.range n).flatMap fun i => L (k + i)) fun t' => out (k + n) (t ++ t') := by
   induction n generalizing k t with
@@ -243,9 +252,196 @@ theorem ThinLaw.iterate {δ σ : Type} {w : ℕ} {rho : ℚ} (body : δ × σ �
     exact ThinLaw.pure (by simp)
   | succ n ih =>
     rw [List.range_succ_eq_map, List.flatMap_cons, List.flatMap_map]
-    refine ThinLaw.bind (hstep k t) fun t₁ => ?_
-    have := ih (k + 1) (t ++ t₁)
+    refine ThinLaw.bind (hstep k (by omega) t) fun t₁ => ?_
+    have := ih (k + 1) (by omega) (t ++ t₁)
     simp only [List.append_assoc, Nat.add_assoc, Nat.add_comm 1 n] at this
     simpa only [Nat.add_zero, Nat.add_comm 1, Nat.add_assoc] using this
+
+/-! ## Staging: the first thinning pass of a destination -/
+
+/-- The words of a destination's staging pass besides its loops' state. -/
+structure StageEnv where
+  /-- The number of states. -/
+  states : ℕ
+  /-- The destination. -/
+  dest : ℕ
+  /-- The witness rows. -/
+  wit : ℕ
+  /-- The output area for staged tags. -/
+  stage : ℕ
+  /-- The numerator of the first-stage rate. -/
+  priorNum : ℕ
+  /-- The denominator of the first-stage rate. -/
+  priorDen : ℕ
+
+/-- Test the tag against source `i`: it is a candidate when its witness entry for the
+destination is `i + 1`; a candidate is kept with probability `prior / q`. -/
+def stageTag (e : StageEnv) (i qn qd tag cursor : ℕ) : Rand ℕ := do
+  let v ← lift (Memory.read (e.wit + e.states * tag + e.dest))
+  if v = i + 1 then thinTag e.stage tag e.priorNum e.priorDen qn qd cursor
+  else Pure.pure cursor
+
+/-- Both extensions of sample `first + k` of a bank of source `i` with rate `qn / qd`. -/
+def stageSampleStep : (StageEnv × ℕ × ℕ × ℕ × ℕ) × (ℕ × ℕ) → Rand (ℕ × ℕ)
+  | ((e, i, qn, qd, first), (k, cursor)) => do
+    let c ← stageTag e i qn qd (2 * (first + k)) cursor
+    let c' ← stageTag e i qn qd (2 * (first + k) + 1) c
+    Pure.pure (k + 1, c')
+
+/-- The bank of source `i` for replica `r`: its rate and samples are read from `rates` and
+`bankMeta`. -/
+def stageSourceStep : (StageEnv × ℕ × ℕ × ℕ × ℕ) × (ℕ × ℕ) → Rand (ℕ × ℕ)
+  | ((e, R, r, rates, bankMeta), (i, cursor)) => do
+    let qn ← lift (Memory.read (rates + 2 * i))
+    let qd ← lift (Memory.read (rates + 2 * i + 1))
+    let first ← lift (Memory.read (bankMeta + 2 * (R * i + r)))
+    let len ← lift (Memory.read (bankMeta + 2 * (R * i + r) + 1))
+    let res ← iterateRand stageSampleStep (e, i, qn, qd, first) len (0, cursor)
+    Pure.pure (i + 1, res.2)
+
+/-- The staging pass of replica `r`: the sources in state order. Returns the next cursor. -/
+def stageReplica (e : StageEnv) (R r rates bankMeta cursor : ℕ) : Rand ℕ := do
+  let res ← iterateRand stageSourceStep (e, R, r, rates, bankMeta) e.states (0, cursor)
+  Pure.pure res.2
+
+/-- The candidate tags of one sample's two extensions for source `i`, with the source rate. -/
+def sampleCandidates (mem : ℕ → ℕ) (e : StageEnv) (i : ℕ) (q : ℚ) (sample : ℕ) :
+    List (ℕ × ℚ) :=
+  ([2 * sample, 2 * sample + 1].filter fun tag =>
+    decide (mem (e.wit + e.states * tag + e.dest) = i + 1)).map fun tag => (tag, q)
+
+/-- The candidate tags of replica `r`, in the scan order of `stageReplica`. -/
+def tagCandidates (mem : ℕ → ℕ) (e : StageEnv) (R r rates bankMeta : ℕ) : List (ℕ × ℚ) :=
+  (List.range e.states).flatMap fun i =>
+    (List.range (mem (bankMeta + 2 * (R * i + r) + 1))).flatMap fun k =>
+      sampleCandidates mem e i (storedRate mem rates i).value
+        (mem (bankMeta + 2 * (R * i + r)) + k)
+
+theorem appendOut_fst_snd (s : Memory.State) (base cursor : ℕ) (t : List ℕ) :
+    (appendOut s base cursor t).2.frontier = s.frontier := rfl
+
+/-- One candidate test, at any state reached by appending to the output area. -/
+theorem ThinLaw.stageTag (w : ℕ) (s : Memory.State) (e : StageEnv) (prior q : Rate)
+    (hp : e.priorNum = prior.num ∧ e.priorDen = prior.den) (i tag c : ℕ) (t : List ℕ)
+    (hread : e.wit + e.states * tag + e.dest < e.stage) :
+    ThinLaw w (Client.stageTag e i q.num q.den tag (appendOut s e.stage c t).1)
+      (appendOut s e.stage c t).2 prior.value
+      (if s.mem (e.wit + e.states * tag + e.dest) = i + 1 then [(tag, q.value)] else [])
+      fun t' => appendOut s e.stage c (t ++ t') := by
+  rw [Client.stageTag]
+  refine ThinLaw.lift_bind rfl ?_
+  have hmem : (appendOut s e.stage c t).2.mem (e.wit + e.states * tag + e.dest) =
+      s.mem (e.wit + e.states * tag + e.dest) := writeTags_of_lt (by omega) t
+  change ThinLaw w (if (appendOut s e.stage c t).2.mem (e.wit + e.states * tag + e.dest) = i + 1
+    then _ else _) _ _ _ _
+  rw [hmem]
+  split_ifs
+  · rw [hp.1, hp.2]
+    have h := ThinLaw.thinTag w (appendOut s e.stage c t).2 e.stage tag
+      (appendOut s e.stage c t).1 prior q
+    unfold ThinLaw at h ⊢
+    rw [h]
+    exact congrArg (PMF.map · _) (funext fun t' => appendOut_append s e.stage c t t')
+  · exact ThinLaw.pure (by simp [appendOut])
+
+theorem sampleCandidates_eq (mem : ℕ → ℕ) (e : StageEnv) (i : ℕ) (q : ℚ) (sample : ℕ) :
+    sampleCandidates mem e i q sample =
+      (if mem (e.wit + e.states * (2 * sample) + e.dest) = i + 1 then [(2 * sample, q)]
+        else []) ++
+      (if mem (e.wit + e.states * (2 * sample + 1) + e.dest) = i + 1 then
+        [(2 * sample + 1, q)] else []) := by
+  unfold sampleCandidates
+  simp only [List.filter_cons, List.filter_nil, decide_eq_true_eq]
+  split_ifs <;> rfl
+
+/-- One sample's two candidate tests. -/
+theorem ThinLaw.stageSampleStep (w : ℕ) (s : Memory.State) (e : StageEnv) (prior q : Rate)
+    (hp : e.priorNum = prior.num ∧ e.priorDen = prior.den) (i first c k : ℕ)
+    (hread : ∀ b < 2, e.wit + e.states * (2 * (first + k) + b) + e.dest < e.stage)
+    (t : List ℕ) :
+    ThinLaw w (Client.stageSampleStep ((e, i, q.num, q.den, first),
+        (k, (appendOut s e.stage c t).1))) (appendOut s e.stage c t).2 prior.value
+      (sampleCandidates s.mem e i q.value (first + k))
+      fun t' => ((k + 1, (appendOut s e.stage c (t ++ t')).1),
+        (appendOut s e.stage c (t ++ t')).2) := by
+  rw [sampleCandidates_eq, Client.stageSampleStep]
+  refine ThinLaw.bind
+    (ThinLaw.stageTag w s e prior q hp i _ c t (by simpa using hread 0 (by omega))) fun t₁ => ?_
+  have h₂ := ThinLaw.stageTag w s e prior q hp i (2 * (first + k) + 1) c (t ++ t₁)
+    (hread 1 (by omega))
+  exact ThinLaw.bind_pure h₂ fun t₂ => by simp only [List.append_assoc]
+
+/-- The samples of one bank. -/
+theorem ThinLaw.stageSamples (w : ℕ) (s : Memory.State) (e : StageEnv) (prior q : Rate)
+    (hp : e.priorNum = prior.num ∧ e.priorDen = prior.den) (i first len c : ℕ)
+    (hread : ∀ k < len, ∀ b < 2, e.wit + e.states * (2 * (first + k) + b) + e.dest < e.stage)
+    (t₀ : List ℕ) :
+    ThinLaw w (iterateRand Client.stageSampleStep (e, i, q.num, q.den, first) len
+        (0, (appendOut s e.stage c t₀).1)) (appendOut s e.stage c t₀).2 prior.value
+      ((List.range len).flatMap fun k => sampleCandidates s.mem e i q.value (first + k))
+      fun t' => ((len, (appendOut s e.stage c (t₀ ++ t')).1),
+        (appendOut s e.stage c (t₀ ++ t')).2) := by
+  let out : ℕ → List ℕ → (ℕ × ℕ) × Memory.State := fun k t =>
+    ((k, (appendOut s e.stage c (t₀ ++ t)).1), (appendOut s e.stage c (t₀ ++ t)).2)
+  have h := ThinLaw.iterate (w := w) (rho := prior.value) Client.stageSampleStep
+    (e, i, q.num, q.den, first) (fun k => sampleCandidates s.mem e i q.value (first + k)) out len
+    (fun k hk t => by
+      have := ThinLaw.stageSampleStep w s e prior q hp i first c k (hread k hk) (t₀ ++ t)
+      simpa only [out, List.append_assoc] using this) len 0 (by omega) []
+  simpa only [out, List.append_nil, List.nil_append, Nat.zero_add] using h
+
+/-- The memory a staging pass reads: rates valid, and every read below the output area. -/
+def StageReads (mem : ℕ → ℕ) (e : StageEnv) (R r rates bankMeta : ℕ) : Prop :=
+  ∀ i < e.states, 0 < mem (rates + 2 * i) ∧ mem (rates + 2 * i) ≤ mem (rates + 2 * i + 1) ∧
+    rates + 2 * i + 1 < e.stage ∧ bankMeta + 2 * (R * i + r) + 1 < e.stage ∧
+    ∀ k < mem (bankMeta + 2 * (R * i + r) + 1), ∀ b < 2,
+      e.wit + e.states * (2 * (mem (bankMeta + 2 * (R * i + r)) + k) + b) + e.dest < e.stage
+
+/-- One source bank. -/
+theorem ThinLaw.stageSourceStep (w : ℕ) (s : Memory.State) (e : StageEnv) (prior : Rate)
+    (hp : e.priorNum = prior.num ∧ e.priorDen = prior.den) (R r rates bankMeta c i : ℕ)
+    (hi : i < e.states) (hreads : StageReads s.mem e R r rates bankMeta) (t₀ : List ℕ) :
+    ThinLaw w (Client.stageSourceStep ((e, R, r, rates, bankMeta),
+        (i, (appendOut s e.stage c t₀).1))) (appendOut s e.stage c t₀).2 prior.value
+      ((List.range (s.mem (bankMeta + 2 * (R * i + r) + 1))).flatMap fun k =>
+        sampleCandidates s.mem e i (storedRate s.mem rates i).value
+          (s.mem (bankMeta + 2 * (R * i + r)) + k))
+      fun t' => ((i + 1, (appendOut s e.stage c (t₀ ++ t')).1),
+        (appendOut s e.stage c (t₀ ++ t')).2) := by
+  obtain ⟨hpos, hle, hr, hm, hw⟩ := hreads i hi
+  obtain ⟨hn, hd⟩ := storedRate_num_den ⟨hpos, hle⟩
+  have hmem : ∀ a < e.stage, (appendOut s e.stage c t₀).2.mem a = s.mem a :=
+    fun a ha => writeTags_of_lt (by omega) t₀
+  rw [Client.stageSourceStep]
+  refine ThinLaw.lift_bind rfl ?_
+  refine ThinLaw.lift_bind rfl ?_
+  refine ThinLaw.lift_bind rfl ?_
+  refine ThinLaw.lift_bind rfl ?_
+  change ThinLaw w (iterateRand Client.stageSampleStep
+    (e, i, (appendOut s e.stage c t₀).2.mem (rates + 2 * i),
+      (appendOut s e.stage c t₀).2.mem (rates + 2 * i + 1),
+      (appendOut s e.stage c t₀).2.mem (bankMeta + 2 * (R * i + r)))
+    ((appendOut s e.stage c t₀).2.mem (bankMeta + 2 * (R * i + r) + 1))
+    (0, (appendOut s e.stage c t₀).1) >>= fun res => Pure.pure (i + 1, res.2)) _ _ _ _
+  rw [hmem _ (by omega), hmem _ hr, hmem _ (by omega), hmem _ hm, ← hn, ← hd]
+  exact ThinLaw.bind_pure (ThinLaw.stageSamples w s e prior _ hp i _ _ c hw t₀)
+    fun _ => rfl
+
+/-- **Staging.** The staging pass of replica `r` thins the candidate tags at the first-stage
+rate and appends the retained tags after `c`. -/
+theorem ThinLaw.stageReplica (w : ℕ) (s : Memory.State) (e : StageEnv) (prior : Rate)
+    (hp : e.priorNum = prior.num ∧ e.priorDen = prior.den) (R r rates bankMeta c : ℕ)
+    (hreads : StageReads s.mem e R r rates bankMeta) :
+    ThinLaw w (Client.stageReplica e R r rates bankMeta c) s prior.value
+      (tagCandidates s.mem e R r rates bankMeta) (appendOut s e.stage c) := by
+  let out : ℕ → List ℕ → (ℕ × ℕ) × Memory.State := fun i t =>
+    ((i, (appendOut s e.stage c t).1), (appendOut s e.stage c t).2)
+  have h := ThinLaw.iterate (w := w) (rho := prior.value) Client.stageSourceStep
+    (e, R, r, rates, bankMeta) _ out e.states
+    (fun i hi t => ThinLaw.stageSourceStep w s e prior hp R r rates bankMeta c i hi hreads t)
+    e.states 0 (by omega) []
+  simp only [out, List.nil_append, Nat.zero_add] at h
+  rw [Client.stageReplica]
+  exact ThinLaw.bind_pure h fun _ => rfl
 
 end Cslib.Complexity.SharpNFA.Client

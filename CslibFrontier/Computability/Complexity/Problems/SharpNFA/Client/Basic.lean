@@ -120,6 +120,16 @@ def decodeRate (num den : ℕ) : Rate :=
 theorem decodeRate_eq (p : Rate) : decodeRate p.num p.den = p := by
   rw [decodeRate, dite_eq_left ⟨p.num_pos, p.num_le_den⟩]
 
+/-- The rates stored at `rates`, decoded. -/
+def storedRate (mem : ℕ → ℕ) (rates i : ℕ) : Rate :=
+  decodeRate (mem (rates + 2 * i)) (mem (rates + 2 * i + 1))
+
+theorem storedRate_num_den {mem : ℕ → ℕ} {rates i : ℕ}
+    (h : 0 < mem (rates + 2 * i) ∧ mem (rates + 2 * i) ≤ mem (rates + 2 * i + 1)) :
+    (storedRate mem rates i).num = mem (rates + 2 * i) ∧
+      (storedRate mem rates i).den = mem (rates + 2 * i + 1) := by
+  simp only [storedRate, decodeRate, dite_eq_left h, and_self]
+
 /-- The membership row of `m` cells at `base` as a vector. -/
 def decodeRow (mem : ℕ → ℕ) (base m : ℕ) : Vector Bool m := Vector.ofFn (rowAt mem base m)
 
