@@ -165,7 +165,7 @@ theorem arena_coreLayout (x : Instance) (params : SamplerParameters) (w reps F :
       params.batches params.sampleCap reps).size ≤ F)
     (hfront : Fits w F) (hsf : Fits w (x.states + 1))
     (hprod : Fits w ((params.batchSize + 2 * params.sampleCap) ^ (2 * x.length)))
-    (hcap : Fits w (3 * params.sampleCap + 1)) :
+    (hcap : Fits w (3 * params.sampleCap + 1)) (hwide : Fits w (4 * params.sampleCap + x.length)) :
     CoreLayout x params w (ArenaParams.mk x.states x.length (params.batches * params.batchSize)
       params.batchSize params.batches params.sampleCap reps).env (inputCols x.states)
       (ArenaParams.mk x.states x.length (params.batches * params.batchSize) params.batchSize
@@ -205,7 +205,7 @@ theorem arena_coreLayout (x : Instance) (params : SamplerParameters) (w reps F :
       rw [h1] <;> simp only [ArenaParams.env, ← hm] <;> omega
   refine ⟨rfl, rfl, rfl, ?_, ?_, ?_, ?_, ?_, ?_, ?_, hlast, fun d hd =>
     layerLayout_of_order x a.env F d hd rfl rfl rfl (by simp only [ArenaParams.env, ← hm]; omega)
-      hord, rfl, rfl, rfl, rfl, hβ, hfront, hsf, hprod, hcap⟩
+      hord, rfl, rfl, rfl, rfl, hβ, hfront, hsf, hprod, hcap, hwide⟩
   all_goals (simp only [ArenaParams.env, ← hm, ← hn]; omega)
 
 end Cslib.Complexity.SharpNFA.Client
