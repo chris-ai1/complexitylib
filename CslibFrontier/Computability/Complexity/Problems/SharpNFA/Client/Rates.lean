@@ -440,10 +440,10 @@ theorem realizes_rankMedian :
     Realizes .exact rankMedian WordEncoding.encode WordEncoding.encode
       (fun w d s => d.1 + d.2 ≤ s.frontier ∧ Fits w 2) (fun _ _ => 0) := by
   realize [realizes_selectStep]
-  obtain ⟨totals, n⟩ := d
-  obtain ⟨h1, h2⟩ := h
-  exact iterationSafe_imp (selectLoop_spec (rank := n / 2) h1 hmem.frontier_fits).1
-    (fun _ => rfl) fun _ _ h => ⟨⟨by decide, h2⟩, h⟩
+  all_goals obtain ⟨totals, n⟩ := d; obtain ⟨h1, h2⟩ := h
+  · decide
+  · exact h2
+  · exact (selectLoop_spec (rank := n / 2) h1 hmem.frontier_fits).1
 
 /-- **The upper median.** `rankMedian (totals, n)` returns the upper median of the `n` totals
 at `totals`, in the form used by `sampleCachedState_eq`, and changes nothing. -/
@@ -552,9 +552,8 @@ theorem realizes_groupStep :
     obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
     dsimp only at *
     first
-    | exact h6 | exact h7
-    | exact iterationSafe_imp (sumLoop_spec h1 h2 le_rfl h3 h4).1 (fun _ => rfl)
-        fun _ _ h => ⟨h5, h⟩
+    | exact h5 | exact h6 | exact h7
+    | exact (sumLoop_spec h1 h2 le_rfl h3 h4).1
 
 theorem one_le_memoryCost_groupStep (d : (ℕ × ℕ × ℕ) × ℕ) (s : Memory.State) :
     1 ≤ memoryCost (groupStep d) s := by

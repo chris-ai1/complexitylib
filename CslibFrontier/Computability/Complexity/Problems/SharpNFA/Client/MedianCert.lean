@@ -77,11 +77,13 @@ def MedianFits (w : ℕ) (y : ℕ × ℕ × ℕ × ℕ) (s : Memory.State) : Pro
     y.1 + y.2.2.1 ≤ y.2.1 ∧ y.2.1 + 3 * y.2.2.1 ≤ s.frontier ∧ 0 < y.2.2.1 ∧
     Fits w (s.frontier + 3 + y.2.2.2 * (3 + 3 * y.2.2.1))
 
-theorem iterationWork_const {δ σ : Type} (body : δ × σ → Memory.Prog σ) (c : ℕ) (d : δ) :
-    ∀ (n : ℕ) (a : σ) (s : Memory.State), iterationWork body (fun _ _ => c) d n a s = n * (c + 1)
+/-- A loop whose body work is the constant `c` in its environment works `n * (c + 1)`. -/
+theorem iterationWork_const {δ σ : Type} (body : δ × σ → Memory.Prog σ)
+    {work : δ × σ → Memory.State → ℕ} {c : ℕ} {d : δ} (hc : ∀ a s, work (d, a) s = c) :
+    ∀ (n : ℕ) (a : σ) (s : Memory.State), iterationWork body work d n a s = n * (c + 1)
   | 0, _, _ => by rw [iterationWork, Nat.zero_mul]
   | n + 1, a, s => by
-    rw [iterationWork, iterationWork_const body c d n, Nat.succ_mul]
+    rw [iterationWork, hc, iterationWork_const body hc n, Nat.succ_mul]
     omega
 
 theorem realizes_medianKey :
@@ -136,6 +138,6 @@ theorem realizes_medianKey :
     obtain ⟨-, -, -, hwt, -, hbt⟩ := framedTriple_iff_realization.mp hr
     exact hwt.frontier_fits.of_le (by omega)
   · exact hfit.of_le (by omega)
-  · rw [iterationWork_const]
+  · rw [iterationWork_const _ fun _ _ => rfl]
 
 end Cslib.Complexity.SharpNFA.Client

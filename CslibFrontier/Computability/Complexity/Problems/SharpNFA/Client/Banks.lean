@@ -503,13 +503,13 @@ theorem realizes_initBanks :
       (s := (Memory.spec 0).clientState s (iterate initRateStep d.rates d.states 0))
       (by omega) (hf1 ▸ hfront)
     have hf2 := (framedTriple_iff_realization.mp hm.2).2.2.2.2.1
-  · exact iterationSafe_imp hr.1 (fun _ => rfl) fun _ _ h => h
+  · exact hr.1
+  · exact h5.of_le (by omega)
+  · exact h5
   · exact hfront.of_le (by omega)
-  · exact iterationSafe_imp hm.1 (fun _ => rfl) fun _ _ h =>
-      ⟨h5.of_le (Nat.le_add_right (d.start * d.replicas) d.replicas), h5, h⟩
-  · exact iterationSafe_imp (initCache_loop (w := w) (m := d.states) (live := d.live)
-      (cache := d.cache) (R := d.replicas) (by omega) (by rw [hf2, hf1]; omega)
-      (by rw [hf2, hf1]; exact hfront) h6).1 (fun _ => rfl) fun _ _ h => h
+  · exact hm.1
+  · exact (initCache_loop (w := w) (m := d.states) (live := d.live) (cache := d.cache)
+      (R := d.replicas) (by omega) (by rw [hf2, hf1]; omega) (by rw [hf2, hf1]; exact hfront) h6).1
   · rw [iterationWork_zero]
 
 /-- The memory written by `initBanks` decodes to the initial cached samples. -/

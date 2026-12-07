@@ -39,8 +39,6 @@ theorem realizes_thinTag :
     obtain ⟨base, tag, pn, pd, qn, qd, cursor⟩ := d
     obtain ⟨h1, h2, h3, h4⟩ := h
     dsimp only at *
-  · exact h1
-  · exact h2
   · intro i _
     refine ⟨h3, ?_⟩
     split_ifs
@@ -62,8 +60,6 @@ theorem realizes_stageTag :
   all_goals
     obtain ⟨e, i, qn, qd, tag, cursor⟩ := d
     obtain ⟨h1, h2, h3⟩ := h
-  · exact h1
-  · exact h2
   · exact h3 ‹_›
   · simp only [memoryCost_read]
     split_ifs <;> omega
@@ -221,7 +217,6 @@ theorem realizes_stageSourceStep :
     exact h2.of_le (by omega)
   · simp only [memoryCost_read]
     omega
-  · omega
 
 /-- The number of samples in the banks of replica `r` over the states `i < m`. -/
 def bankTotal (mem : ℕ → ℕ) (m R r bankMeta : ℕ) : ℕ :=
@@ -333,8 +328,6 @@ theorem realizes_stageReplica :
       exact h3.of_le (by omega)
     · rw [hsame (bankMeta + 2 * (R * b1 + r) + 1) hr2]
       exact h4.of_le (by omega)
-  · intro _ _ _
-    trivial
   · refine Nat.mul_le_mul_left _ (Nat.succ_le_succ (Finset.sup_le fun j hj => pathMax_le
       fun b s' hs => ?_))
     rw [Finset.mem_range] at hj
@@ -390,26 +383,21 @@ theorem realizes_finishSlice :
     RealizesRand .exact finishSlice WordEncoding.encode WordEncoding.encode FinishSliceFits
       (fun d _ => 3 * d.2.1) (fun d _ => d.2.1) := by
   realize [realizes_finishStep]
-  all_goals
-    obtain ⟨src, len, out, nn, nd, pn, pd, c⟩ := d
-    obtain ⟨h1, h2, h3, h4, h5⟩ := h
-    dsimp only at *
-  · intro j hj b s' hs
-    obtain ⟨hb, happ⟩ := randIterate_inv (w := w) (body := finishStep)
-      (d := (src, out, nn, nd, pn, pd)) (fun j b s' => b.1 = j ∧ Appended out c j s b.2 s')
-      (fun j b t ⟨hb, ht⟩ b' t' hm => by
-        obtain ⟨b1, b2⟩ := b
-        dsimp only at hb
-        subst hb
-        obtain ⟨hb', happ⟩ := appended_finishStep hm
-        exact ⟨hb', ht.trans happ⟩) j 0 (0, c) s ⟨rfl, Appended.refl _ _ _ _⟩ b s' hs
-    obtain ⟨-, hle, -, -⟩ := happ
-    rw [Nat.zero_add] at hb
-    exact ⟨h5.of_le (by omega), h2, h3, h4, h5.of_le (by omega)⟩
-  · intro _ _ _
-    trivial
-  · omega
-  · omega
+  obtain ⟨src, len, out, nn, nd, pn, pd, c⟩ := d
+  obtain ⟨h1, h2, h3, h4, h5⟩ := h
+  dsimp only at *
+  intro j hj b s' hs
+  obtain ⟨hb, happ⟩ := randIterate_inv (w := w) (body := finishStep)
+    (d := (src, out, nn, nd, pn, pd)) (fun j b s' => b.1 = j ∧ Appended out c j s b.2 s')
+    (fun j b t ⟨hb, ht⟩ b' t' hm => by
+      obtain ⟨b1, b2⟩ := b
+      dsimp only at hb
+      subst hb
+      obtain ⟨hb', happ⟩ := appended_finishStep hm
+      exact ⟨hb', ht.trans happ⟩) j 0 (0, c) s ⟨rfl, Appended.refl _ _ _ _⟩ b s' hs
+  obtain ⟨-, hle, -, -⟩ := happ
+  rw [Nat.zero_add] at hb
+  exact ⟨h5.of_le (by omega), h2, h3, h4, h5.of_le (by omega)⟩
 
 /-! ## Admissibility of the thinning passes -/
 
