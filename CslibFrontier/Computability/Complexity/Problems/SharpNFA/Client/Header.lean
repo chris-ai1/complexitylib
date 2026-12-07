@@ -206,7 +206,8 @@ theorem arenaFits_iff {w : ℕ} {d : ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × �
   outerTime (arenaOfWords d).env d.2.1 d.2.2.2.2.2.2.2.2.2.1 d.2.2.2.2.2.2.2.2.2.2 + 1
 
 theorem arenaTime_eq (d : ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ) :
-    arenaTime d = outerTime (arenaOfWords d).env d.2.1 d.2.2.2.2.2.2.2.2.2.1 d.2.2.2.2.2.2.2.2.2.2 + 1 := by
+    arenaTime d =
+      outerTime (arenaOfWords d).env d.2.1 d.2.2.2.2.2.2.2.2.2.1 d.2.2.2.2.2.2.2.2.2.2 + 1 := by
   unfold arenaTime; rfl
 
 theorem realizes_arenaRun :
@@ -374,6 +375,13 @@ theorem two_rate_le_outerBound (x : Instance) (p t : ℕ) :
   simp only [arenaOfWords, clientWords] at hS ⊢
   omega
 
+theorem replicas_le_outerBound (x : Instance) (p t : ℕ) :
+    (cubicParameters x p).batches * (cubicParameters x p).batchSize ≤ outerBound x p t := by
+  have hS := ArenaParams.size_eq (arenaOfWords (clientWords x p t))
+  unfold outerBound
+  simp only [arenaOfWords, clientWords] at hS ⊢
+  omega
+
 /-- The logarithm loop stays below twice its argument. -/
 theorem iterationSafe_clog {w X : ℕ} {δ : Type} {d : δ} {body : δ × (ℕ × ℕ) → Memory.Prog (ℕ × ℕ)}
     {safe : ℕ → δ × (ℕ × ℕ) → Memory.State → Prop}
@@ -449,5 +457,110 @@ theorem realizes_keyRun :
             ((fits_keyBase hw).of_le (Nat.le_self_pow (by norm_num) _)) fun _ _ h => h
          rfl)
       | (simp only [iterationWork_zero, keyTime, arenaWords]; omega)
+
+/-- **The sampler.** Read the header `m, n, start, accept, p, t`, compute
+`cubicParameters x p` (the batch count with the logarithm loop), and run `keyRun`. -/
+def countNFAClient : Unit → Rand ℕ
+  | () => do
+    let m ← OracleComp.liftRight (Memory.read 1)
+    let n ← OracleComp.liftRight (Memory.read 2)
+    let start ← OracleComp.liftRight (Memory.read 3)
+    let accept ← OracleComp.liftRight (Memory.read 4)
+    let p ← OracleComp.liftRight (Memory.read 5)
+    let t ← OracleComp.liftRight (Memory.read 6)
+    let lg ← OracleComp.liftRight (iterate clogStep (16 * (1 + n * m)) (16 * (1 + n * m)) (0, 1))
+    let β ← Pure.pure (128 * (n + 1) * ((p + 1) * (p + 1)))
+    let γ ← Pure.pure (8 * lg.1 + 1)
+    let a ← Pure.pure (m, n, start, accept, γ * β, β, γ, 32 * β * γ * (1 + n * m), t)
+    keyRun a
+
+/-- The domain of the sampler: the input of an instance of positive length, at a width of at
+least `countNFAWidth`. -/
+def TopFits (w : ℕ) (_ : Unit) (s : Memory.State) : Prop :=
+  ∃ (x : Instance) (p t : ℕ), s = Memory.State.init (countNFAInput x p t) ∧ 0 < x.length ∧
+    countNFAWidth x p t ≤ w
+
+/-- The words `countNFAClient` passes to `keyRun` from the memory `s`. -/
+def topWords (s : Memory.State) : ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ :=
+  (s.mem 1, s.mem 2, s.mem 3, s.mem 4,
+    (8 * Nat.clog 2 (16 * (1 + s.mem 2 * s.mem 1)) + 1) *
+      (128 * (s.mem 2 + 1) * ((s.mem 5 + 1) * (s.mem 5 + 1))),
+    128 * (s.mem 2 + 1) * ((s.mem 5 + 1) * (s.mem 5 + 1)),
+    8 * Nat.clog 2 (16 * (1 + s.mem 2 * s.mem 1)) + 1,
+    32 * (128 * (s.mem 2 + 1) * ((s.mem 5 + 1) * (s.mem 5 + 1))) *
+      (8 * Nat.clog 2 (16 * (1 + s.mem 2 * s.mem 1)) + 1) * (1 + s.mem 2 * s.mem 1), s.mem 6)
+
+/-- The time budget of the sampler from the memory `s`. -/
+def topTime (s : Memory.State) : ℕ :=
+  16 * (1 + s.mem 2 * s.mem 1) + 6 + keyTime (topWords s)
+
+theorem cubicParameters_eq (x : Instance) (p : ℕ) :
+    (cubicParameters x p).batchSize = 128 * (x.length + 1) * ((p + 1) * (p + 1)) ∧
+    (cubicParameters x p).batches = 8 * Nat.clog 2 (16 * (1 + x.length * x.states)) + 1 ∧
+    (cubicParameters x p).sampleCap = 32 * (cubicParameters x p).batchSize *
+      (cubicParameters x p).batches * (1 + x.length * x.states) := by
+  simp [cubicParameters, sq]
+
+theorem realizes_countNFAClient :
+    RealizesRand .exact countNFAClient WordEncoding.encode WordEncoding.encode TopFits
+      (fun _ s => topTime s) (fun _ s => topTime s) := by
+  realize [realizes_keyRun]
+  all_goals
+    obtain ⟨x, p, t, rfl, hn, hw⟩ := h
+    obtain ⟨e1, e2, e3, e4, e5, e6, -⟩ := init_header x p t
+    try simp only [iterate_clogStep, client_simps, e1, e2, e3, e4, e5, e6]
+    obtain ⟨hB, hG, hC⟩ := cubicParameters_eq x p
+    have hb := two_rate_le_outerBound x p t
+    rw [hC, hB, hG] at hb
+    have F := fun v (hv : v ≤ outerBound x p t) => fits_of_le_outerBound hw hv
+    have hm : 0 < x.states := x.start.pos
+    have f1 : p + 1 ≤ (p + 1) * (p + 1) := Nat.le_mul_of_pos_left _ (by omega)
+    have f2 : 128 * (x.length + 1) ≤ 128 * (x.length + 1) * ((p + 1) * (p + 1)) :=
+      Nat.le_mul_of_pos_right _ (by positivity)
+    have f3 : (p + 1) * (p + 1) ≤ 128 * (x.length + 1) * ((p + 1) * (p + 1)) :=
+      Nat.le_mul_of_pos_left _ (by positivity)
+    have f4 : 128 * (x.length + 1) * ((p + 1) * (p + 1)) ≤
+        (8 * Nat.clog 2 (16 * (1 + x.length * x.states)) + 1) *
+          (128 * (x.length + 1) * ((p + 1) * (p + 1))) := Nat.le_mul_of_pos_left _ (by omega)
+    have f5 : 8 * Nat.clog 2 (16 * (1 + x.length * x.states)) + 1 ≤
+        (8 * Nat.clog 2 (16 * (1 + x.length * x.states)) + 1) *
+          (128 * (x.length + 1) * ((p + 1) * (p + 1))) := Nat.le_mul_of_pos_right _ (by positivity)
+    have f7 : 32 * (128 * (x.length + 1) * ((p + 1) * (p + 1))) *
+        (8 * Nat.clog 2 (16 * (1 + x.length * x.states)) + 1) ≤
+        32 * (128 * (x.length + 1) * ((p + 1) * (p + 1))) *
+          (8 * Nat.clog 2 (16 * (1 + x.length * x.states)) + 1) * (1 + x.length * x.states) :=
+      Nat.le_mul_of_pos_right _ (by omega)
+    have f8 : 1 + x.length * x.states ≤
+        32 * (128 * (x.length + 1) * ((p + 1) * (p + 1))) *
+          (8 * Nat.clog 2 (16 * (1 + x.length * x.states)) + 1) * (1 + x.length * x.states) :=
+      Nat.le_mul_of_pos_left _ (by positivity)
+    have f9 : 32 * (1 + x.length * x.states) ≤
+        32 * (128 * (x.length + 1) * ((p + 1) * (p + 1))) *
+          (8 * Nat.clog 2 (16 * (1 + x.length * x.states)) + 1) * (1 + x.length * x.states) := by
+      have : 32 ≤ 32 * (128 * (x.length + 1) * ((p + 1) * (p + 1))) *
+          (8 * Nat.clog 2 (16 * (1 + x.length * x.states)) + 1) :=
+        Nat.le_mul_of_pos_right _ (by omega) |>.trans' (Nat.le_mul_of_pos_right _ (by positivity))
+      exact Nat.mul_le_mul_right _ this
+    have f10 : x.states ≤ x.states * x.states := Nat.le_mul_of_pos_left _ hm
+    have f12 : 32 * (128 * (x.length + 1) * ((p + 1) * (p + 1))) ≤
+        32 * (128 * (x.length + 1) * ((p + 1) * (p + 1))) *
+          (8 * Nat.clog 2 (16 * (1 + x.length * x.states)) + 1) :=
+      Nat.le_mul_of_pos_right _ (by omega)
+    have hRb := replicas_le_outerBound x p t
+    rw [hB, hG] at hRb
+    have hX : 2 * (16 * (1 + x.length * x.states)) + 1 ≤ outerBound x p t := by omega
+    have hX1 : 1 + x.length * x.states ≤ outerBound x p t := by omega
+  all_goals
+    try first
+      | (refine iterationSafe_clog (X := 16 * (1 + x.length * x.states)) (fun _ => ?_) _
+            (F _ hX) fun _ _ h => ⟨⟨h.1, F _ hX1⟩, h.2⟩
+         rfl)
+      | exact ⟨x, p, t, by simp only [keyWords, hB, hG, hC], rfl, hn, hw⟩
+      | (simp only [topTime, topWords, iterationWork_zero, e1, e2, e3, e4, e5, e6]; omega)
+  all_goals
+    generalize 8 * Nat.clog 2 (16 * (1 + x.length * x.states)) + 1 = G at *
+    generalize 128 * (x.length + 1) * ((p + 1) * (p + 1)) = B at *
+  all_goals with_reducible refine F _ ?_; omega
+
 
 end Cslib.Complexity.SharpNFA.Client
