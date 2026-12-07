@@ -117,6 +117,7 @@ public import CslibFrontier.Computability.Communication.DagProtocol
 public import CslibFrontier.Computability.Complexity.Problems.CSP.FiniteDomain.Reduction
 public import CslibFrontier.Algorithms.WordRAM.MatrixMultiplication.Schonhage.Copy
 public import CslibFrontier.Computability.Machines.Turing.MultiTape.Complexity.PolyTime.Int.BinaryDiv
+public import CslibFrontier.Computability.Complexity.Problems.SharpNFA.Client.LayerLaw
 public import CslibFrontier.Foundations.Analysis.SpecialFunctions.ExpExpect
 public import CslibFrontier.Computability.Complexity.Classes.Time.Verifier
 public import CslibFrontier.Computability.Machines.Turing.MultiTape.Universal.InputCursor.Initialize
