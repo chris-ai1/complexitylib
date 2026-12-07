@@ -479,18 +479,11 @@ def InitFits (w : ℕ) (a : InitArgs) (s : Memory.State) : Prop :=
     a.cache + a.states * a.replicas ≤ s.frontier ∧ Fits w (a.start * a.replicas + a.replicas) ∧
     Fits w a.replicas
 
-theorem one_le_memoryCost_initMetaStep (d : (ℕ × ℕ × ℕ) × ℕ) (s : Memory.State) :
-    1 ≤ memoryCost (initMetaStep d) s := by
-  obtain ⟨⟨bankMeta, lo, hi⟩, idx⟩ := d
-  dsimp only [initMetaStep]
-  split_ifs <;> rw [memoryCost_bind', memoryCost_write] <;> omega
-
 theorem realizes_initBanks :
     Realizes .exact initBanks initArgsWords WordEncoding.encode InitFits
       (fun a _ => a.replicas) := by
   unfold initBanks
-  realize [realizes_initRateStep, realizes_initMetaStep, realizes_initCacheStep,
-    one_le_memoryCost_initMetaStep]
+  realize [realizes_initRateStep, realizes_initMetaStep, realizes_initCacheStep]
   all_goals
     obtain ⟨h1, h2, h3, h4, h5, h6⟩ := h
     have hfront := hmem.frontier_fits

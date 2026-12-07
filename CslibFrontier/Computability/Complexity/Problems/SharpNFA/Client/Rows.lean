@@ -181,18 +181,10 @@ def WitnessRowFits (w : ℕ) : ℕ × ℕ × ℕ × ℕ → Memory.State → Pro
     row + m ≤ s.frontier ∧ col + m * m ≤ s.frontier ∧ out + m ≤ s.frontier ∧
       (out + m ≤ row ∨ row + m ≤ out) ∧ (out + m ≤ col ∨ col + m * m ≤ out) ∧ Fits w m
 
-/-- Each step writes one cell, which pays for the loop control. -/
-theorem one_le_memoryCost_witnessRowStep (d : (ℕ × ℕ × ℕ × ℕ) × ℕ) (s : Memory.State) :
-    1 ≤ memoryCost (witnessRowStep d) s := by
-  obtain ⟨⟨row, col, m, out⟩, j⟩ := d
-  dsimp only [witnessRowStep]
-  rw [memoryCost_bind', memoryCost_bind', memoryCost_write]
-  omega
-
 theorem realizes_witnessRow :
     Realizes .exact witnessRow WordEncoding.encode WordEncoding.encode WitnessRowFits
       (fun _ _ => 0) := by
-  realize [realizes_witnessRowStep, one_le_memoryCost_witnessRowStep]
+  realize [realizes_witnessRowStep]
   obtain ⟨row, col, m, out⟩ := d
   obtain ⟨h1, h2, h3, h4, h5, h6⟩ := h
   exact iterationSafe_imp (witnessRow_loop h1 h2 h3 h4 h5 h6).1 (fun _ => rfl) fun _ _ h => h
@@ -277,17 +269,10 @@ theorem membershipRow_loop {w a b out m : ℕ} {s : Memory.State}
     · rw [Function.update_self]
       first | exact (ite_eq_left hc).symm | exact (ite_eq_right hc).symm
 
-theorem one_le_memoryCost_membershipStep (d : (ℕ × ℕ × ℕ) × ℕ) (s : Memory.State) :
-    1 ≤ memoryCost (membershipStep d) s := by
-  obtain ⟨⟨a, b, out⟩, j⟩ := d
-  dsimp only [membershipStep]
-  rw [memoryCost_bind', memoryCost_read]
-  omega
-
 theorem realizes_membershipRow :
     Realizes .exact membershipRow WordEncoding.encode WordEncoding.encode MembershipRowFits
       (fun _ _ => 0) := by
-  realize [realizes_membershipStep, one_le_memoryCost_membershipStep]
+  realize [realizes_membershipStep]
   obtain ⟨a, b, out, m⟩ := d
   exact iterationSafe_imp (membershipRow_loop h hmem.frontier_fits).1 (fun _ => rfl) fun _ _ h => h
 
@@ -576,17 +561,11 @@ theorem liveStep_frontier {w : ℕ} {e : ℕ × ℕ × ℕ × ℕ × ℕ} {d : �
   simp only [StateTransitionSpec.clientResult_bind]
   exact ⟨rfl, (membershipRow_frontier hm (hf2 ▸ hfront)).trans hf2⟩
 
-theorem one_le_memoryCost_initialRowStep (d : (ℕ × ℕ) × ℕ) (s : Memory.State) :
-    1 ≤ memoryCost (initialRowStep d) s := by
-  obtain ⟨⟨start, out⟩, j⟩ := d
-  dsimp only [initialRowStep]
-  split_ifs <;> rw [memoryCost_bind', memoryCost_write] <;> omega
-
 theorem realizes_liveTable :
     Realizes .exact liveTable liveArgsWords WordEncoding.encode
       (fun w a s => LiveFits a s ∧ Fits w (a.length + 1)) (fun a _ => a.length) := by
   unfold liveTable
-  realize [realizes_initialRowStep, realizes_liveStep, one_le_memoryCost_initialRowStep]
+  realize [realizes_initialRowStep, realizes_liveStep]
   all_goals
     obtain ⟨⟨h1, h2, h3, h4, h5⟩, hn⟩ := h
     have hfront := hmem.frontier_fits

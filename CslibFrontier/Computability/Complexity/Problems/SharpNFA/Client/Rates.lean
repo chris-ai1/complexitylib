@@ -553,13 +553,6 @@ theorem realizes_groupStep :
     | exact h5 | exact h6 | exact h7
     | exact (sumLoop_spec h1 h2 le_rfl h3 h4).1
 
-theorem one_le_memoryCost_groupStep (d : (ℕ × ℕ × ℕ) × ℕ) (s : Memory.State) :
-    1 ≤ memoryCost (groupStep d) s := by
-  obtain ⟨⟨lens, beta, totals⟩, g⟩ := d
-  dsimp only [groupStep]
-  rw [memoryCost_bind', memoryCost_bind', memoryCost_write]
-  omega
-
 /-- The precondition of `groupTotals (lens, beta, gamma, totals)`. -/
 def GroupTotalsFits (w : ℕ) : ℕ × ℕ × ℕ × ℕ → Memory.State → Prop
   | (lens, beta, gamma, totals), s =>
@@ -614,7 +607,7 @@ theorem groupTotals_spec {w lens beta gamma totals : ℕ} {s : Memory.State}
 theorem realizes_groupTotals :
     Realizes .exact groupTotals WordEncoding.encode WordEncoding.encode GroupTotalsFits
       (fun _ _ => 0) := by
-  realize [realizes_groupStep, one_le_memoryCost_groupStep]
+  realize [realizes_groupStep]
   obtain ⟨lens, beta, gamma, totals⟩ := d
   exact iterationSafe_imp (groupTotals_spec h hmem.frontier_fits).1 (fun _ => rfl)
     fun _ _ h => h
