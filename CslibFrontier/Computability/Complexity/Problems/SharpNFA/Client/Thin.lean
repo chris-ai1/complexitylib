@@ -444,4 +444,50 @@ theorem ThinLaw.stageReplica (w : ℕ) (s : Memory.State) (e : StageEnv) (prior 
   rw [Client.stageReplica]
   exact ThinLaw.bind_pure h fun _ => rfl
 
+/-! ## Finishing: the second thinning pass of a replica -/
+
+/-- Thin the staged tag at `src + k` with probability `(nn / nd) / (pn / pd)`. -/
+def finishStep : (ℕ × ℕ × ℕ × ℕ × ℕ × ℕ) × (ℕ × ℕ) → Rand (ℕ × ℕ)
+  | ((src, out, nn, nd, pn, pd), (k, cursor)) => do
+    let tag ← lift (Memory.read (src + k))
+    let c ← thinTag out tag nn nd pn pd cursor
+    Pure.pure (k + 1, c)
+
+/-- The second thinning pass of a staged slice of `len` tags at `src`, appending the retained
+tags at `out + cursor`. Returns the next cursor. -/
+def finishSlice (src len out nn nd pn pd cursor : ℕ) : Rand ℕ := do
+  let res ← iterateRand finishStep (src, out, nn, nd, pn, pd) len (0, cursor)
+  Pure.pure res.2
+
+/-- **The second thinning pass.** Each staged tag is a candidate with the first-stage rate as its
+prior; they are thinned at the updated rate. -/
+theorem ThinLaw.finishSlice (w : ℕ) (s : Memory.State) (next prior : Rate)
+    (src len out c : ℕ) (hsrc : src + len ≤ out) :
+    ThinLaw w (Client.finishSlice src len out next.num next.den prior.num prior.den c) s
+      next.value ((List.range len).map fun k => (s.mem (src + k), prior.value))
+      (appendOut s out c) := by
+  let o : ℕ → List ℕ → (ℕ × ℕ) × Memory.State := fun k t =>
+    ((k, (appendOut s out c t).1), (appendOut s out c t).2)
+  have h := ThinLaw.iterate (w := w) (rho := next.value) Client.finishStep
+    (src, out, next.num, next.den, prior.num, prior.den)
+    (fun k => [(s.mem (src + k), prior.value)]) o len (fun k hk t => by
+      rw [Client.finishStep]
+      refine ThinLaw.lift_bind rfl ?_
+      change ThinLaw w (Client.thinTag out ((appendOut s out c t).2.mem (src + k)) next.num
+        next.den prior.num prior.den (appendOut s out c t).1 >>= fun c' =>
+          Pure.pure (k + 1, c')) _ _ _ _
+      rw [show (appendOut s out c t).2.mem (src + k) = s.mem (src + k) from
+        writeTags_of_lt (by omega) t]
+      refine ThinLaw.bind_pure (ThinLaw.thinTag w _ out _ _ next prior) fun t' => ?_
+      simp only [o, appendOut_append]) len 0 (by omega) []
+  have h' : ThinLaw w (iterateRand Client.finishStep
+      (src, out, next.num, next.den, prior.num, prior.den) len (0, c)) s next.value
+      ((List.range len).map fun k => (s.mem (src + k), prior.value))
+      fun t' => ((len, (appendOut s out c t').1), (appendOut s out c t').2) := by
+    simp only [o, List.nil_append, Nat.zero_add] at h
+    rw [List.map_eq_flatMap]
+    exact h
+  rw [Client.finishSlice]
+  exact ThinLaw.bind_pure h' fun _ => rfl
+
 end Cslib.Complexity.SharpNFA.Client

@@ -173,4 +173,33 @@ theorem stageReplica_law (x : Instance) (w : ℕ) (s : Memory.State) (prior : Ra
   rw [Nat.mul_succ] at this
   omega
 
+/-- **The second thinning pass.** The rows of the tags retained from a staged slice have the law
+of the second thinning pass of `sampleCachedState_eq`: `normalize` at the updated rate, each
+staged row carrying the first-stage rate as its prior. -/
+theorem finishSlice_law (x : Instance) (w : ℕ) (s : Memory.State) (next prior : Rate)
+    {src len out wit count c : ℕ} (hsrc : src + len ≤ out)
+    (hslice : ∀ k < len, s.mem (src + k) < 2 * count)
+    (hout : wit + x.states * (2 * count) ≤ out) :
+    (runAt w (finishSlice src len out next.num next.den prior.num prior.den c) s).map
+        (stagedRows x wit out c) =
+      ProbComp.eval (normalize next.value
+        (((List.range len).map fun k => tagRow x s.mem wit (s.mem (src + k))).map
+          fun row => (row, prior.value))) := by
+  rw [ThinLaw.finishSlice w s next prior src len out c hsrc, PMF.map_comp, List.map_map]
+  have hmap := normalize_map next.value
+    ((List.range len).map fun k => (s.mem (src + k), prior.value)) (tagRow x s.mem wit)
+  rw [List.map_map] at hmap
+  rw [show ((fun row => (row, prior.value)) ∘ fun k => tagRow x s.mem wit (s.mem (src + k))) =
+    (fun e : ℕ × ℚ => (tagRow x s.mem wit e.1, e.2)) ∘ fun k => (s.mem (src + k), prior.value)
+    from rfl, ← hmap, ProbComp.eval_map]
+  refine Probability.PMF.map_congr_on_support _ _ _ fun tags htags => ?_
+  refine stagedRows_appendOut x s tags fun tag htag => ?_
+  obtain ⟨c', hc', rfl⟩ := List.mem_map.mp ((normalize_sublist _ _ htags).subset htag)
+  obtain ⟨k, hk, rfl⟩ := List.mem_map.mp hc'
+  have h := hslice k (List.mem_range.mp hk)
+  have : x.states * (s.mem (src + k) + 1) ≤ x.states * (2 * count) := Nat.mul_le_mul_left _ h
+  rw [Nat.mul_succ] at this
+  dsimp only
+  omega
+
 end Cslib.Complexity.SharpNFA.Client
