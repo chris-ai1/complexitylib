@@ -13,9 +13,9 @@ public import CslibFrontier.Computability.Complexity.Problems.SharpNFA.Client.Me
 /-!
 # The amplified estimator
 
-`outerRun` runs the repetitions, takes the median key by radix sort and returns the two fraction
-digits of the median key. Decoded as a fraction, its output has exactly the law of `estimate`
-with the given parameters (`outerRun_law`).
+`outerRun` runs the repetitions, takes the median key by radix sort and returns it. Decoded by
+`decodeEstimate base` (the fraction of its two lowest digits in base `base`), its output has
+exactly the law of `estimate` with the given parameters (`outerRun_law`).
 
 ## Main definitions
 
@@ -73,15 +73,14 @@ theorem eval_mapM_congr {τ : Type} (l : List ℕ) {f g : ℕ → ProbComp τ}
   | cons a l ih =>
     simp only [List.mapM_cons, ProbComp.eval_bind, h a, ih]
 
-/-- The amplified estimator: the repetitions, the median key, and its fraction digits. -/
-def outerRun : CoreEnv × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ → Rand (ℕ × ℕ)
+/-- The amplified estimator: the repetitions and the median key. -/
+def outerRun : CoreEnv × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ → Rand ℕ
   | (c, n, start, accept, scratch, keys, base, recs, reps, passes) => do
     let _ ← randIterate repStep (c, n, start, accept, scratch, keys, base) reps 0
-    let k ← OracleComp.liftRight (medianKey (keys, recs, reps, passes))
-    Pure.pure (k / base % base, k % base)
+    OracleComp.liftRight (medianKey (keys, recs, reps, passes))
 
-/-- **The amplified estimator.** Decoded as a fraction, the output of `outerRun` has the law of
-`estimate` with `reps ≥ 1` repetitions. -/
+/-- **The amplified estimator.** Decoded by `decodeEstimate base`, the output of `outerRun` has
+the law of `estimate` with `reps ≥ 1` repetitions. -/
 theorem outerRun_law (x : Instance) (params : SamplerParameters) (w : ℕ) (s : Memory.State)
     (c : CoreEnv) (cols : Bool → ℕ) (scratch keys base recs reps passes : ℕ)
     (hlay : CoreLayout x params w c cols scratch s.frontier) (hcols : ColumnsHold x cols s.mem)
@@ -94,7 +93,7 @@ theorem outerRun_law (x : Instance) (params : SamplerParameters) (w : ℕ) (s : 
     Valid w (outerRun (c, x.length, x.start.val, x.accept.val, scratch, keys, base, recs, reps,
         passes)) s ∧
       (runAt w (outerRun (c, x.length, x.start.val, x.accept.val, scratch, keys, base, recs, reps,
-        passes)) s).map (fun o => (o.1.1 : ℚ) / o.1.2) =
+        passes)) s).map (fun o => decodeEstimate base o.1) =
       ProbComp.eval (estimate x params reps) := by
   have hrep := (repLoop_refines x params w s c cols scratch keys base reps hlay hcols hkF hkT
     hkeys hbase hbfit).wellFormed hwf
@@ -102,7 +101,7 @@ theorem outerRun_law (x : Instance) (params : SamplerParameters) (w : ℕ) (s : 
   have hout : Refines w (outerRun (c, x.length, x.start.val, x.accept.val, scratch, keys, base,
       recs, reps, passes)) s
       (((List.range reps).mapM fun _ => runCachedCoreRate x params) >>= Pure.pure)
-      fun v o => (o.1.1 : ℚ) / o.1.2 = medianValue v := by
+      fun v o => decodeEstimate base o.1 = medianValue v := by
     dsimp only [outerRun]
     refine Refines.bind hrep fun v _ a t ⟨⟨ha, hlen, htf, _, hkv, hbnd⟩, hwt⟩ => ?_
     have hks : ∀ i (h : i < (v.map (estimateKey base)).length),
@@ -119,9 +118,9 @@ theorem outerRun_law (x : Instance) (params : SamplerParameters) (w : ℕ) (s : 
       (by rw [hl]; exact hreps) (by rw [hl, htf]; exact hfit)
     rw [hl] at hm
     obtain ⟨hvh, -, -, hres⟩ := framedTriple_iff_realization.mp hm
+    rw [← bind_pure (OracleComp.liftRight (medianKey (keys, recs, reps, passes)))]
     refine Refines.lift_bind hvh (Refines.pure ?_)
     rw [hres]
-    change decodeEstimate base _ = _
     rw [← hlen]
     exact decode_median_keys base v hbnd
   refine ⟨hout.1, ?_⟩

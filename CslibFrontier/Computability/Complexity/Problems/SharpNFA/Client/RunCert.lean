@@ -9,6 +9,7 @@ module
 
 public import CslibFrontier.Computability.Complexity.Problems.SharpNFA.Client.CoreCert
 public import CslibFrontier.Computability.Complexity.Problems.SharpNFA.Client.Outer
+public import CslibFrontier.Computability.Complexity.Problems.SharpNFA.Client.MedianCert
 import CslibFrontier.Tactic.RealizeRand
 
 /-!
@@ -343,4 +344,98 @@ theorem realizes_repStep :
       (fun y _ => coreTime y.1.1 y.1.2.1 + 2) (fun y _ => coreTime y.1.1 y.1.2.1 + 2) :=
   realizes_repStepBranch.congr repStepBranch_eq
 
+/-- The domain of the estimator: the hypotheses of `outerRun_law`, with room for the passes. -/
+def OuterFits (w : ℕ) (y : CoreEnv × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ) (s : Memory.State) :
+    Prop :=
+  ∃ (x : Instance) (params : SamplerParameters) (cols : Bool → ℕ), y.2.1 = x.length ∧
+    y.2.2.1 = x.start.val ∧ y.2.2.2.1 = x.accept.val ∧
+    CoreLayout x params w y.1 cols y.2.2.2.2.1 s.frontier ∧ ColumnsHold x cols s.mem ∧
+    y.1.colF + x.states * x.states ≤ y.2.2.2.2.2.1 ∧
+    y.1.colT + x.states * x.states ≤ y.2.2.2.2.2.1 ∧
+    y.2.2.2.2.2.1 + y.2.2.2.2.2.2.2.2.1 ≤ y.1.live ∧
+    (y.1.beta + 2 * y.1.cap) ^ x.length < y.2.2.2.2.2.2.1 ∧ Fits w (y.2.2.2.2.2.2.1 ^ 5) ∧
+    y.2.2.2.2.2.1 + y.2.2.2.2.2.2.2.2.1 ≤ y.2.2.2.2.2.2.2.1 ∧
+    y.2.2.2.2.2.2.2.1 + 3 * y.2.2.2.2.2.2.2.2.1 ≤ s.frontier ∧
+    y.2.2.2.2.2.2.1 ^ 5 ≤ 2 ^ y.2.2.2.2.2.2.2.2.2 ∧ 0 < y.2.2.2.2.2.2.2.2.1 ∧
+    Fits w (s.frontier + 3 + y.2.2.2.2.2.2.2.2.2 * (3 + 3 * y.2.2.2.2.2.2.2.2.1))
+
+/-- The time budget of the estimator with `reps` repetitions and `passes` radix passes. -/
+def outerTime (c : CoreEnv) (n reps passes : ℕ) : ℕ :=
+  reps * (coreTime c n + 3) + 4 * reps + ((15 * reps + 8) * passes + 1) + passes * (reps + 1)
+
+/-- The states reached by `j ≤ reps` repetitions: the keys of the coupled rates, and word fit. -/
+theorem rep_reached {x : Instance} {params : SamplerParameters} {w : ℕ} {c : CoreEnv}
+    {cols : Bool → ℕ} {scratch keys base : ℕ} {s : Memory.State}
+    (hlay : CoreLayout x params w c cols scratch s.frontier) (hcols : ColumnsHold x cols s.mem)
+    (hwf : Memory.WellFormed w s)
+    (hkF : c.colF + x.states * x.states ≤ keys) (hkT : c.colT + x.states * x.states ≤ keys)
+    (hbase : (c.beta + 2 * c.cap) ^ x.length < base) (hbfit : Fits w (base ^ 5)) {j : ℕ}
+    (hj : keys + j ≤ c.live) {b : ℕ} {t : Memory.State}
+    (hm : (b, t) ∈ (runAt w (randIterate repStep
+      (c, x.length, x.start.val, x.accept.val, scratch, keys, base) j 0) s).support) :
+    ∃ v, RepRel s keys base j v (b, t) ∧ Memory.WellFormed w t := by
+  obtain ⟨v, -, h⟩ := ((repLoop_refines x params w s c cols scratch keys base j hlay hcols hkF
+    hkT hj hbase hbfit).wellFormed hwf).exists_of_mem_support hm
+  exact ⟨v, h⟩
+
+theorem realizes_outerRun :
+    RealizesRand .exact outerRun WordEncoding.encode WordEncoding.encode OuterFits
+      (fun y _ => outerTime y.1 y.2.1 y.2.2.2.2.2.2.2.2.1 y.2.2.2.2.2.2.2.2.2)
+      (fun y _ => outerTime y.1 y.2.1 y.2.2.2.2.2.2.2.2.1 y.2.2.2.2.2.2.2.2.2) := by
+  realize [realizes_repStep, realizes_medianKey]
+  all_goals
+    obtain ⟨c, n, start, accept, scratch, keys, base, recs, reps, passes⟩ := d
+    obtain ⟨x, params, cols, hn, hst, hac, hlay, hcols, hkF, hkT, hkeys, hbase, hbfit, hrecs,
+      hrin, hpass, hreps, hfit⟩ := h
+    dsimp only at *
+    subst hn hst hac
+    have hbpos : 0 < base := Nat.pos_of_ne_zero fun h => by subst h; simp at hbase
+  · intro j hj b t hm
+    obtain ⟨v, ⟨rfl, hlen, htf, hlow, -, -⟩, -⟩ :=
+      rep_reached hlay hcols hmem hkF hkT hbase hbfit (by omega) hm
+    refine ⟨x, params, cols, rfl, rfl, rfl, htf ▸ hlay, fun bb i jj => ?_,
+      by dsimp only; omega, hbase, hbfit⟩
+    have := mul_add_lt_mul i.isLt jj.isLt
+    have g1 := hlay.colF; have g2 := hlay.colT
+    rw [hlow _ (by cases bb <;> omega)]
+    exact hcols bb i jj
+  · intro a t hm
+    obtain ⟨v, ⟨-, hlen, htf, -, hkv, -⟩, -⟩ :=
+      rep_reached hlay hcols hmem hkF hkT hbase hbfit hkeys hm
+    refine ⟨v.map (estimateKey base), by rw [List.length_map, hlen], fun i h => ?_, hrecs,
+      htf ▸ hrin, hreps, htf ▸ hfit⟩
+    rw [List.length_map] at h
+    rw [hkv i (by omega), List.getElem_map, List.getD_eq_getElem?_getD,
+      List.getElem?_eq_getElem h, Option.getD_some]
+  all_goals
+    have hp := pathMax_le_iff (w := w) (K := 4 * reps + ((15 * reps + 8) * passes + 1) +
+        passes * (reps + 1))
+      (p := randIterate repStep (c, x.length, x.start.val, x.accept.val, scratch, keys, base)
+        reps 0) (s := s)
+      (g := fun _ t => memoryCost (medianKey (keys, recs, reps, passes)) t +
+        passes * (reps + 1)) |>.mpr fun a t hm => by
+      obtain ⟨v, ⟨-, hlen, htf, -, hkv, hbnd⟩, hwt⟩ :=
+        rep_reached hlay hcols hmem hkF hkT hbase hbfit hkeys hm
+      have hks : ∀ i (h : i < (v.map (estimateKey base)).length),
+          t.mem (keys + i) = (v.map (estimateKey base))[i] := fun i h => by
+        rw [List.length_map] at h
+        rw [hkv i (by omega), List.getElem_map, List.getD_eq_getElem?_getD,
+          List.getElem?_eq_getElem h, Option.getD_some]
+      have hl : (v.map (estimateKey base)).length = reps := by rw [List.length_map, hlen]
+      have hm := medianKey_spec (passes := passes) (recs := recs) hwt hks (by rw [hl]; omega)
+        (by rw [hl, htf]; exact hrin)
+        (fun k hk => by
+          obtain ⟨o, ho, rfl⟩ := List.mem_map.mp hk
+          exact (estimateKey_lt o hbpos (hbnd o ho)).trans_le hpass)
+        (by rw [hl]; exact hreps) (by
+          rw [hl, htf]
+          refine hfit.of_le ?_
+          have : passes * (2 + 3 * reps) ≤ passes * (3 + 3 * reps) :=
+            Nat.mul_le_mul_left _ (by omega)
+          omega)
+      rw [hl] at hm
+      have hc := (framedTriple_iff_realization.mp hm).2.1
+      omega
+    unfold outerTime
+    nlinarith
 end Cslib.Complexity.SharpNFA.Client
