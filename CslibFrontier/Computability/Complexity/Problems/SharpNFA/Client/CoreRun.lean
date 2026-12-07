@@ -87,6 +87,22 @@ structure CoreEnv where
   /-- The retained tags of one slice. -/
   finish : ℕ
 
+-- Workaround (realize-friction R8): a vector literal instead of a `word_enc_structure`
+-- encoding, so that `realize` can wire calls passing a whole `CoreEnv`.
+/-- Word encoding of `CoreEnv`, its fields in order. -/
+def coreEnvWords : CoreEnv ↪ (Fin 22 → ℕ) where
+  toFun c := ![c.states, c.replicas, c.beta, c.gamma, c.cap, c.colF, c.colT, c.live, c.initCache,
+    c.initMeta, c.initRates, c.cacheA, c.metaA, c.ratesA, c.cacheB, c.metaB, c.ratesB, c.wit,
+    c.stage, c.stageMeta, c.totals, c.finish]
+  inj' a b h := by
+    have h' := congrFun h
+    cases a; cases b
+    simp only [CoreEnv.mk.injEq]
+    exact ⟨h' 0, h' 1, h' 2, h' 3, h' 4, h' 5, h' 6, h' 7, h' 8, h' 9, h' 10, h' 11, h' 12,
+      h' 13, h' 14, h' 15, h' 16, h' 17, h' 18, h' 19, h' 20, h' 21⟩
+
+instance : WordEncoding CoreEnv := ⟨22, coreEnvWords⟩
+
 /-- The copy (cache, metadata, rates) written by layer `d`. -/
 def CoreEnv.newCopy (c : CoreEnv) (d : ℕ) : ℕ × ℕ × ℕ :=
   if d % 2 = 0 then (c.cacheA, c.metaA, c.ratesA) else (c.cacheB, c.metaB, c.ratesB)

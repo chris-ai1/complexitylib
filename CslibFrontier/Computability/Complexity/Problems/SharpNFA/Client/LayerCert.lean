@@ -211,3 +211,91 @@ theorem realizes_layerRun :
       nlinarith
 
 end Cslib.Complexity.SharpNFA.Client
+
+namespace Cslib.Complexity.SharpNFA.Client
+open Cslib.DataStructure Cslib.WordRAM Cslib.WordRAM.Realization
+
+/-! ## One step of the core loop -/
+
+/-- The destinations' environment of a layer reading the banks `(oldMeta, oldRates)` and writing
+the copy `(newCache, newMeta, newRates)`, with the live row of depth `d`. -/
+abbrev CoreEnv.destAt (c : CoreEnv) (d oldMeta oldRates newCache newMeta newRates : ℕ) : DestEnv :=
+  ⟨c.states, c.replicas, c.beta, c.gamma, c.live + c.states * d, c.colF, c.colT, oldMeta,
+    oldRates, c.wit, c.stage, c.stageMeta, c.totals, c.finish, newCache, newMeta, newRates⟩
+
+/-- `coreStep` with the choice of the copies as branches, the form `realize` certifies. -/
+def coreStepBranch : CoreEnv × (ℕ × ℕ × ℕ × ℕ) → Rand (ℕ × ℕ × ℕ × ℕ)
+  | (c, (d, count, tot, ok)) => do
+    let r ← if d = 0 then
+        layerRun ((c.destAt d c.initMeta c.initRates c.cacheA c.metaA c.ratesA, c.initCache,
+          c.cap), (count, tot, ok))
+      else if d % 2 = 0 then
+        layerRun ((c.destAt d c.metaB c.ratesB c.cacheA c.metaA c.ratesA, c.cacheB, c.cap),
+          (count, tot, ok))
+      else
+        layerRun ((c.destAt d c.metaA c.ratesA c.cacheB c.metaB c.ratesB, c.cacheA, c.cap),
+          (count, tot, ok))
+    Pure.pure (d + 1, r.1, r.2.1, r.2.2)
+
+theorem coreStepBranch_eq (x : CoreEnv × (ℕ × ℕ × ℕ × ℕ)) : coreStepBranch x = coreStep x := by
+  obtain ⟨c, d, count, tot, ok⟩ := x
+  simp only [coreStepBranch, coreStep, CoreEnv.dest, CoreEnv.destAt, CoreEnv.oldCopy,
+    CoreEnv.newCopy]
+  rcases Nat.eq_zero_or_pos d with rfl | hd
+  · simp
+  · rcases Nat.mod_two_eq_zero_or_one d with h | h
+    · have h' : (d - 1) % 2 = 1 := by omega
+      simp [hd.ne', h, h']
+    · have h' : (d - 1) % 2 = 0 := by omega
+      simp [hd.ne', h, h']
+
+/-- The domain of a step of the core loop: the layer's, and room for the depth. -/
+def CoreStepFits (w : ℕ) (x : CoreEnv × (ℕ × ℕ × ℕ × ℕ)) (s : Memory.State) : Prop :=
+  Fits w (x.2.1 + 1) ∧ Fits w (x.1.live + x.1.states * x.2.1) ∧
+    LayerFits w ((x.1.dest x.2.1, (x.1.oldCopy x.2.1).1, x.1.cap), x.2.2) s
+
+theorem coreEnv_dest_cases (c : CoreEnv) (d : ℕ) :
+    (d = 0 ∧ c.dest d = c.destAt d c.initMeta c.initRates c.cacheA c.metaA c.ratesA ∧
+        (c.oldCopy d).1 = c.initCache) ∨
+      (d ≠ 0 ∧ d % 2 = 0 ∧ c.dest d = c.destAt d c.metaB c.ratesB c.cacheA c.metaA c.ratesA ∧
+        (c.oldCopy d).1 = c.cacheB) ∨
+      (d ≠ 0 ∧ d % 2 ≠ 0 ∧ c.dest d = c.destAt d c.metaA c.ratesA c.cacheB c.metaB c.ratesB ∧
+        (c.oldCopy d).1 = c.cacheA) := by
+  simp only [CoreEnv.dest, CoreEnv.destAt, CoreEnv.oldCopy, CoreEnv.newCopy]
+  rcases Nat.eq_zero_or_pos d with rfl | hd
+  · simp
+  · rcases Nat.mod_two_eq_zero_or_one d with h | h
+    · have h' : (d - 1) % 2 = 1 := by omega
+      simp [hd.ne', h, h']
+    · have h' : (d - 1) % 2 = 0 := by omega
+      simp [hd.ne', h, h']
+
+theorem layerFits_of_dest {w : ℕ} {c : CoreEnv} {d O : ℕ} {D : DestEnv} {y : ℕ × ℕ × ℕ}
+    {s : Memory.State} (h : LayerFits w ((c.dest d, (c.oldCopy d).1, c.cap), y) s)
+    (hD : c.dest d = D) (hO : (c.oldCopy d).1 = O) : LayerFits w ((D, O, c.cap), y) s :=
+  hD ▸ hO ▸ h
+
+theorem realizes_coreStepBranch :
+    RealizesRand .exact coreStepBranch WordEncoding.encode WordEncoding.encode CoreStepFits
+      (fun x _ => if x.2.2.2.2 = 0 then 0 else layerCost (x.1.dest x.2.1) x.2.2.1)
+      (fun x _ => if x.2.2.2.2 = 0 then 0 else layerCost (x.1.dest x.2.1) x.2.2.1) := by
+  realize [realizes_layerRun]
+  all_goals
+    obtain ⟨hd, hlive, hL⟩ := h
+  all_goals try first | exact hlive | exact fun _ _ _ => hd | omega
+  all_goals try exact Fits.of_le hd (Nat.succ_le_succ (Nat.pos_of_ne_zero hc))
+  all_goals
+    rcases coreEnv_dest_cases d.1 d.2.1 with
+      ⟨h1, h2, h3⟩ | ⟨h1, h1', h2, h3⟩ | ⟨h1, h1', h2, h3⟩ <;>
+    first
+      | (exfalso; contradiction)
+      | (rw [h2]; dsimp only [CoreEnv.destAt]; split_ifs <;> exact le_rfl)
+      | exact layerFits_of_dest (y := d.2.2) hL h2 h3
+
+theorem realizes_coreStep :
+    RealizesRand .exact coreStep WordEncoding.encode WordEncoding.encode CoreStepFits
+      (fun x _ => if x.2.2.2.2 = 0 then 0 else layerCost (x.1.dest x.2.1) x.2.2.1)
+      (fun x _ => if x.2.2.2.2 = 0 then 0 else layerCost (x.1.dest x.2.1) x.2.2.1) :=
+  realizes_coreStepBranch.congr coreStepBranch_eq
+
+end Cslib.Complexity.SharpNFA.Client

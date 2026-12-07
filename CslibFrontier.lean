@@ -6564,6 +6564,7 @@ public import CslibFrontier.Computability.Complexity.CookLevin.Quasilinear.Reduc
 public import CslibFrontier.DataStructure.PriorityQueue.BinaryHeap.Native.Backend
 public import CslibFrontier.Foundations.Geometry.Orthogonal.PairedSpokes
 public import CslibFrontier.DataStructure.Dictionary.CuckooHashing.HashFamily
+public import CslibFrontier.Computability.Complexity.Problems.SharpNFA.Client.DestFull
 public import CslibFrontier.Computability.Complexity.FineGrained.LocalMapCounting
 public import CslibFrontier.Computability.WordRAM.BoundedWordScan
 public import CslibFrontier.Computability.Machines.Turing.MultiTape.Complexity.LogSpace.InputLength
@@ -10395,6 +10396,7 @@ public import CslibFrontier.Crypto.Computational.MLDSA.RejectedCommitmentWrites
 public import CslibFrontier.Foundations.FieldTheory.Finite.HornerCoordinates
 public import CslibFrontier.Computability.Circuit.Boolean.Formula
 public import CslibFrontier.Algorithms.WordRAM.MatrixMultiplication.Schonhage.Pruned.Memory
+public import CslibFrontier.Computability.Complexity.Problems.SharpNFA.Client.LayerCert
 public import CslibFrontier.Computability.Probabilistic.PPT.Cases
 public import CslibFrontier.Crypto.Computational.LWE.Regev
 public import CslibFrontier.Computability.Circuit.Boolean.Sipser.Switching
