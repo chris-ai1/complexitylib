@@ -31,7 +31,8 @@ depths, the form of `runCachedCoreRate_of_live`. The rates of layer `k` are boun
 
 ## Main results
 
-* `coreLoop_refines`: the coupling of the loop over the layers.
+* `coreStep_refines`, `coreLoop_refines`: the coupling of one layer and of the loop over the
+  layers.
 -/
 
 @[expose] public section
@@ -138,34 +139,27 @@ def CoreRel (x : Instance) (s : Memory.State) (c : CoreEnv) (cols : Bool → ℕ
     BankFacts x c.replicas count ((c.beta + 2 * c.cap) ^ k) cols c.live n (c.oldCopy k).1
       (c.oldCopy k).2.1 (c.oldCopy k).2.2 cur.rows t.mem
 
-/-- **The layers.** The loop of `coreStep` over `n` layers is coupled with the fold of
-`sampleCachedLayer` over the depths `0, …, n - 1`. -/
-theorem coreLoop_refines (x : Instance) (params : SamplerParameters) (w : ℕ) (s : Memory.State)
+/-- **One layer of the loop.** Layer `k < n` is coupled with `sampleCachedLayer` at depth `k`. -/
+theorem coreStep_refines (x : Instance) (params : SamplerParameters) (w : ℕ) (s : Memory.State)
     (c : CoreEnv) (cols : Bool → ℕ) (n : ℕ)
     (hL : ∀ d < n, LayerLayout x (c.dest d) cols (c.oldCopy d).1 c.live n d c.cap s.frontier)
     (hβ : params.batchSize = c.beta) (hγ : params.batches = c.gamma)
     (hcap : params.sampleCap = c.cap) (hR : c.replicas = c.gamma * c.beta) (hβpos : 0 < c.beta)
     (hfront : Fits w s.frontier) (hsf : Fits w (x.states + 1))
     (hprod : Fits w ((c.beta + 2 * c.cap) ^ (2 * n))) (hcapf : Fits w (3 * c.cap + 1))
-    (v : Option (SampleBanks (Vector Bool x.states))) (a : ℕ × ℕ × ℕ × ℕ)
-    (h₀ : CoreRel x s c cols n 0 v (a, s)) :
-    Refines w (randIterate coreStep c n a) s
-      (loopSpec (fun d acc => sampleCachedLayer x params acc d) 0 n v)
-      (CoreRel x s c cols n n) := by
+    (k : ℕ) (hk : k < n) (v : Option (SampleBanks (Vector Bool x.states)))
+    (a : ℕ × ℕ × ℕ × ℕ) (t : Memory.State) (hrel : CoreRel x s c cols n k v (a, t)) :
+    Refines w (coreStep (c, a)) t (sampleCachedLayer x params v k) fun v o =>
+      CoreRel x s c cols n (k + 1) v o ∧ (o.1.2.2.2 = 1 → o.1.2.2.1 = a.2.2.1 + o.1.2.1) := by
   obtain ⟨β, γ, cap⟩ := params
   simp only at hβ hγ hcap
   subst hβ hγ hcap
-  have := Refines.iterate (w := w) (body := coreStep) (d := c)
-    (fun d acc => sampleCachedLayer x ⟨c.beta, c.gamma, c.cap⟩ acc d) (CoreRel x s c cols n) n
-    ?_ n 0 v a s (by omega) h₀
-  · rwa [Nat.zero_add] at this
-  intro k hk v a t hrel
   obtain ⟨d, count, tot, ok⟩ := a
   cases v with
   | none =>
     obtain ⟨rfl, rfl, htf, hlow⟩ := hrel
     simp only [sampleCachedLayer_none, coreStep, layerRun, ite_true, pure_bind]
-    exact Refines.pure ⟨rfl, rfl, htf, hlow⟩
+    exact Refines.pure ⟨⟨rfl, rfl, htf, hlow⟩, fun h => absurd h zero_ne_one⟩
   | some cur =>
     obtain ⟨rfl, rfl, rfl, hcnt, htf, hlow, hbank⟩ := hrel
     have hK : 1 ≤ c.beta + 2 * c.cap := by omega
@@ -187,10 +181,12 @@ theorem coreLoop_refines (x : Instance) (params : SamplerParameters) (w : ℕ) (
     | none =>
       obtain ⟨hok, htf', hlow'⟩ := hout
       have g3 := hLd.live_new
-      exact ⟨rfl, hok, htf'.trans htf, fun a ha => (hlow' a (by
-        dsimp only [CoreEnv.dest] at g3 ⊢; omega)).trans (hlow a ha)⟩
+      exact ⟨⟨rfl, hok, htf'.trans htf, fun a ha => (hlow' a (by
+        dsimp only [CoreEnv.dest] at g3 ⊢; omega)).trans (hlow a ha)⟩,
+        fun h => by dsimp only at h; omega⟩
     | some nxt =>
-      obtain ⟨hok, htot', -, hcnt', htf', hrows, hmeta, hrates, htotal, hframe⟩ := hout
+      obtain ⟨hok, htot', hsum, hcnt', htf', hrows, hmeta, hrates, htotal, hframe⟩ := hout
+      refine ⟨?_, fun _ => hsum⟩
       have g1 := hLd.colF_le; have g2 := hLd.colT_le; have g3 := hLd.live_new
       have g4 := hLd.newCache_le; have g5 := hLd.wit_le; have g6 := hLd.stage_le
       have g7 := hLd.finish_lt; have gF := hLd.colF; have gT := hLd.colT
@@ -220,6 +216,26 @@ theorem coreLoop_refines (x : Instance) (params : SamplerParameters) (w : ℕ) (
         refine ⟨r1, r2, r3.trans ?_⟩
         rw [pow_succ]
         exact Nat.mul_le_mul_left _ (by dsimp only [CoreEnv.dest]; omega)
+
+/-- **The layers.** The loop of `coreStep` over `n` layers is coupled with the fold of
+`sampleCachedLayer` over the depths `0, …, n - 1`. -/
+theorem coreLoop_refines (x : Instance) (params : SamplerParameters) (w : ℕ) (s : Memory.State)
+    (c : CoreEnv) (cols : Bool → ℕ) (n : ℕ)
+    (hL : ∀ d < n, LayerLayout x (c.dest d) cols (c.oldCopy d).1 c.live n d c.cap s.frontier)
+    (hβ : params.batchSize = c.beta) (hγ : params.batches = c.gamma)
+    (hcap : params.sampleCap = c.cap) (hR : c.replicas = c.gamma * c.beta) (hβpos : 0 < c.beta)
+    (hfront : Fits w s.frontier) (hsf : Fits w (x.states + 1))
+    (hprod : Fits w ((c.beta + 2 * c.cap) ^ (2 * n))) (hcapf : Fits w (3 * c.cap + 1))
+    (v : Option (SampleBanks (Vector Bool x.states))) (a : ℕ × ℕ × ℕ × ℕ)
+    (h₀ : CoreRel x s c cols n 0 v (a, s)) :
+    Refines w (randIterate coreStep c n a) s
+      (loopSpec (fun d acc => sampleCachedLayer x params acc d) 0 n v)
+      (CoreRel x s c cols n n) := by
+  have := Refines.iterate (w := w) (body := coreStep) (d := c)
+    (fun d acc => sampleCachedLayer x params acc d) (CoreRel x s c cols n) n
+    (fun k hk v a t hrel => coreStep_refines x params w s c cols n hL hβ hγ hcap hR hβpos hfront
+      hsf hprod hcapf k hk v a t hrel |>.mono fun _ _ h => h.1) n 0 v a s (by omega) h₀
+  rwa [Nat.zero_add] at this
 
 /-! ## The core run -/
 

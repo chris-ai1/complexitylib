@@ -61,6 +61,7 @@ structure CoreLayout (x : Instance) (params : SamplerParameters) (w : ℕ) (c : 
   states_fit : Fits w (x.states + 1)
   prod : Fits w ((c.beta + 2 * c.cap) ^ (2 * x.length))
   cap_fit : Fits w (3 * c.cap + 1)
+  wide_fit : Fits w (4 * c.cap + x.length)
 
 /-- One repetition: a core run, and the packed key of its rate written to `keys + k`. -/
 def repStep : (CoreEnv × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ) × ℕ → Rand ℕ
