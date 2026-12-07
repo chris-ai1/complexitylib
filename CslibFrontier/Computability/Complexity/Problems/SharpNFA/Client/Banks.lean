@@ -583,6 +583,11 @@ theorem initBanks_spec (x : Instance) {w R live rates bankMeta cache : ℕ} {s :
       (2 * x.states + 2 * (x.states * R) + 3 * x.states * R) (Set.Ico rates (cache + x.states * R))
       fun r t => r = R ∧ t.frontier = s.frontier ∧
         (∀ i < x.states, t.mem (rates + 2 * i) = 1 ∧ t.mem (rates + 2 * i + 1) = 1) ∧
+        (∀ idx < x.states * R,
+          t.mem (bankMeta + 2 * idx) = (if x.start.val * R ≤ idx ∧ idx < x.start.val * R + R then
+            idx - x.start.val * R else 0) ∧
+          t.mem (bankMeta + 2 * idx + 1) =
+            if x.start.val * R ≤ idx ∧ idx < x.start.val * R + R then 1 else 0) ∧
         decodeBanks x R t.mem cache bankMeta rates = (initialCachedSamples x R).rows := by
   obtain ⟨h1, h2, h3, h4, h5, h6⟩ := h
   dsimp only at h1 h2 h3 h4 h5 h6
@@ -610,11 +615,16 @@ theorem initBanks_spec (x : Instance) {w R live rates bankMeta cache : ℕ} {s :
         hm2.mem_eq_of_not_mem (by omega) (by simp only [Set.mem_Ico]; omega),
         hm2.mem_eq_of_not_mem (by omega) (by simp only [Set.mem_Ico]; omega)]
       exact hr1 i hi
-  refine Memory.FramedTriple.pure ⟨rfl, hf3.trans (hf2.trans hf1), hrates3,
-    decodeBanks_init x hrates3 (fun idx hidx => ?_) fun q hq j => ?_⟩
-  · rw [hm3.mem_eq_of_not_mem (by omega) (by simp only [Set.mem_Ico]; omega),
+  have hmeta3 : ∀ idx < x.states * R,
+      t3.mem (bankMeta + 2 * idx) = (if x.start.val * R ≤ idx ∧ idx < x.start.val * R + R then
+        idx - x.start.val * R else 0) ∧
+      t3.mem (bankMeta + 2 * idx + 1) =
+        if x.start.val * R ≤ idx ∧ idx < x.start.val * R + R then 1 else 0 := fun idx hidx => by
+    rw [hm3.mem_eq_of_not_mem (by omega) (by simp only [Set.mem_Ico]; omega),
       hm3.mem_eq_of_not_mem (by omega) (by simp only [Set.mem_Ico]; omega)]
     exact hr2 idx hidx
+  refine Memory.FramedTriple.pure ⟨rfl, hf3.trans (hf2.trans hf1), hrates3, hmeta3,
+    decodeBanks_init x hrates3 hmeta3 fun q hq j => ?_⟩
   · rw [hr3 q hq j j.isLt, hlive2 j j.isLt]
     have := hlive j
     split_ifs <;> simp_all

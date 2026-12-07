@@ -1084,6 +1084,12 @@ theorem runCachedCoreRate_of_live (x : Instance) (params : SamplerParameters)
     ite_false, SampleBanks.trim, ← Option.getD_map StateSamples.rate]
   rfl
 
+/-- On an empty slice the cached core returns no rate. -/
+theorem runCachedCoreRate_of_not_live (x : Instance) (params : SamplerParameters)
+    (h : x.reachableAtLength x.length x.accept = false) :
+    runCachedCoreRate x params = pure none := by
+  simp [runCachedCoreRate, runCoreRateWith, h]
+
 /-- An aborted cached run draws no further samples. -/
 theorem sampleCachedLayer_none (x : Instance) (params : SamplerParameters) (d : ℕ) :
     sampleCachedLayer x params none d = pure none := by
