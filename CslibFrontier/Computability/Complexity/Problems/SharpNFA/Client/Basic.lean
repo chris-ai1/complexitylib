@@ -182,4 +182,27 @@ theorem firstIndex_predecessor (x : Instance) {cols : Bool → ℕ} {mem : ℕ �
   have hr := hrow i hi
   cases h : row ⟨i, hi⟩ <;> cases x.transition ⟨i, hi⟩ b j <;> simp_all
 
+/-! ## General helpers
+
+The lemmas of this section are not specific to the sampler; they are candidates for
+`CslibFrontier.Computability.WordRAM.Realization`. -/
+
+/-- A loop domain from an invariant of the reached iteration states. -/
+theorem iterationSafe_of_invariant {δ σ : Type} {body : δ × σ → Memory.Prog σ}
+    {safe : ℕ → δ × σ → Memory.State → Prop} {w : ℕ} {d : δ} {n : ℕ} {a : σ} {s : Memory.State}
+    (I : ℕ → σ → Memory.State → Prop) (h₀ : I 0 a s)
+    (hstep : ∀ k < n, ∀ a t, I k a t → safe w (d, a) t ∧
+      I (k + 1) ((Memory.spec 0).clientResult t (body (d, a)))
+        ((Memory.spec 0).clientState t (body (d, a)))) :
+    iterationSafe body safe w d n a s := by
+  suffices ∀ j k a t, k + j = n → I k a t → iterationSafe body safe w d j a t from
+    this n 0 a s (Nat.zero_add n) h₀
+  intro j
+  induction j with
+  | zero => intro _ _ _ _ _; trivial
+  | succ j ih =>
+    intro k a t hk hI
+    obtain ⟨hs, hI'⟩ := hstep k (by omega) a t hI
+    exact ⟨hs, ih (k + 1) _ _ (by omega) hI'⟩
+
 end Cslib.Complexity.SharpNFA.Client
