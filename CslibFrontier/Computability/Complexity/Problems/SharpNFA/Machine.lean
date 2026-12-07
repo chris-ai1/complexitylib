@@ -455,40 +455,22 @@ private theorem length_columnWords (x : Instance) (letter : Bool) :
     (columnWords x letter).length = x.states * x.states := by
   simp [columnWords, List.flatMap_ofFn_prod]
 
-private theorem input_columns (x : Instance) (p t : ℕ) (letter : Bool)
-    (source target : Fin x.states) :
-    let base := if letter then 7 + x.states * x.states else 7
-    (Data.init (countNFAInput x p t) : Data 84).mem (base + x.states * target.val + source.val) =
-      if x.transition source letter target then 1 else 0 := by
-  dsimp only
-  let k := target.val * x.states + source.val
-  have hk : k < x.states * x.states := List.mul_add_lt_sq target.isLt source.isLt
-  have hword (c : Bool) : (columnWords x c).getD k 0 =
-      if x.transition source c target then 1 else 0 :=
-    List.getD_flatMap_ofFn (fun j i => if x.transition i c j then 1 else 0) 0 target source
-  cases letter
-  · have hadd : 7 + x.states * target.val + source.val = (6 + k) + 1 := by
-      dsimp only [k]
-      rw [Nat.mul_comm x.states target.val]
-      omega
-    rw [show (if false then 7 + x.states * x.states else 7) = 7 from rfl, hadd,
-      Data.init_mem_succ, countNFAInput, List.append_assoc,
-      List.getD_append_right _ _ _ _ (by simp)]
-    rw [show 6 + k - [x.states, x.length, x.start.val, x.accept.val, p, t].length = k by simp]
-    rw [List.getD_append _ _ _ _ (by simpa only [length_columnWords] using hk), hword]
-  · have hadd : 7 + x.states * x.states + x.states * target.val + source.val =
-        (6 + x.states * x.states + k) + 1 := by
-      dsimp only [k]
-      rw [Nat.mul_comm x.states target.val]
-      omega
-    rw [show (if true then 7 + x.states * x.states else 7) = 7 + x.states * x.states from rfl,
-      hadd, Data.init_mem_succ, countNFAInput, List.getD_append_right _ _ _ _ (by
-        simp only [List.length_append, List.length_cons, List.length_nil, length_columnWords]
-        omega)]
-    rw [show 6 + x.states * x.states + k -
-      ([x.states, x.length, x.start.val, x.accept.val, p, t] ++ columnWords x false).length = k by
-      simp only [List.length_append, List.length_cons, List.length_nil, length_columnWords]
-      omega, hword]
+private theorem input_columns (x : Instance) (p t : ℕ) (letter : Bool) (q i : Fin x.states) :
+    (Data.init (countNFAInput x p t) : Data 84).mem
+      ((if letter then 7 + x.states * x.states else 7) + x.states * q.val + i.val) =
+      (x.transition i letter q).toNat := by
+  have hk : x.states * q.val + i.val < x.states * x.states :=
+    Nat.mul_add_lt_mul_of_lt_of_lt q.isLt i.isLt
+  have hword : (columnWords x letter).getD (x.states * q.val + i.val) 0 =
+      (x.transition i letter q).toNat := by
+    rw [Nat.mul_comm, columnWords,
+      List.getD_flatMap_ofFn (fun j i => if x.transition i letter j then 1 else 0)]
+    cases x.transition i letter q <;> rfl
+  rw [← hword, Nat.add_assoc, Nat.add_comm]
+  generalize x.states * q.val + i.val = k at hk ⊢
+  cases letter <;>
+    simp [countNFAInput, Nat.add_comm 7, ← Nat.add_assoc, Data.init_mem_succ,
+      List.getD_eq_getElem?_getD, List.getElem?_append, length_columnWords, hk]
 
 private structure Header (x : Instance) (p t : ℕ) (s : Data 84) : Prop where
   states_eq : s.regs m = x.states
@@ -503,36 +485,18 @@ private structure Header (x : Instance) (p t : ℕ) (s : Data 84) : Prop where
 
 private theorem loadInput_spec (x : Instance) (p t w : ℕ)
     (hfit : Fits w (7 + 2 * x.states * x.states)) :
-    let input := Data.init (countNFAInput x p t) (r := 84)
-    ∃ y, ExecWithin w loadInput input y 20 ∧ y.mem = input.mem ∧
+    ∃ y, ExecWithin w loadInput (Data.init (countNFAInput x p t)) y 20 ∧
+      y.mem = (Data.init (countNFAInput x p t) : Data 84).mem ∧
       y.regs zero = 0 ∧ y.regs one = 1 ∧ y.regs two = 2 ∧ Header x p t y := by
-  dsimp only
-  let input := Data.init (countNFAInput x p t) (r := 84)
-  have h1 : Fits w 1 := hfit.of_le (by omega)
-  have h2 : Fits w 2 := hfit.of_le (by omega)
-  have h3 : Fits w 3 := hfit.of_le (by omega)
-  have h4 : Fits w 4 := hfit.of_le (by omega)
-  have h5 : Fits w 5 := hfit.of_le (by omega)
-  have h6 : Fits w 6 := hfit.of_le (by omega)
-  have h7 : Fits w 7 := hfit.of_le (by omega)
-  have hsq : Fits w (x.states * x.states) := hfit.of_le (by nlinarith)
-  have hh : Fits w (7 + x.states * x.states) := hfit.of_le (by nlinarith)
-  have hh' : Fits w (7 + x.states * x.states + x.states * x.states) := by
-    convert hfit using 1
+  have haddr : 7 + x.states * x.states + x.states * x.states = 7 + 2 * x.states * x.states := by
     ring
-  have hwords : input.mem 1 = x.states ∧ input.mem 2 = x.length ∧
-      input.mem 3 = x.start.val ∧ input.mem 4 = x.accept.val ∧
-      input.mem 5 = p ∧ input.mem 6 = t := by simp [input, countNFAInput]
-  obtain ⟨hm, hn, hs, ha, hp, ht⟩ := hwords
+  rw [← haddr] at hfit
   apply WP.exists_execWithin
   unfold loadInput
-  change WP w _ input _
-  wram_exec [hm, hn, hs, ha, hp, ht]
-  · have haddr : 7 + x.states * x.states + x.states * x.states =
-        7 + 2 * x.states * x.states := by ring
-    refine ⟨rfl, ?_, ?_, ?_, ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩⟩ <;>
-      norm_num [Data.set_regs, m, n, startState, acceptState, currentRow, runs, falseColumns,
-        trueColumns, liveTable, zero, one, two, addr, tmp, reg, haddr]
+  wram_exec [Data.init_mem_succ, countNFAInput, List.getD_eq_getElem?_getD, List.cons_append,
+    List.getElem?_cons_zero, List.getElem?_cons_succ, Option.getD_some]
+  refine ⟨rfl, by wram_simp, by wram_simp, by wram_simp, ?_⟩
+  constructor <;> wram_simp [haddr]
 
 private theorem expandedRateMultiplierBound (x : Instance) (params : SamplerParameters)
     (hcap : 0 < params.sampleCap) :
@@ -780,40 +744,25 @@ private theorem makeWitnessPair_spec (x : Instance) (row : Fin x.states → Bool
       (∀ i : Fin x.states, y.mem (output + x.states + i.val) = witnessValue x row true i) ∧
       ∀ a, a < output ∨ output + x.states + x.states ≤ a → y.mem a = s.mem a := by
   have hbit : Fits w 1 := hfit.of_le (by have := x.start.isLt; omega)
-  have hfit' : Fits w (output + x.states) := hfit.of_le (by omega)
   apply WP.exists_execWithin
   unfold makeWitnessPair callWitnessRow
-  wram_exec [hm, hin, hout, hbit, hfit']
+  wram_exec *
   wram_call (witnessRow_predecessors (w := w) x row false) renamed (Fin.castLE_injective _)
-    [hbit, hm, hin, hout, hfit', hrowBefore, hfalseBefore, hrow, hcols.false_read]
-    with y₁ ⟨⟨hf, hm₁⟩, hframe₁⟩
+    [hrow, hcols.false_read] with y₁ ⟨⟨hf, hm₁⟩, hframe₁⟩
   wram_simp at hf hm₁
-  have y₁m : y₁.regs m = x.states := by regs_frame
-  have y₁in : y₁.regs currentRow = input := by regs_frame
-  have y₁out : y₁.regs outputRow = output := by regs_frame
-  have y₁true : y₁.regs trueColumns = s.regs trueColumns := by regs_frame
   have hrow₁ (i : Fin x.states) : y₁.mem (input + i.val) = (row i).toNat :=
     (hm₁ _ (Or.inl (by have := i.isLt; omega))).trans (hrow i)
   have hcol₁ (q i : Fin x.states) :
-      y₁.mem (s.regs trueColumns + x.states * q.val + i.val) = (x.transition i true q).toNat := by
-    have hlt : x.states * q.val + i.val < x.states * x.states := by
-      rw [Nat.mul_comm x.states q.val]
-      exact List.mul_add_lt_sq q.isLt i.isLt
-    exact (hm₁ _ (Or.inl (by omega))).trans (hcols.true_read q i)
-  wram_exec [y₁m, y₁in, y₁out, y₁true, hfit']
+      y₁.mem (s.regs trueColumns + x.states * q.val + i.val) = (x.transition i true q).toNat :=
+    (hm₁ _ (Or.inl (by have := Nat.mul_add_lt_mul_of_lt_of_lt q.isLt i.isLt; omega))).trans
+      (hcols.true_read q i)
+  wram_exec *
   wram_call (witnessRow_predecessors (w := w) x row true) renamed (Fin.castLE_injective _)
-    [hbit, hm, hin, hout, hfit, hrowBefore, htrueBefore, hrow₁, hcol₁]
-    with y₂ ⟨⟨ht, hm₂⟩, hframe₂⟩
+    [hrow₁, hcol₁] with y₂ ⟨⟨ht, hm₂⟩, hframe₂⟩
   wram_simp at ht hm₂
-  have y₂m : y₂.regs m = x.states := by regs_frame
-  have y₂out : y₂.regs outputRow = output + x.states := by regs_frame
-  wram_exec [y₂m, y₂out, hfit]
-  refine ⟨by wram_simp, ?_, ?_, ?_⟩
-  · intro i
-    exact (hm₂ _ (Or.inl (by have := i.isLt; omega))).trans (hf i)
-  · exact ht
-  · intro a ha
-    exact (hm₂ _ (by omega)).trans (hm₁ _ (by omega))
+  wram_exec *
+  exact ⟨by wram_simp, fun i => (hm₂ _ (Or.inl (by have := i.isLt; omega))).trans (hf i), ht,
+    fun a ha => (hm₂ _ (by omega)).trans (hm₁ _ (by omega))⟩
 
 private theorem fillInitialRow_spec (x : Instance) (s : Data 84) (base w : ℕ)
     (hm : s.regs m = x.states) (hstart : s.regs startState = x.start.val)
@@ -825,55 +774,25 @@ private theorem fillInitialRow_spec (x : Instance) (s : Data 84) (base w : ℕ)
   let P (k : ℕ) (u : Data 84) :=
     u.regs m = x.states ∧ u.regs startState = x.start.val ∧ u.regs liveTable = base ∧
     u.regs zero = 0 ∧ u.regs one = 1 ∧
-    (∀ i : Fin x.states, i.val < k → u.mem (base + i.val) = (x.reachableAtLength 0 i).toNat) ∧
-    ∀ a, a < base ∨ base + k ≤ a → u.mem a = s.mem a
+    (∀ i < k, u.mem (base + i) = (decide (i = x.start.val)).toNat) ∧
+    ∀ a, ¬(base ≤ a ∧ a < base + k) → u.mem a = s.mem a
   unfold fillInitialRow
   apply WP.exists_execWithin
   wram_exec [hzero, fits_zero w]
   refine WP.of_spec (ExecWithin.loop_count (N := x.states) (T := 5) P
       (fun _ hu => hu.1) ?_ (by simp [Data.set_regs]) ?_) ?_
   · intro u hu hi
+    generalize hk : u.regs state = k at hu hi ⊢
     obtain ⟨hum, hus, hub, huz, huo, hvalues, hframe⟩ := hu
     apply WP.exists_execWithin
-    have haddr : Fits w (base + u.regs state) := hfit.of_le (by omega)
-    have hnext : Fits w (u.regs state + 1) := hfit.of_le (by omega)
-    have h1 : Fits w 1 := hfit.of_le (by have := x.start.isLt; omega)
-    have hwrite (bit : ℕ) (hbit : bit = (decide (x.start.val = u.regs state)).toNat) :
-        P (u.regs state + 1)
-          (((u.set addr (base + u.regs state)).write (base + u.regs state) bit).set
-            state (u.regs state + 1)) := by
-      refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-      · wram_simp [hum]
-      · wram_simp [hus]
-      · wram_simp [hub]
-      · wram_simp [huz]
-      · wram_simp [huo]
-      · intro i hi'
-        change Function.update u.mem (base + u.regs state) bit (base + i.val) = _
-        by_cases he : i.val = u.regs state
-        · rw [he, Function.update_self, hbit]
-          simp only [Instance.reachableAtLength, Fin.ext_iff, he]
-        · rw [Function.update_of_ne (by omega)]
-          exact hvalues i (by omega)
-      · intro a ha'
-        change Function.update u.mem (base + u.regs state) bit a = s.mem a
-        rw [Function.update_of_ne (by omega)]
-        exact hframe a (by omega)
-    wram_exec [hub, hus, huz, huo, haddr, hnext, h1, fits_zero w]
-    · exact ⟨hwrite _ (by simp [hc.symm]), rfl⟩
-    · exact ⟨hwrite _ (by simp [Ne.symm hc]), rfl⟩
-  · refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-    · wram_simp [hm]
-    · wram_simp [hstart]
-    · wram_simp [hbase]
-    · wram_simp [hzero]
-    · wram_simp [hone]
-    · intro i hi
-      wram_simp at hi
-    · intros
-      rfl
-  · intro y ⟨hy, _⟩
-    exact ⟨by omega, fun i => hy.2.2.2.2.2.1 i i.isLt, hy.2.2.2.2.2.2⟩
+    wram_exec [hub, hus, huz, huo, hk]
+    all_goals
+      refine ⟨⟨hum, hus, hub, huz, huo, prefix_write_step hvalues hframe ?_⟩, rfl⟩
+      simp [hc]
+  · exact ⟨hm, hstart, hbase, hzero, hone, fun i hi => by wram_simp at hi, fun _ _ => rfl⟩
+  · intro y ⟨⟨_, _, _, _, _, hvalues, hframe⟩, _⟩
+    exact ⟨by omega, fun i => (hvalues i i.isLt).trans
+      (by simp [Instance.reachableAtLength, Fin.ext_iff, eq_comm]), fun a ha => hframe a (by omega)⟩
 
 private structure ScratchLayout where
   cache₀ : ℕ
@@ -927,49 +846,22 @@ private structure ScratchAllocated (s : Data 84) (layout : ScratchLayout) : Prop
   live₀_eq : s.regs falseLive = layout.live₀
   live₁_eq : s.regs trueLive = layout.live₁
 
-private theorem ScratchAllocated.transfer {s y : Data 84} {layout : ScratchLayout}
-    (h : ScratchAllocated s layout)
-    (hregs : ∀ i : Fin 84, 36 ≤ i.val → i.val < 50 → y.regs i = s.regs i) :
-    ScratchAllocated y layout := by
-  cases h
-  constructor <;> simp (disch := decide) only [hregs] <;> assumption
+private def machineLayout (x : Instance) (p t : ℕ) : ScratchLayout :=
+  scratchLayout x.states (cubicParameters x p) (keyAddress x + 2 * (8 * t + 1))
 
 private theorem allocateCore_spec (x : Instance) (p t w : ℕ) (s : Data 84)
-    (h : ParametersLoaded x p t s)
-    (hfit : Fits w (scratchLayout x.states (cubicParameters x p)
-      (keyAddress x + 2 * (8 * t + 1))).endAddress) :
+    (h : ParametersLoaded x p t s) (hfit : Fits w (machineLayout x p t).endAddress) :
     ∃ y, ExecWithin w allocateCore s y 34 ∧ y.mem = s.mem ∧
       y.regs replicas = (cubicParameters x p).batchSize * (cubicParameters x p).batches ∧
-      ScratchAllocated y (scratchLayout x.states (cubicParameters x p)
-        (keyAddress x + 2 * (8 * t + 1))) ∧ ParametersLoaded x p t y := by
-  let params := cubicParameters x p
-  let c := params.sampleCap
-  let k := params.batchSize * params.batches
-  let a := keyAddress x + 2 * (8 * t + 1)
-  change Fits w (scratchLayout x.states params a).endAddress at hfit
-  change ∃ y, ExecWithin w allocateCore s y 34 ∧ y.mem = s.mem ∧
-    y.regs replicas = k ∧ ScratchAllocated y (scratchLayout x.states params a) ∧
-    ParametersLoaded x p t y
-  have hc : s.regs cap = params.sampleCap := h.cap_eq
-  have ha : s.regs arena = a := h.arena_eq
-  have hm := h.states_eq
-  have hb : s.regs beta = params.batchSize := h.beta_eq
-  have hg : s.regs gamma = params.batches := h.gamma_eq
-  have hrep : Fits w k := hfit.of_le (by dsimp only [scratchLayout, k]; omega)
-  have hmpos : 1 ≤ x.states := x.start.isLt.pos
-  have hcache : c + c + c ≤ (c + c + c) * x.states := Nat.le_mul_of_pos_right _ hmpos
-  dsimp only [c] at hcache
-  have h1 : Fits w 1 := hfit.of_le (by dsimp only [scratchLayout, k]; omega)
-  have h2 : Fits w 2 := hfit.of_le (by dsimp only [scratchLayout, k]; omega)
+      ScratchAllocated y (machineLayout x p t) ∧ ParametersLoaded x p t y := by
+  have hcache := Nat.le_mul_of_pos_right (3 * (cubicParameters x p).sampleCap) x.start.isLt.pos
+  dsimp only [machineLayout, scratchLayout] at hfit ⊢
   apply WP.exists_execWithin
   unfold allocateCore
-  wram_exec (disch := exact hfit.of_le (by dsimp only [scratchLayout, k]; omega))
-    [hc, ha, hm, hb, hg, hrep, h1, h2, fits_zero w]
-  refine ⟨rfl, rfl, ?_, ?_⟩
-  · constructor <;> wram_simp [scratchLayout]
-  · constructor <;> wram_simp [h.states_eq, h.length_eq, h.start_eq, h.accept_eq,
-      h.false_eq, h.true_eq, h.live_eq, h.beta_eq, h.gamma_eq, h.cap_eq, h.countBits_eq,
-      h.keyWidth_eq, h.keyBase_eq, h.runs_eq, h.keys_eq, h.arena_eq]
+  wram_exec (disch := exact hfit.of_le (by omega))
+    [h.cap_eq, h.arena_eq, h.states_eq, h.beta_eq, h.gamma_eq, fits_zero w]
+  refine ⟨rfl, rfl, ?_, by regs_frame⟩
+  constructor <;> wram_simp
 
 private theorem scratch_fits (x : Instance) (p t w : ℕ)
     (hw : countNFAWordWidth x p t ≤ w) :
@@ -1054,71 +946,27 @@ private theorem writeMembershipRow_spec (s : Data 84) (w count left right output
     u.regs outputRow = output ∧ u.regs zero = 0 ∧ u.regs one = 1 ∧
     (∀ i < k, u.mem (output + i) =
       membershipBit (s.mem (left + i)) (s.mem (right + i))) ∧
-    ∀ a, a < output ∨ output + k ≤ a → u.mem a = s.mem a
+    ∀ a, ¬(output ≤ a ∧ a < output + k) → u.mem a = s.mem a
   unfold writeMembershipRow
   apply WP.exists_execWithin
-  have hleftMax := (le_max_left left right).trans (le_max_left (max left right) output)
-  have hrightMax := (le_max_right left right).trans (le_max_left (max left right) output)
-  have houtMax := le_max_right (max left right) output
   wram_exec [hzero, fits_zero w]
   refine WP.of_spec (ExecWithin.loop_count (N := count) (T := 10) P
       (fun _ hu => hu.1) ?_ (by simp [Data.set_regs]) ?_) ?_
   · intro u hu hi
+    generalize hk : u.regs state = k at hu hi ⊢
     obtain ⟨hum, hul, hur, huo, huz, hu1, hvalues, hframe⟩ := hu
+    have hl : u.mem (left + k) = s.mem (left + k) := hframe _ (by omega)
+    have hr : u.mem (right + k) = s.mem (right + k) := hframe _ (by omega)
+    have hl' := hword₀ k hi
+    have hr' := hword₁ k hi
     apply WP.exists_execWithin
-    have hl : u.mem (left + u.regs state) = s.mem (left + u.regs state) := by
-      apply hframe
-      cases hleftSep <;> omega
-    have hr : u.mem (right + u.regs state) = s.mem (right + u.regs state) := by
-      apply hframe
-      cases hrightSep <;> omega
-    have hv : Fits w (s.mem (left + u.regs state) ||| s.mem (right + u.regs state)) :=
-      Nat.or_lt_two_pow (hword₀ _ hi) (hword₁ _ hi)
-    have hwrite (bit : ℕ)
-        (hb : bit = membershipBit (s.mem (left + u.regs state)) (s.mem (right + u.regs state))) :
-        P (u.regs state + 1)
-          ((((((((u.set addr (left + u.regs state)).set flag (s.mem (left + u.regs state))).set
-            addr (right + u.regs state)).set tmp (s.mem (right + u.regs state))).set flag
-            (s.mem (left + u.regs state) ||| s.mem (right + u.regs state))).set
-            addr (output + u.regs state)).write (output + u.regs state) bit).set
-            state (u.regs state + 1)) := by
-      refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-      · wram_simp [hum]
-      · wram_simp [hul]
-      · wram_simp [hur]
-      · wram_simp [huo]
-      · wram_simp [huz]
-      · wram_simp [hu1]
-      · intro i hi'
-        change Function.update u.mem (output + u.regs state) bit (output + i) = _
-        by_cases he : i = u.regs state
-        · rw [he, Function.update_self, hb]
-        · rw [Function.update_of_ne (by omega)]
-          exact hvalues i (by omega)
-      · intro a ha'
-        change Function.update u.mem (output + u.regs state) bit a = s.mem a
-        rw [Function.update_of_ne (by omega)]
-        exact hframe a (by omega)
-    wram_exec (disch := first | exact hv | exact hfit.of_le (by omega))
-      [hum, hul, hur, huo, huz, hu1, hl, hr, hv, fits_zero w]
-    · have hboth := Nat.or_eq_zero_iff.mp hc
-      exact ⟨hwrite _ (by simp [membershipBit, hboth.1, hboth.2]), rfl⟩
-    · have hsome : s.mem (left + u.regs state) ≠ 0 ∨ s.mem (right + u.regs state) ≠ 0 := by
-        simpa only [Nat.or_eq_zero_iff, not_and_or] using hc
-      exact ⟨hwrite _ (by simp [membershipBit, hsome]), rfl⟩
-  · refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-    · wram_simp [hm]
-    · wram_simp [hleft]
-    · wram_simp [hright]
-    · wram_simp [hout]
-    · wram_simp [hzero]
-    · wram_simp [hone]
-    · intro i hi
-      wram_simp at hi
-    · intros
-      rfl
-  · intro y ⟨hy, _⟩
-    exact ⟨by omega, hy.2.2.2.2.2.2.1, hy.2.2.2.2.2.2.2⟩
+    wram_exec [hum, hul, hur, huo, huz, hu1, hl, hr, hk]
+    all_goals
+      refine ⟨⟨hum, hul, hur, huo, huz, hu1, prefix_write_step hvalues hframe ?_⟩, rfl⟩
+      simp [membershipBit, ← not_and_or, ← Nat.or_eq_zero_iff, hc]
+  · exact ⟨hm, hleft, hright, hout, hzero, hone, fun i hi => by wram_simp at hi, fun _ _ => rfl⟩
+  · intro y ⟨⟨_, _, _, _, _, _, hvalues, hframe⟩, _⟩
+    exact ⟨by omega, hvalues, fun a ha => hframe a (by omega)⟩
 
 private theorem witnessValue_le (x : Instance) (row : Fin x.states → Bool) (b : Bool)
     (i : Fin x.states) : witnessValue x row b i ≤ x.states := by
@@ -1155,46 +1003,27 @@ private theorem makeLiveRow_spec (x : Instance) (d : ℕ) (s : Data 84)
         y.mem (current + x.states + i.val) = (x.reachableAtLength (d + 1) i).toNat) ∧
       ∀ a, (a < current + x.states ∨ current + x.states + x.states ≤ a) →
         (a < scratch ∨ scratch + x.states + x.states ≤ a) → y.mem a = s.mem a := by
-  have hc : Fits w (current + x.states) := hfit.of_le (by omega)
   have hcolsStart : TransitionColumns x ((s.set currentRow current).set outputRow scratch) :=
     ⟨hinput.false_read, hinput.true_read⟩
   apply WP.exists_execWithin
   unfold makeLiveRow
   wram_exec [hcur, hfalse]
-  wram_call (makeWitnessPair_spec x (x.reachableAtLength d))
-    [hm, hcur, hfalse, hfit, hrow, hcolsStart, hfalseBefore, htrueBefore, hspace]
+  wram_call (makeWitnessPair_spec x (x.reachableAtLength d)) [hrow, hcolsStart]
     with y₁ ⟨_, hy₁false, hy₁true, hframe₁⟩
-  have hy₁live : y₁.regs liveRow = current := by regs_frame
-  have hy₁m : y₁.regs m = x.states := by regs_frame
-  have hy₁f : y₁.regs falseLive = scratch := by regs_frame
-  have hy₁t : y₁.regs trueLive = scratch + x.states := by regs_frame
-  have hy₁zero : y₁.regs zero = 0 := by regs_frame
-  have hy₁one : y₁.regs one = 1 := by regs_frame
-  have hy₁depth : y₁.regs depth = d := by regs_frame
-  have hmax : max (max scratch (scratch + x.states)) (current + x.states) =
-      scratch + x.states := by
-    rw [max_eq_right (show scratch ≤ scratch + x.states by omega), max_eq_left (by omega)]
   have hw (i : ℕ) (hi : i < x.states) :
       Fits w (y₁.mem (scratch + i)) ∧ Fits w (y₁.mem (scratch + x.states + i)) := by
     rw [hy₁false ⟨i, hi⟩, hy₁true ⟨i, hi⟩]
     exact ⟨hfit.of_le ((witnessValue_le ..).trans (by omega)),
       hfit.of_le ((witnessValue_le ..).trans (by omega))⟩
-  wram_exec [hy₁f, hy₁t, hy₁live, hy₁m, hc]
+  wram_exec *
   wram_call (writeMembershipRow_spec (count := x.states) (left := scratch)
       (right := scratch + x.states) (output := current + x.states))
-    [hy₁m, hy₁zero, hy₁one, hmax, hfit, hw, hspace] with y₂ ⟨hvalues, hframe₂⟩
-  · have hy₂out : y₂.regs outputRow = current + x.states := by regs_frame
-    have hy₂depth : y₂.regs depth = d := by regs_frame
-    have hy₂one : y₂.regs one = 1 := by regs_frame
-    wram_exec [hy₂out, hy₂depth, hy₂one, hdfit]
-    refine ⟨by unfold liveRowSteps; omega, by wram_simp, by wram_simp, ?_, ?_⟩
-    · intro i
-      apply (hvalues i.val i.isLt).trans
-      change membershipBit (y₁.mem (scratch + i.val))
-        (y₁.mem (scratch + x.states + i.val)) = _
-      rw [hy₁false i, hy₁true i, membershipBit_witnesses]
-    · intro a ha hs
-      exact (hframe₂ a ha).trans (hframe₁ a hs)
+    [hw] with y₂ ⟨hvalues, hframe₂⟩
+  wram_exec *
+  exact ⟨by unfold liveRowSteps; omega, by wram_simp, by wram_simp,
+    fun i => (hvalues i.val i.isLt).trans
+      (by wram_simp [hy₁false i, hy₁true i, membershipBit_witnesses]),
+    fun a ha hs => (hframe₂ a ha).trans (hframe₁ a hs)⟩
 
 private theorem TransitionColumns.frame {x : Instance} {s y : Data 84}
     {table : ℕ} (h : TransitionColumns x s)
@@ -1203,43 +1032,14 @@ private theorem TransitionColumns.frame {x : Instance} {s y : Data 84}
     (hf : s.regs falseColumns + x.states * x.states ≤ table)
     (ht : s.regs trueColumns + x.states * x.states ≤ table)
     (hmem : ∀ a < table, y.mem a = s.mem a) :
-    TransitionColumns x y := by
-  have ha (q i : Fin x.states) : x.states * q.val + i.val < x.states * x.states := by
-    rw [Nat.mul_comm x.states q.val]
-    exact List.mul_add_lt_sq q.isLt i.isLt
-  constructor
-  · intro q i
-    rw [hfalse, hmem _ (by have := ha q i; omega)]
-    exact h.false_read q i
-  · intro q i
-    rw [htrue, hmem _ (by have := ha q i; omega)]
-    exact h.true_read q i
+    TransitionColumns x y :=
+  have ha (q i : Fin x.states) : x.states * q.val + i.val < x.states * x.states :=
+    Nat.mul_add_lt_mul_of_lt_of_lt q.isLt i.isLt
+  ⟨fun q i => by rw [hfalse, hmem _ (by have := ha q i; omega)]; exact h.false_read q i,
+    fun q i => by rw [htrue, hmem _ (by have := ha q i; omega)]; exact h.true_read q i⟩
 
 private def liveTableSteps (x : Instance) : ℕ :=
   (7 * x.states + 3) + 2 + x.length * (liveRowSteps x + 2) + 2
-
-private theorem prepareLiveTable_preserves {i : Fin 84} (hlo : 20 ≤ i.val)
-    (hhi : i.val < 50 ∨ 78 ≤ i.val) :
-    prepareLiveTable.Preserves i := by
-  have hwitness : callWitnessRow.Preserves i := by
-    unfold callWitnessRow
-    apply Code.preserves_rename_of_forall_ne
-    intro j h
-    have hj := j.isLt
-    have he := congrArg Fin.val h
-    change j.val = i.val at he
-    omega
-  simp only [prepareLiveTable, fillInitialRow, makeLiveRow, makeWitnessPair, writeMembershipRow,
-    Code.Preserves, Op.dest, Op.bin, hwitness, true_and]
-  repeat' apply And.intro
-  all_goals
-    intro he
-    first
-    | contradiction
-    | have hai := congrArg Fin.val (Option.some.inj he)
-      norm_num [reg, state, addr, depth, liveRow, currentRow, outputRow, arg0, arg1, arg9,
-        arg10, arg11, sampleEnd, flag, tmp] at hai
-      omega
 
 private theorem prepareLiveTable_spec (x : Instance) (s : Data 84) (w table scratch : ℕ)
     (hm : s.regs m = x.states) (hn : s.regs n = x.length)
@@ -1254,102 +1054,46 @@ private theorem prepareLiveTable_spec (x : Instance) (s : Data 84) (w table scra
     ∃ y, ExecWithin w prepareLiveTable s y (liveTableSteps x) ∧ TransitionColumns x y ∧
       ∀ d ≤ x.length, ∀ i : Fin x.states,
         y.mem (table + d * x.states + i.val) = (x.reachableAtLength d i).toNat := by
-  have htable : Fits w (table + x.states) := hfit.of_le (by
-    rw [Nat.add_mul, one_mul] at hspace
-    omega)
-  have keep (i : Fin 84) (lo : 20 ≤ i.val) (hi : i.val < 50) :
-      prepareLiveTable.Preserves i := prepareLiveTable_preserves lo (Or.inl hi)
+  have hlast := Nat.add_one_mul x.length x.states
   let P (d : ℕ) (u : Data 84) :=
-    (∀ i, prepareLiveTable.Preserves i → u.regs i = s.regs i) ∧
-    u.regs liveRow = table + d * x.states ∧ TransitionColumns x u ∧
+    (u.regs m = x.states ∧ u.regs n = x.length ∧ u.regs falseLive = scratch ∧
+      u.regs trueLive = scratch + x.states ∧ u.regs zero = 0 ∧ u.regs one = 1) ∧
+    u.regs falseColumns = s.regs falseColumns ∧ u.regs trueColumns = s.regs trueColumns ∧
+    u.regs liveRow = table + d * x.states ∧ (∀ a < table, u.mem a = s.mem a) ∧
     ∀ k ≤ d, ∀ i : Fin x.states,
       u.mem (table + k * x.states + i.val) = (x.reachableAtLength k i).toNat
   apply WP.exists_execWithin
   unfold prepareLiveTable
-  wram_call (fillInitialRow_spec x s table w hm hstart hbase hzero hone htable)
+  wram_call (fillInitialRow_spec x s table w hm hstart hbase hzero hone (by fits))
     with y₀ ⟨hrow₀, hframe₀⟩
-  have hframe (i : Fin 84) (hi : prepareLiveTable.Preserves i) :
-      y₀.regs i = s.regs i := by
-    -- Every register preserved by the complete setup is preserved by the initial row loop.
-    exact (by assumption : ExecWithin w fillInitialRow s y₀ (7 * x.states + 3)).regs_eq hi.1
-  have hy₀base : y₀.regs liveTable = table := by regs_frame
-  have hy₀zero : y₀.regs zero = 0 := by regs_frame
-  have hy₀n : y₀.regs n = x.length := by regs_frame
-  wram_exec [hy₀base, hy₀zero, fits_zero w]
+  wram_exec *
   refine WP.of_spec (ExecWithin.loop_count (N := x.length) (T := liveRowSteps x) P
-      (fun _ hu => (hu.1 n (keep n (by decide) (by decide))).trans hn)
-      ?_ (by wram_simp [Nat.zero_le]) ?_) ?_
+      (fun _ hu => hu.1.2.1) ?_ (by wram_simp [Nat.zero_le]) ?_) ?_
   · intro u hu hi
-    obtain ⟨hregs, hcur, huCols, huRows⟩ := hu
-    let d := u.regs depth
-    let current := table + d * x.states
-    have huSpace : current + x.states + x.states ≤ scratch := by
-      have hh := Nat.mul_le_mul_right x.states (show d + 2 ≤ x.length + 1 by omega)
-      simp only [Nat.add_mul, Nat.two_mul, one_mul, d] at hh
-      simp only [Nat.add_mul, one_mul] at hspace
-      dsimp only [current, d]
-      omega
-    have huF : u.regs falseColumns + x.states * x.states ≤ scratch := by
-      rw [hregs falseColumns (keep falseColumns (by decide) (by decide))]
-      omega
-    have huT : u.regs trueColumns + x.states * x.states ≤ scratch := by
-      rw [hregs trueColumns (keep trueColumns (by decide) (by decide))]
-      omega
-    have hm' := (hregs m (keep m (by decide) (by decide))).trans hm
-    have hf' := (hregs falseLive (keep falseLive (by decide) (by decide))).trans hf
-    have ht' := (hregs trueLive (keep trueLive (by decide) (by decide))).trans ht
-    have hz' := (hregs zero (keep zero (by decide) (by decide))).trans hzero
-    have ho' := (hregs one (keep one (by decide) (by decide))).trans hone
+    generalize hd : u.regs depth = d at hu hi ⊢
+    obtain ⟨⟨hum, hun, huf, hut, huz, huo⟩, huF, huT, hcur, hlow, hrows⟩ := hu
+    have hnext := Nat.add_one_mul d x.states
+    have hle := Nat.mul_le_mul_right x.states (show d + 1 ≤ x.length from hi)
     obtain ⟨y, hy, hyCur, hyDepth, hyRow, hyMem⟩ :=
-      makeLiveRow_spec x d u w current scratch hm' rfl hcur hf' ht' hz' ho'
-        (huRows d le_rfl) huCols huF huT huSpace hfit (hnfit.of_le (by omega))
-    have hnewCur : current + x.states = table + (d + 1) * x.states := by
-      rw [Nat.add_mul, one_mul, ← Nat.add_assoc]
-    have frame (i : Fin 84) (hi : prepareLiveTable.Preserves i) :
-        y.regs i = u.regs i := by
-      exact hy.regs_eq hi.2.2.2
-    refine ⟨y, hy, ⟨fun i hi => (frame i hi).trans (hregs i hi), hyCur.trans hnewCur,
-      ?_, ?_⟩, hyDepth⟩
-    · have hFalse := keep falseColumns (by decide) (by decide)
-      have hTrue := keep trueColumns (by decide) (by decide)
-      refine huCols.frame (table := table) (frame falseColumns hFalse) (frame trueColumns hTrue)
-        (by rwa [hregs falseColumns hFalse]) (by rwa [hregs trueColumns hTrue]) ?_
-      intro a ha
-      exact hyMem _ (Or.inl (by dsimp only [current]; omega)) (Or.inl (by omega))
-    · intro k hk i
-      by_cases he : k = d + 1
-      · rw [he, ← hnewCur]
-        exact hyRow i
-      · have hk' : k ≤ d := by omega
-        have hle := Nat.mul_le_mul_right x.states hk'
-        have hi' := i.isLt
-        have hprev : table + k * x.states + i.val < current + x.states := by
-          dsimp only [current]
-          omega
-        exact (hyMem _ (Or.inl hprev) (Or.inl (by omega))).trans (huRows k hk' i)
-  · refine ⟨?_, ?_, ?_, ?_⟩
-    · intro i hi
-      have hd : i ≠ depth := fun h => hi.2.1 (congrArg some h.symm)
-      have hl : i ≠ liveRow := fun h => hi.2.2.1 (congrArg some h.symm)
-      simpa only [Data.set_regs, Function.update_of_ne hd, Function.update_of_ne hl]
-        using hframe i hi
-    · wram_simp [Nat.zero_mul, Nat.add_zero]
-    · exact hinput.frame (table := table)
-        (hframe falseColumns (keep falseColumns (by decide) (by decide)))
-        (hframe trueColumns (keep trueColumns (by decide) (by decide)))
-        hfalseBefore htrueBefore (fun a ha => hframe₀ a (Or.inl ha))
-    · intro d hd i
-      have he : d = 0 := by wram_simp at hd; omega
-      subst d
-      simpa only [Nat.zero_mul, Nat.add_zero, Data.set_mem] using hrow₀ i
-  · rintro y ⟨⟨_, _, hc, hvalues⟩, _⟩
-    refine ⟨?_, hc, hvalues⟩
-    unfold liveTableSteps
-    wram_simp
-    omega
-
-private def machineLayout (x : Instance) (p t : ℕ) : ScratchLayout :=
-  scratchLayout x.states (cubicParameters x p) (keyAddress x + 2 * (8 * t + 1))
+      makeLiveRow_spec x d u w (table + d * x.states) scratch hum hd hcur huf hut huz huo
+        (hrows d le_rfl) (hinput.frame huF huT hfalseBefore htrueBefore hlow)
+        (by omega) (by omega) (by omega) hfit (hnfit.of_le hi)
+    refine ⟨y, hy, ⟨by regs_frame, by regs_frame, by regs_frame, by omega,
+      fun a ha => (hyMem a (Or.inl (by omega)) (Or.inl (by omega))).trans (hlow a ha),
+      fun k hk i => ?_⟩, hyDepth⟩
+    obtain hk | rfl := Nat.lt_succ_iff_lt_or_eq.mp (Nat.lt_succ_of_le hk)
+    · have := Nat.mul_le_mul_right x.states (show k + 1 ≤ d + 1 from hk)
+      have := Nat.add_one_mul k x.states
+      exact (hyMem _ (Or.inl (by omega)) (Or.inl (by omega))).trans (hrows k (by omega) i)
+    · rw [hnext, ← Nat.add_assoc]
+      exact hyRow i
+  · refine ⟨by regs_frame, by regs_frame, by regs_frame, by wram_simp [Nat.zero_mul],
+      fun a ha => hframe₀ a (Or.inl ha), fun d hd i => ?_⟩
+    obtain rfl : d = 0 := by wram_simp at hd; omega
+    simpa only [Nat.zero_mul, Nat.add_zero, Data.set_mem] using hrow₀ i
+  · rintro y ⟨⟨_, hF, hT, _, hlow, hrows⟩, _⟩
+    exact ⟨by unfold liveTableSteps; wram_simp; omega,
+      hinput.frame hF hT hfalseBefore htrueBefore hlow, hrows⟩
 
 private theorem scratch_after_live (x : Instance) (p t : ℕ) :
     keyAddress x ≤ (machineLayout x p t).live₀ := by
@@ -1359,24 +1103,16 @@ private theorem scratch_after_live (x : Instance) (p t : ℕ) :
 private theorem input_stateCount_fits {x : Instance} {p t w : ℕ}
     (hw : countNFAWordWidth x p t ≤ w) :
     Fits w (7 + 2 * x.states * x.states) :=
-  (scratch_fits x p t w hw).of_le (by
-    have hh := scratch_after_live x p t
-    change 7 + 2 * x.states * x.states ≤ (machineLayout x p t).endAddress
-    dsimp only [machineLayout, scratchLayout, keyAddress] at hh ⊢
-    omega)
+  (scratch_fits x p t w hw).of_le (by dsimp only [scratchLayout, keyAddress]; omega)
+
+private theorem keyAddress_fits {x : Instance} {p t w : ℕ} (hw : countNFAWordWidth x p t ≤ w) :
+    Fits w (keyAddress x) :=
+  (scratch_fits x p t w hw).of_le (by dsimp only [scratchLayout]; omega)
 
 private theorem input_lengthParameter_fits {x : Instance} {p t w : ℕ}
-    (hw : countNFAWordWidth x p t ≤ w) : Fits w x.length := by
-  apply smallValue_fits _ _ _ _ _ hw
-  let scale := p + t + x.length + x.states + (cubicParameters x p).sampleCap +
-    rateMultiplierBound x (cubicParameters x p) + estimateKeyWidth x (cubicParameters x p) + 1
-  change x.length ≤ 128 * scale ^ 3
-  have hs : 1 ≤ scale := by dsimp [scale]; omega
-  calc
-    _ ≤ scale := by dsimp [scale]; omega
-    _ ≤ scale ^ 3 := by
-      simpa only [pow_one] using Nat.pow_le_pow_right hs (by decide : 1 ≤ 3)
-    _ ≤ _ := Nat.le_mul_of_pos_left _ (by decide)
+    (hw : countNFAWordWidth x p t ≤ w) : Fits w x.length :=
+  smallValue_fits _ _ _ _ _ hw <| (le_trans (by omega) (Nat.le_self_pow (by decide) _)).trans
+    (Nat.le_mul_of_pos_left _ (by decide))
 
 private def preprocessingSteps (x : Instance) (p : ℕ) : ℕ :=
   20 + (parameterSteps x p + (34 + liveTableSteps x))
@@ -1391,53 +1127,23 @@ private theorem prepareMachine_spec (x : Instance) (p t w : ℕ)
       TransitionColumns x y ∧
       ∀ d ≤ x.length, ∀ i : Fin x.states,
         y.mem (y.regs liveTable + d * x.states + i.val) = (x.reachableAtLength d i).toNat := by
-  let input := Data.init (countNFAInput x p t) (r := 84)
-  let table := 7 + 2 * x.states * x.states
-  let layout := machineLayout x p t
+  have hsq := Nat.mul_assoc 2 x.states x.states
+  have hfit := scratch_fits x p t w hw
   obtain ⟨s₁, h₁, hm₁, hz₁, ho₁, ht₁, hheader⟩ :=
     loadInput_spec x p t w (input_stateCount_fits hw)
   obtain ⟨s₂, h₂, hm₂, hloaded⟩ := setParameters_spec x p t w s₁ hw hheader hz₁ ho₁ ht₁
-  have hfit : Fits w layout.endAddress := scratch_fits x p t w hw
-  obtain ⟨s₃, h₃, hm₃, hrep, halloc, hloaded'⟩ := allocateCore_spec x p t w s₂ hloaded hfit
-  have hin : s₃.mem = input.mem := hm₃.trans (hm₂.trans hm₁)
-  have hcolumns : TransitionColumns x s₃ := by
-    constructor
-    · intro q i
-      rw [hloaded'.false_eq, hin]
-      have h := input_columns x p t false i q
-      cases hb : x.transition i false q <;> simpa [input, hb] using h
-    · intro q i
-      rw [hloaded'.true_eq, hin]
-      have h := input_columns x p t true i q
-      cases hb : x.transition i true q <;> simpa [input, hb] using h
-  have hfalse : s₃.regs falseColumns + x.states * x.states ≤ table := by
-    rw [hloaded'.false_eq]
-    dsimp only [table]
-    nlinarith
-  have htrue : s₃.regs trueColumns + x.states * x.states ≤ table := by
-    rw [hloaded'.true_eq]
-    dsimp only [table]
-    nlinarith
-  have hspace : table + (x.length + 1) * x.states ≤ layout.live₀ := scratch_after_live x p t
-  have hscratch : s₃.regs trueLive = layout.live₀ + x.states := halloc.live₁_eq
-  have hscratchFit : Fits w (layout.live₀ + x.states + x.states) := hfit
-  obtain ⟨y, h₄, hcols', hlive⟩ := prepareLiveTable_spec x s₃ w table layout.live₀
-    hloaded'.states_eq hloaded'.length_eq hloaded'.start_eq hloaded'.live_eq
-    halloc.live₀_eq hscratch hloaded'.zero_eq hloaded'.one_eq hcolumns
-    hfalse htrue hspace hscratchFit (input_lengthParameter_fits hw)
-  have frame (i : Fin 84) (lo : 20 ≤ i.val) (hi : i.val < 50 ∨ 78 ≤ i.val) :
-      y.regs i = s₃.regs i :=
-    h₄.regs_eq (prepareLiveTable_preserves lo hi)
-  have hp : ParametersLoaded x p t y := by
-    cases hloaded'
-    constructor <;> rwa [frame _ (by decide) (by decide)]
-  have ha : ScratchAllocated y layout :=
-    halloc.transfer fun i hlo hhi => frame i (by omega) (Or.inl hhi)
-  refine ⟨y, h₁.seq (h₂.seq (h₃.seq h₄)), hp, ha, ?_, hcols', ?_⟩
-  · rw [frame _ (by decide) (by decide)]
-    exact hrep
-  · rw [hp.live_eq]
-    exact hlive
+  obtain ⟨s₃, h₃, hm₃, hrep, halloc, hp⟩ := allocateCore_spec x p t w s₂ hloaded hfit
+  have hin := hm₃.trans (hm₂.trans hm₁)
+  obtain ⟨y, h₄, hcols, hlive⟩ := prepareLiveTable_spec x s₃ w _ (machineLayout x p t).live₀
+    hp.states_eq hp.length_eq hp.start_eq hp.live_eq halloc.live₀_eq halloc.live₁_eq
+    hp.zero_eq hp.one_eq
+    ⟨fun q i => by rw [hp.false_eq, hin]; exact input_columns x p t false q i,
+      fun q i => by rw [hp.true_eq, hin]; exact input_columns x p t true q i⟩
+    (by rw [hp.false_eq]; omega) (by rw [hp.true_eq]; omega) (scratch_after_live x p t) hfit
+    (input_lengthParameter_fits hw)
+  have hp' : ParametersLoaded x p t y := by regs_frame
+  exact ⟨y, h₁.seq (h₂.seq (h₃.seq h₄)), hp', by regs_frame, by regs_frame, hcols,
+    hp'.live_eq ▸ hlive⟩
 
 private theorem preprocessingSteps_le (x : Instance) (p : ℕ) (hn : 0 < x.length) :
     preprocessingSteps x p + 7 ≤ 320 * (cubicParameters x p).sampleCap * x.states ^ 2 := by
@@ -1455,36 +1161,14 @@ private theorem preprocessingSteps_le (x : Instance) (p : ℕ) (hn : 0 < x.lengt
       _ ≤ 32 * params.batchSize := Nat.le_mul_of_pos_left _ (by decide)
       _ ≤ 32 * params.batchSize * params.batches := Nat.le_mul_of_pos_right _ hg
       _ ≤ _ := Nat.le_mul_of_pos_right _ (by omega)
-  have hc : 1 ≤ c := hn.trans_le hnc
   have hm : 1 ≤ x.states := x.start.isLt.pos
-  have hm2 : x.states ≤ x.states ^ 2 := by
-    rw [pow_two]
-    exact Nat.le_mul_of_pos_right _ hm
-  have hm2pos : 1 ≤ x.states ^ 2 := hm.trans hm2
-  have hstep : liveRowSteps x + 2 ≤ 92 * x.states ^ 2 := by
-    unfold liveRowSteps
-    have he : 2 * (x.states * (12 * x.states + 12) + 10) + 12 * x.states + 10 + 2 =
-        24 * x.states ^ 2 + 36 * x.states + 32 := by ring
-    rw [he]
-    omega
-  have hl := Nat.mul_le_mul_right (x.states ^ 2) hnc
-  have hmc : x.states ^ 2 ≤ c * x.states ^ 2 := Nat.le_mul_of_pos_left _ hc
-  have hcm : c ≤ c * x.states ^ 2 := Nat.le_mul_of_pos_right _ hm2pos
-  have hz : x.states ≤ c * x.states ^ 2 := hm2.trans hmc
-  have h1 : 1 ≤ c * x.states ^ 2 := hm2pos.trans hmc
   have hparams := parameterSteps_le x p hn
   change 20 + (parameterSteps x p + (34 + liveTableSteps x)) + 7 ≤ 320 * c * x.states ^ 2
-  rw [Nat.mul_assoc]
-  unfold liveTableSteps
-  calc
-    _ ≤ 20 + (135 * c + (34 + (7 * x.states + 3 + 2 +
-        x.length * (92 * x.states ^ 2) + 2))) + 7 := by
-      exact Nat.add_le_add_right
-        (Nat.add_le_add_left (Nat.add_le_add hparams (Nat.add_le_add_left
-          (Nat.add_le_add_right (Nat.add_le_add_left (Nat.mul_le_mul_left _ hstep) _) _) _)) _) _
-    _ ≤ _ := by
-      rw [show x.length * (92 * x.states ^ 2) = 92 * (x.length * x.states ^ 2) by ring]
-      omega
+  unfold liveTableSteps liveRowSteps
+  have h₁ := Nat.mul_le_mul_right (x.states * x.states) hnc
+  have h₂ := Nat.mul_le_mul_left c (Nat.mul_le_mul hm hm)
+  have h₃ := Nat.mul_le_mul_left (c * x.states) hm
+  nlinarith
 
 private theorem countNFACode_empty_spec (x : Instance) (p t w : ℕ)
     (hw : countNFAWordWidth x p t ≤ w) (hzero : acceptedWordCount x = 0) :
@@ -1505,10 +1189,7 @@ private theorem countNFACode_empty_spec (x : Instance) (p t w : ℕ)
     rw [Nat.add_mul, one_mul]
     have := x.accept.isLt
     omega
-  have hkeys : Fits w (keyAddress x) :=
-    (scratch_fits x p t w hw).of_le ((scratch_after_live x p t).trans
-      (Nat.le_add_right _ _ |>.trans (Nat.le_add_right _ _)))
-  wram_exec (disch := exact hkeys.of_le (by omega))
+  wram_exec (disch := exact (keyAddress_fits hw).of_le (by omega))
     [hy.states_eq, hy.length_eq, hy.accept_eq, hy.zero_eq, hz]
   wram_simp [Nat.add_comm]
 
@@ -2387,145 +2068,65 @@ private theorem stageDestination_law (s : Data 84) (w states copies : ℕ) (p : 
 private def readCacheRow (states base index : ℕ) (s : Data 84) : Fin states → Bool :=
   fun i => decide (s.mem (base + index * states + i.val) ≠ 0)
 
-private structure CopiedBank (s y : Data 84) (count : ℕ) : Prop where
-  sample_eq : y.regs sample = s.regs sample + count
-  stored_eq : y.regs newCount = s.regs newCount + count
-  total_eq : y.regs total = s.regs total + count
-  rows : ∀ i < count, ∀ j : Fin (s.regs m),
-    y.mem (s.regs newCache + (s.regs newCount + i) * s.regs m + j.val) =
-      (readCacheRow (s.regs m) (s.regs witnesses) (s.mem (s.regs sample + i)) s j).toNat
-  frame : ∀ a, a < s.regs newCache + s.regs newCount * s.regs m ∨
-    s.regs newCache + (s.regs newCount + count) * s.regs m ≤ a → y.mem a = s.mem a
-
-private theorem copyFinishedBank_spec (s : Data 84) (w count : ℕ)
+private theorem copyFinishPass_spec (s : Data 84) (w states witness cache begin base count : ℕ)
+    (hm : s.regs m = states) (hwitness : s.regs witnesses = witness)
+    (hcache : s.regs newCache = cache) (hbegin : s.regs newCount = begin)
+    (hbase : s.regs finishSamples = base) (hcursor : s.regs arg9 = base + count)
     (hzero : s.regs zero = 0) (hone : s.regs one = 1)
-    (hend : s.regs finishEnd = s.regs sample + count)
-    (hwitness : ∀ i < count, Fits w
-      (s.regs witnesses + (s.mem (s.regs sample + i) + 1) * s.regs m))
-    (hfields : ∀ i < count, ∀ j < s.regs m, Fits w
-      (s.mem (s.regs witnesses + s.mem (s.regs sample + i) * s.regs m + j)))
-    (hout : Fits w (s.regs newCache + (s.regs newCount + count) * s.regs m))
-    (hnew : Fits w (s.regs newCount + count)) (htotal : Fits w (s.regs total + count))
-    (hendFit : Fits w (s.regs sample + count))
-    (hsep : s.regs newCache + (s.regs newCount + count) * s.regs m ≤ s.regs witnesses)
-    (hsample : s.regs newCache + (s.regs newCount + count) * s.regs m ≤ s.regs sample) :
-    ∃ y, ExecWithin w copyFinishedBank s y (count * (12 * s.regs m + 14) + 2) ∧
-      CopiedBank s y count := by
-  let base := s.regs sample
-  let states := s.regs m
-  let witness := s.regs witnesses
-  let begin := s.regs newCount
-  let cache := s.regs newCache
-  let start := cache + begin * states
-  let stop := cache + (begin + count) * states
-  change Fits w stop at hout
-  change stop ≤ witness at hsep
-  change stop ≤ base at hsample
-  let ref (i : ℕ) := s.mem (base + i)
+    (hrefs : ∀ i < count, Fits w (witness + (s.mem (base + i) + 1) * states))
+    (hfields : ∀ i < count, ∀ j < states,
+      Fits w (s.mem (witness + s.mem (base + i) * states + j)))
+    (hnew : Fits w (begin + count)) (htotal : Fits w (s.regs total + count))
+    (hendFit : Fits w (base + count))
+    (hsep : cache + (begin + count) * states ≤ witness)
+    (hsample : cache + (begin + count) * states ≤ base) :
+    ∃ y, ExecWithin w copyFinishPass s y (count * (12 * states + 14) + 5) ∧
+      y.regs bankStart = begin ∧ y.regs newCount = begin + count ∧
+      y.regs total = s.regs total + count ∧
+      (∀ i < count, ∀ j < states, y.mem (cache + (begin + i) * states + j) =
+        (decide (s.mem (witness + s.mem (base + i) * states + j) ≠ 0)).toNat) ∧
+      ∀ a, a < cache + begin * states ∨ cache + (begin + count) * states ≤ a →
+        y.mem a = s.mem a := by
+  let u := ((s.set sample base).set finishEnd (base + count)).set bankStart begin
   let P (k : ℕ) (y : Data 84) :=
-    (∀ i, copyRetainedSample.Preserves i → y.regs i = s.regs i) ∧ CopiedBank s y (k - base)
-  have step (y : Data 84) (hy : P (y.regs sample) y) (hi : y.regs sample < base + count) :
-      ∃ z, ExecWithin w copyRetainedSample y z (12 * states + 12) ∧
-        P (y.regs sample + 1) z ∧ z.regs sample = y.regs sample + 1 := by
-    obtain ⟨yr, h⟩ := hy
-    let j := y.regs sample - base
-    have hj : j < count := by
-      have hh := h.sample_eq
-      change y.regs sample = base + j at hh
-      omega
-    have hyS : y.regs sample = base + j := h.sample_eq
-    have hyC : y.regs newCount = begin + j := h.stored_eq
-    have hyM : y.regs m = states := yr m (by decide)
-    have hyW : y.regs witnesses = witness := yr witnesses (by decide)
-    have hyCache : y.regs newCache = cache := yr newCache (by decide)
-    have part_le_total : cache + (begin + j + 1) * states ≤ stop := by
-      apply Nat.add_le_add_left
-      apply Nat.mul_le_mul_right
-      omega
-    have hcur : cache + (begin + j) * states ≤ stop := by
-      apply le_trans _ part_le_total
-      exact Nat.add_le_add_left (Nat.mul_le_mul_right states (Nat.le_succ _)) _
-    have hframe (a : ℕ) (ha : stop ≤ a) : y.mem a = s.mem a :=
-      h.frame a (Or.inr (hcur.trans ha))
-    have hr : y.mem (y.regs sample) = ref j := by
-      rw [hyS, hframe _ (hsample.trans (Nat.le_add_right ..))]
-    have hW : Fits w (witness + ref j * states + states) := by
-      simpa only [ref, states, witness, Nat.add_mul, Nat.one_mul, Nat.add_assoc]
-        using hwitness j hj
-    have hO : Fits w (cache + (begin + j) * states + states) := hout.of_le (by
-      simpa only [Nat.add_mul, Nat.one_mul, Nat.add_assoc] using part_le_total)
-    have hmax : Fits w
-        (max (witness + ref j * states) (cache + (begin + j) * states) + states) := by
-      rcases le_total (witness + ref j * states) (cache + (begin + j) * states) with h | h
-      · simpa only [max_eq_right h] using hO
-      · simpa only [max_eq_left h] using hW
-    have hsep' : cache + (begin + j) * states + states ≤ witness + ref j * states := by
-      calc
-        _ ≤ stop := by simpa only [Nat.add_mul, one_mul, Nat.add_assoc] using part_le_total
-        _ ≤ witness + ref j * states := hsep.trans (Nat.le_add_right ..)
-    have hn' : Fits w (begin + j + 1) := hnew.of_le (by omega)
-    have ht' : Fits w (y.regs total + 1) := htotal.of_le (by
-      have hh := h.total_eq
-      change y.regs total = s.regs total + j at hh
-      omega)
-    have hs' : Fits w (y.regs sample + 1) := hendFit.of_le (by omega)
+    (∀ i, copyRetainedSample.Preserves i → y.regs i = u.regs i) ∧ ∃ j, k = base + j ∧
+      y.regs newCount = begin + j ∧ y.regs total = s.regs total + j ∧
+      (∀ i < j, ∀ q < states, y.mem (cache + (begin + i) * states + q) =
+        (decide (s.mem (witness + s.mem (base + i) * states + q) ≠ 0)).toNat) ∧
+      ∀ a, a < cache + begin * states ∨ cache + (begin + j) * states ≤ a → y.mem a = s.mem a
+  apply WP.exists_execWithin
+  unfold copyFinishPass copyFinishedBank
+  wram_exec [hbase, hcursor, hbegin]
+  refine WP.of_spec (ExecWithin.loop_count (N := base + count) (T := 12 * states + 12) P
+    (fun _ hy => hy.1 finishEnd (by decide)) ?_ (Nat.le_add_right ..)
+    ⟨fun _ _ => rfl, 0, rfl, hbegin, rfl, fun _ hi => absurd hi (Nat.not_lt_zero _),
+      fun _ _ => rfl⟩) ?_
+  · intro y ⟨hregs, j, hk, hC, hT, hrows, hframe⟩ hi
+    have h₀ : begin * states ≤ (begin + j) * states := Nat.mul_le_mul_right _ (by omega)
+    have h₁ : (begin + (j + 1)) * states = (begin + j) * states + states := Nat.succ_mul ..
+    have h₂ : (begin + (j + 1)) * states ≤ (begin + count) * states :=
+      Nat.mul_le_mul_right _ (by omega)
+    have h₃ : (s.mem (base + j) + 1) * states = s.mem (base + j) * states + states :=
+      Nat.succ_mul ..
+    have hW := hrefs j (by omega)
     obtain ⟨z, he, zC, zT, zS, zr, zf⟩ := copyRetainedSample_spec y w states witness cache
-      (begin + j) (ref j) hyM hyW hyCache hyC hr
-      ((yr zero (by decide)).trans hzero) ((yr one (by decide)).trans hone) hmax
-      (fun a ha => by
-        rw [hframe _ (by have := hsep; omega)]
-        exact hfields j hj a ha)
-      (Or.inr hsep') hn' ht' hs'
-    have hnext : y.regs sample + 1 - base = j + 1 := by omega
-    refine ⟨z, he, ⟨fun i hpres => (he.regs_eq hpres).trans (yr i hpres), ?_⟩, zS⟩
-    rw [hnext]
-    have hnextRow : cache + (begin + j) * states + states =
-        cache + (begin + (j + 1)) * states := by ring
-    have hstraight (i : ℕ) (hi : i < j) : cache + (begin + i + 1) * states ≤
-        cache + (begin + j) * states := by
-      exact Nat.add_le_add_left (Nat.mul_le_mul_right _ (by omega)) _
-    refine ⟨by omega, by omega, ?_, ?_, ?_⟩
-    · have hT := h.total_eq
-      change y.regs total = s.regs total + j at hT
-      omega
-    · intro k hk a
-      change z.mem (cache + (begin + k) * states + a.val) =
-        (readCacheRow states witness (ref k) s a).toNat
-      by_cases hkj : k = j
-      · subst k
-        rw [zr a.val a.isLt, readCacheRow, hframe _ (by have := hsep; omega)]
-      · have hk' : k < j := by omega
-        have hle := hstraight k hk'
-        have hlt : cache + (begin + k) * states + a.val < cache + (begin + j) * states := by
-          have ha := a.isLt
-          rw [Nat.add_mul, one_mul] at hle
-          change a.val < states at ha
-          omega
-        rw [zf _ (Or.inl hlt)]
-        exact h.rows k hk' a
-    · intro a ha
-      change a < start ∨ cache + (begin + (j + 1)) * states ≤ a at ha
-      have hLower : start ≤ cache + (begin + j) * states :=
-        Nat.add_le_add_left (Nat.mul_le_mul_right _ (Nat.le_add_right _ _)) _
-      rw [zf a (by omega)]
-      apply h.frame a
-      change a < start ∨ cache + (begin + j) * states ≤ a
-      have hh : (begin + j) * states ≤ (begin + (j + 1)) * states :=
-        Nat.mul_le_mul_right states (by omega)
-      omega
-  obtain ⟨y, he, h, _⟩ := ExecWithin.loop_count (N := base + count) P
-    (fun z hz => (hz.1 finishEnd (by decide)).trans hend) step
-    (x := s) (by exact Nat.le_add_right ..) (by
-      change (∀ i, copyRetainedSample.Preserves i → s.regs i = s.regs i) ∧
-        CopiedBank s s (base - base)
-      rw [Nat.sub_self]
-      exact ⟨fun _ _ => rfl, by simp, by simp, by simp, by omega, fun _ _ => rfl⟩)
-  have he' : ExecWithin w copyFinishedBank s y (count * (12 * states + 14) + 2) := by
-    change ExecWithin w _ _ _ (count * (12 * states + 12 + 2) + 2)
-    simpa only [copyFinishedBank, show s.regs sample = base from rfl, Nat.add_sub_cancel_left]
-      using he
-  have hh : CopiedBank s y (base + count - base) := h.2
-  exact ⟨y, he', by simpa only [Nat.add_sub_cancel_left] using hh⟩
+      (begin + j) (s.mem (base + j)) ((hregs m (by decide)).trans hm)
+      ((hregs witnesses (by decide)).trans hwitness) ((hregs newCache (by decide)).trans hcache)
+      hC (by rw [hk]; exact hframe _ (by omega)) ((hregs zero (by decide)).trans hzero)
+      ((hregs one (by decide)).trans hone) (hW.of_le (by omega))
+      (fun q hq => by rw [hframe _ (by omega)]; exact hfields j (by omega) q hq)
+      (Or.inr (by omega)) (by fits) (by fits) (by fits)
+    refine ⟨z, he, ⟨fun i hp => (he.regs_eq hp).trans (hregs i hp), j + 1, by omega, zC,
+      by omega, fun i hi q hq => ?_, fun a ha => (zf a (by omega)).trans (hframe a (by omega))⟩,
+      zS⟩
+    obtain hi | rfl := Nat.lt_succ_iff_lt_or_eq.mp hi
+    · have h₄ := Nat.mul_le_mul_right states (show begin + i + 1 ≤ begin + j by omega)
+      rw [Nat.succ_mul] at h₄
+      exact (zf _ (Or.inl (by omega))).trans (hrows i hi q hq)
+    · rw [zr q hq, hframe _ (by omega)]
+  · intro y ⟨⟨hregs, j, hj, hC, hT, hrows, hframe⟩, _⟩
+    obtain rfl : j = count := by omega
+    exact ⟨by wram_simp [Nat.add_assoc]; omega, hregs bankStart (by decide), hC, hT, hrows, hframe⟩
 
 private theorem loadStagedBank_spec (s : Data 84) (w input : ℕ) (refs : List ℕ)
     (prior next : Rate)
@@ -2541,138 +2142,43 @@ private theorem loadStagedBank_spec (s : Data 84) (w input : ℕ) (refs : List �
       u.regs arg2 = prior.num ∧ u.regs arg3 = prior.den ∧ u.regs arg10 = 1 ∧
       u.regs arg11 = input ∧ u.regs arg12 = input + refs.length ∧
       u.regs arg9 = s.regs finishSamples := by
-  let r := s.regs replica
-  let addr := stageRecordAddress s r
-  have h₀ : Fits w (r + r) := hframe.of_le (by unfold stageRecordAddress at *; omega)
-  have h₁ : Fits w addr := hframe.of_le (Nat.le_succ _)
-  simp only [stageRecordAddress] at hptr hlen hframe
+  unfold stageRecordAddress at hptr hlen hframe
   unfold loadStagedBank
-  wram_exec [h₀, h₁, hone, hptr, hlen, hframe, hstop, hpriorNum, hpriorDen, hnextNum, hnextDen]
+  wram_exec [hone, hptr, hlen, hpriorNum, hpriorDen, hnextNum, hnextDen]
   exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
-private theorem thinStagedBank_law (s : Data 84) (w input : ℕ) (prior next : Rate)
-    (refs : List ℕ)
-    (hone : s.regs one = 1) (hpriorNum : s.regs priorNum = prior.num)
-    (hpriorDen : s.regs priorDen = prior.den) (hnextNum : s.regs nextNum = next.num)
-    (hnextDen : s.regs nextDen = next.den)
-    (hptr : s.mem (stageRecordAddress s (s.regs replica)) = input)
-    (hlen : s.mem (stageRecordAddress s (s.regs replica) + 1) = refs.length)
-    (hrefs : Block.HoldsList input refs s.mem)
-    (hframe : Fits w (stageRecordAddress s (s.regs replica) + 1))
-    (hstop : Fits w (input + refs.length))
-    (hroom : Fits w (s.regs finishSamples + refs.length))
-    (hsep : input + refs.length ≤ s.regs finishSamples)
-    (hn : Fits w (next.num * prior.den)) (hd : Fits w (prior.num * next.den)) :
-    ExecRandLaw w thinStagedBank s (fun y =>
-      s.regs finishSamples ≤ y.regs arg9 ∧
-      y.regs arg9 ≤ s.regs finishSamples + refs.length ∧
-      Modifies (Block.mk (s.regs finishSamples) refs.length).footprint s.mem y.mem)
-      (15 * refs.length + 15) refs.length
-      (openedOutput arg9 (s.regs finishSamples)) (thinDistribution next prior refs []) := by
-  obtain ⟨u, hload, humem, hu0, hu1, hu2, hu3, hu10, hu11, hu12, hu9⟩ :=
-    loadStagedBank_spec s w input refs prior next hone hpriorNum hpriorDen hnextNum hnextDen
-      hptr hlen hframe hstop
-  let small : Data 13 := u.comap (Fin.castLE (by decide))
-  have hs : ExecRandLaw w thinSlice small (fun y =>
-      s.regs finishSamples ≤ y.regs 9 ∧
-      y.regs 9 ≤ s.regs finishSamples + refs.length ∧
-      Modifies (Block.mk (s.regs finishSamples) refs.length).footprint small.mem y.mem)
-      (15 * refs.length + 2) refs.length (openedOutput 9 (s.regs finishSamples))
-      (thinDistribution next prior refs []) := by
-    simpa only [List.length_nil, Nat.add_zero] using
-      thinSlice_law_from next prior refs [] small hu0 hu1 hu2 hu3 hu10 hu11 hu12
-        (by
-          simp only [List.length_nil, Nat.add_zero]
-          exact hu9)
-        (by exact humem.symm ▸ hrefs)
-        (fun i => Fin.elim0 i) hstop (by simpa only [List.length_nil, Nat.add_zero] using hroom)
-        (Or.inl (by simpa only [List.length_nil, Nat.add_zero] using hsep)) hn hd
-  have hr := hs.rename (x' := u) (Fin.castLE_injective (by decide : 13 ≤ 84))
-  have hp := hr.mono (Q := fun y =>
-      s.regs finishSamples ≤ y.regs arg9 ∧ y.regs arg9 ≤ s.regs finishSamples + refs.length ∧
-      Modifies (Block.mk (s.regs finishSamples) refs.length).footprint s.mem y.mem)
-    (fun y ⟨v, ⟨hlo, hhi, hf⟩, hy⟩ => by
-      subst y
-      have hv : (v.extend (Fin.castLE (by decide : 13 ≤ 84)) u).regs arg9 = v.regs 9 :=
-        Data.extend_regs_of_eq (Fin.castLE_injective _) v u 9 arg9 rfl
-      exact ⟨by rwa [hv], by rwa [hv], by simpa only [Data.extend_mem, small, Data.comap_mem, humem]
-        using hf⟩) le_rfl le_rfl
-  have hobs := hp.congr_observation (openedOutput arg9 (s.regs finishSamples)) (by
-    intro y _
-    rfl)
-  exact (ExecRandLaw.seq_det hload hobs).mono (fun _ h => h) (by omega) le_rfl
+private theorem thinDistribution_empty_eq (next prior : Rate) (refs : List ℕ) :
+    thinDistribution next prior refs [] =
+      ProbComp.eval (normalize next.value (refs.map fun i => (i, prior.value))) := by
+  simp only [thinDistribution, normalize_commonPrior, ProbComp.eval_map, List.nil_append]
+  exact PMF.map_id _
 
 private theorem thinDistribution_sublist (p q : Rate) (refs : List ℕ) {kept : List ℕ}
     (h : kept ∈ (thinDistribution p q refs []).support) : kept.Sublist refs := by
-  have hmap (μ : PMF (List ℕ)) : μ.map (fun xs => xs) = μ := PMF.map_id μ
-  have hn :
-      kept ∈ (ProbComp.eval (normalize p.value (refs.map fun i => (i, q.value)))).support := by
-    simpa only [thinDistribution, normalize_commonPrior, ProbComp.eval_map, List.nil_append, hmap]
-      using h
-  have hm : (refs.map fun i => Prod.fst (i, q.value)) = refs := List.map_id refs
-  simpa only [List.map_map, Function.comp_def, hm] using normalize_sublist _ _ hn
-
-private def copyFinishStart (s : Data 84) : Data 84 :=
-  ((s.set sample (s.regs finishSamples)).set finishEnd (s.regs arg9)).set
-    bankStart (s.regs newCount)
-
-private theorem copyFinishPass_spec (s : Data 84) (w count : ℕ)
-    (hzero : s.regs zero = 0) (hone : s.regs one = 1)
-    (hcursor : s.regs arg9 = s.regs finishSamples + count)
-    (hwitness : ∀ i < count, Fits w
-      (s.regs witnesses + (s.mem (s.regs finishSamples + i) + 1) * s.regs m))
-    (hfields : ∀ i < count, ∀ j < s.regs m, Fits w
-      (s.mem (s.regs witnesses + s.mem (s.regs finishSamples + i) * s.regs m + j)))
-    (hout : Fits w (s.regs newCache + (s.regs newCount + count) * s.regs m))
-    (hnew : Fits w (s.regs newCount + count)) (htotal : Fits w (s.regs total + count))
-    (hendFit : Fits w (s.regs finishSamples + count))
-    (hsep : s.regs newCache + (s.regs newCount + count) * s.regs m ≤ s.regs witnesses)
-    (hsample : s.regs newCache + (s.regs newCount + count) * s.regs m ≤ s.regs finishSamples) :
-    ∃ y, ExecWithin w copyFinishPass s y (count * (12 * s.regs m + 14) + 5) ∧
-      CopiedBank (copyFinishStart s) y count ∧ y.regs bankStart = s.regs newCount := by
-  let u := copyFinishStart s
-  obtain ⟨y, he, hp⟩ := copyFinishedBank_spec u w count hzero hone hcursor hwitness hfields
-    hout hnew htotal hendFit hsep hsample
-  have he' : ExecWithin w copyFinishedBank u y (count * (12 * s.regs m + 14) + 2) := he
-  have hstart : y.regs bankStart = s.regs newCount :=
-    (he'.regs_eq (by decide : copyFinishedBank.Preserves bankStart)).trans rfl
-  unfold copyFinishPass
-  apply WP.exists_execWithin
-  wram_exec []
-  wram_call (show ∃ v, ExecWithin w copyFinishedBank u v _ ∧ CopiedBank u v count ∧
-      v.regs bankStart = s.regs newCount from ⟨y, he', hp, hstart⟩) with out hout'
-  exact ⟨by omega, hout'⟩
+  rw [thinDistribution_empty_eq] at h
+  simpa [Function.comp_def] using normalize_sublist _ _ h
 
 private def finishedRecordAddress (s : Data 84) : ℕ :=
   s.regs newMeta + 2 * (s.regs dest * s.regs replicas + s.regs replica)
 
-private theorem saveFinishedBank_spec (s : Data 84) (w begin count : ℕ)
+private theorem saveFinishedBank_spec (s : Data 84) (w begin count address : ℕ)
+    (haddress : finishedRecordAddress s = address)
     (hstart : s.regs bankStart = begin) (hcount : s.regs newCount = begin + count)
-    (hone : s.regs one = 1) (hcntFit : Fits w (begin + count))
-    (hm : Fits w (finishedRecordAddress s + 1))
+    (hone : s.regs one = 1) (hcountFit : Fits w (begin + count)) (hfit : Fits w (address + 1))
     (hr : Fits w (s.regs replica + 1)) :
     ∃ y, ExecWithin w saveFinishedBank s y 9 ∧ y.regs replica = s.regs replica + 1 ∧
-      y.regs total = s.regs total ∧ y.regs newCount = s.regs newCount ∧
-      y.mem = Function.update (Function.update s.mem (finishedRecordAddress s) begin)
-        (finishedRecordAddress s + 1) count := by
-  let slot := s.regs dest * s.regs replicas + s.regs replica
-  let addr := finishedRecordAddress s
-  have eqd : slot + slot = 2 * slot := by omega
-  have he : s.regs newMeta + 2 * slot = addr := rfl
-  have ha : Fits w (s.regs dest * s.regs replicas) := hm.of_le (by
-    change _ ≤ s.regs newMeta + 2 * slot + 1
-    dsimp only [slot]
-    omega)
-  have hb : Fits w slot := hm.of_le (by change _ ≤ s.regs newMeta + 2 * slot + 1; omega)
-  have hc : Fits w (2 * slot) := hm.of_le (by change _ ≤ s.regs newMeta + 2 * slot + 1; omega)
-  have ht : Fits w addr := hm.of_le (Nat.le_succ _)
-  have hsub : begin + count - begin = count := Nat.add_sub_cancel_left ..
-  have hcountFit : Fits w count := hcntFit.of_le (Nat.le_add_left _ _)
+      y.mem = Function.update (Function.update s.mem address begin) (address + 1) count := by
+  subst haddress
+  unfold finishedRecordAddress at hfit ⊢
   unfold saveFinishedBank
-  wram_exec [ha, ← show slot = s.regs dest * s.regs replicas + s.regs replica from rfl, hb,
-    eqd, hc, he, ht, hm, hone, hstart, hcount, hsub, hcountFit, hr]
-  refine ⟨rfl, ?_, ?_, rfl⟩
-  all_goals wram_simp
+  wram_exec [hone, hstart, hcount, ← two_mul]
+  exact ⟨rfl, rfl⟩
+
+private theorem updateBankCells {mem out : ℕ → ℕ} {a num den : ℕ}
+    (h : out = Function.update (Function.update mem a num) (a + 1) den) :
+    out a = num ∧ out (a + 1) = den ∧ ∀ j, j ≠ a → j ≠ a + 1 → out j = mem j := by
+  subst h
+  simp +contextual
 
 private def finishedBankAt (states cache address : ℕ) (s : Data 84) : List (Fin states → Bool) :=
   List.ofFn fun i : Fin (s.mem (address + 1)) =>
@@ -2694,55 +2200,37 @@ private theorem finishedBankAt_congr {states cache addr : ℕ} {s y : Data 84}
       y.mem (cache + (s.mem addr + i) * states + j.val) =
         s.mem (cache + (s.mem addr + i) * states + j.val)) :
     finishedBankAt states cache addr y = finishedBankAt states cache addr s := by
-  apply finishedBankAt_eq hPtr
-  · simpa only [finishedBankAt, List.length_ofFn] using hLen
-  · intro i hi
-    simp only [finishedBankAt, List.length_ofFn] at hi
-    simp only [finishedBankAt, List.getElem_ofFn]
-    funext j
-    simp only [readCacheRow, hRow i hi j]
+  unfold finishedBankAt
+  rw [hPtr, hLen]
+  exact congrArg List.ofFn (funext fun i => funext fun j => by
+    simp only [readCacheRow, hRow i i.isLt j])
 
-private structure FinishReplicaPost (s y : Data 84) (budget : ℕ) : Prop where
+private structure FinishReplicaPost (s y : Data 84) (states cache base address budget : ℕ) : Prop
+    where
   replica_eq : y.regs replica = s.regs replica + 1
   stored_lo : s.regs newCount ≤ y.regs newCount
   stored_hi : y.regs newCount ≤ s.regs newCount + budget
   total_eq : y.regs total = s.regs total + (y.regs newCount - s.regs newCount)
-  pointer_eq : y.mem (finishedRecordAddress s) = s.regs newCount
-  size_eq : y.mem (finishedRecordAddress s + 1) = y.regs newCount - s.regs newCount
-  bits : ∀ i < y.regs newCount - s.regs newCount, ∀ j < s.regs m,
-    y.mem (s.regs newCache + (s.regs newCount + i) * s.regs m + j) ≤ 1
+  pointer_eq : y.mem address = s.regs newCount
+  size_eq : y.mem (address + 1) = y.regs newCount - s.regs newCount
+  bits : ∀ i < y.regs newCount - s.regs newCount, ∀ j < states,
+    y.mem (cache + (s.regs newCount + i) * states + j) ≤ 1
   frame : ∀ a,
-    (a < s.regs newCache + s.regs newCount * s.regs m ∨
-      s.regs newCache + y.regs newCount * s.regs m ≤ a) →
-    (a < s.regs finishSamples ∨ s.regs finishSamples + budget ≤ a) →
-    a ≠ finishedRecordAddress s → a ≠ finishedRecordAddress s + 1 → y.mem a = s.mem a
+    (a < cache + s.regs newCount * states ∨ cache + y.regs newCount * states ≤ a) →
+    (a < base ∨ base + budget ≤ a) → a ≠ address → a ≠ address + 1 → y.mem a = s.mem a
 
-private theorem thinStagedBank_preserves {i : Fin 84} (hi : 20 ≤ i.val)
-    (hmeta : i ≠ metaAddr) : thinStagedBank.Preserves i := by
-  have ht : callThinSlice.Preserves i := by
-    unfold callThinSlice
-    apply Code.preserves_rename_of_forall_ne
-    intro j he
-    have hv := congrArg Fin.val he
-    change j.val = i.val at hv
-    have := j.isLt
-    omega
-  simp only [thinStagedBank, loadStagedBank, Code.Preserves, Op.dest, Op.bin, ht, and_true]
-  repeat' apply And.intro
-  all_goals
-    intro he
-    first
-    | exact hmeta (Option.some.inj he).symm
-    | have hv := congrArg Fin.val (Option.some.inj he)
-      norm_num [reg, arg0, arg1, arg2, arg3, arg9, arg10, arg11, arg12] at hv
-      omega
+private theorem thinStagedBank_preserves {i : Fin 84} (hi : 20 ≤ i.val ∧ i ≠ metaAddr) :
+    thinStagedBank.Preserves i := by
+  simp only [thinStagedBank, loadStagedBank, callThinSlice, Code.Preserves, Op.dest, Op.bin,
+    Code.preserves_rename_castLE thinSlice _ (show 13 ≤ i.val by omega), and_true]
+  revert i
+  decide
 
-private def outputCacheEnd (s : Data 84) (extra : ℕ) : ℕ :=
-  s.regs newCache + (s.regs newCount + extra) * s.regs m
-
-private theorem finishReplicaPass_law (s : Data 84) (w input refEnd states : ℕ)
-    (hm : s.regs m = states)
-    (prior next : Rate) (refs : List ℕ)
+private theorem finishReplicaPass_law (s : Data 84)
+    (w input refEnd states witness cache base address : ℕ) (prior next : Rate) (refs : List ℕ)
+    (hm : s.regs m = states) (hwitness : s.regs witnesses = witness)
+    (hcache : s.regs newCache = cache) (hbase : s.regs finishSamples = base)
+    (haddress : finishedRecordAddress s = address)
     (hzero : s.regs zero = 0) (hone : s.regs one = 1)
     (hpriorNum : s.regs priorNum = prior.num) (hpriorDen : s.regs priorDen = prior.den)
     (hnextNum : s.regs nextNum = next.num) (hnextDen : s.regs nextDen = next.den)
@@ -2750,235 +2238,118 @@ private theorem finishReplicaPass_law (s : Data 84) (w input refEnd states : ℕ
     (hlen : s.mem (stageRecordAddress s (s.regs replica) + 1) = refs.length)
     (hrefs : Block.HoldsList input refs s.mem)
     (hframe : Fits w (stageRecordAddress s (s.regs replica) + 1))
-    (hstop : Fits w (input + refs.length))
-    (hroom : Fits w (s.regs finishSamples + refs.length))
-    (hsep : input + refs.length ≤ s.regs finishSamples)
+    (hroom : Fits w (base + refs.length)) (hsep : input + refs.length ≤ base)
     (hn : Fits w (next.num * prior.den)) (hd : Fits w (prior.num * next.den))
-    (hRef : ∀ ref ∈ refs, ref < refEnd)
-    (hRefBound : Fits w (s.regs witnesses + refEnd * s.regs m))
-    (hRefBefore : s.regs witnesses + refEnd * s.regs m ≤ s.regs finishSamples)
+    (hRef : ∀ ref ∈ refs, ref < refEnd) (hRefBefore : witness + refEnd * states ≤ base)
     (hBounded : s.Bounded w)
-    (hOutFit : Fits w (outputCacheEnd s refs.length))
-    (hBelowWitness : outputCacheEnd s refs.length ≤ s.regs witnesses)
-    (hBelowMeta : outputCacheEnd s refs.length ≤ finishedRecordAddress s)
+    (hBelowWitness : cache + (s.regs newCount + refs.length) * states ≤ witness)
+    (hBelowMeta : cache + (s.regs newCount + refs.length) * states ≤ address)
     (hNewFit : Fits w (s.regs newCount + refs.length))
     (hTotalFit : Fits w (s.regs total + refs.length))
-    (hRecord : Fits w (finishedRecordAddress s + 1))
-    (hReplica : Fits w (s.regs replica + 1)) :
-    ExecRandLaw w finishReplicaPass s (fun y => FinishReplicaPost s y refs.length)
-      ((12 * states + 29) * refs.length + 31) refs.length
-      (finishedBankAt (states) (s.regs newCache) (finishedRecordAddress s))
+    (hRecord : Fits w (address + 1)) (hReplica : Fits w (s.regs replica + 1)) :
+    ExecRandLaw w finishReplicaPass s (FinishReplicaPost s · states cache base address refs.length)
+      ((12 * states + 29) * refs.length + 31) refs.length (finishedBankAt states cache address)
       ((thinDistribution next prior refs []).map fun kept =>
-        kept.map fun ref => readCacheRow (states) (s.regs witnesses) ref s) := by
-  subst states
-  let base := s.regs finishSamples
-  let states := s.regs m
-  let witness := s.regs witnesses
-  let begin := s.regs newCount
-  let cache := s.regs newCache
-  let address := finishedRecordAddress s
-  let record (ref : ℕ) := readCacheRow states witness ref s
-  let decode := finishedBankAt states cache address
-  have hthin := thinStagedBank_law s w input prior next refs hone hpriorNum hpriorDen
-    hnextNum hnextDen
-    hptr hlen hrefs hframe hstop hroom hsep hn hd
-  have hsuffix (y : Data 84)
-      (hyLo : base ≤ y.regs arg9)
-      (hyMem : Modifies (Block.mk base refs.length).footprint s.mem y.mem)
-      (hyRegs : ∀ i, thinStagedBank.Preserves i → y.regs i = s.regs i)
-      (hySupp : openedOutput arg9 base y ∈ (thinDistribution next prior refs []).support) :
-      ExecRandLaw w (.seq copyFinishPass saveFinishedBank) y (fun z =>
-        FinishReplicaPost s z refs.length)
-        ((12 * states + 14) * refs.length + 14) 0 decode
-        (PMF.pure ((openedOutput arg9 base y).map record)) := by
-    let kept := openedOutput arg9 base y
-    let len := kept.length
-    have hs := thinDistribution_sublist next prior refs hySupp
-    have hlen' : len ≤ refs.length := hs.length_le
-    have hk : base + len = y.regs arg9 := by
-      change base + (openedOutput arg9 base y).length = _
-      simp only [openedOutput, List.length_ofFn]
-      omega
-    have hyFrame (i : Fin 84) (hi : 20 ≤ i.val) (hne : i ≠ metaAddr) :
-        y.regs i = s.regs i := hyRegs i (thinStagedBank_preserves hi hne)
-    have y₀ := hyFrame zero (by decide) (by decide)
-    have y₁ := hyFrame one (by decide) (by decide)
-    have yM := hyFrame m (by decide) (by decide)
-    have yCache := hyFrame newCache (by decide) (by decide)
-    have yW := hyFrame witnesses (by decide) (by decide)
-    have yFinish := hyFrame finishSamples (by decide) (by decide)
-    have yCount := hyFrame newCount (by decide) (by decide)
-    have yTotal := hyFrame total (by decide) (by decide)
-    have hmem (a : ℕ) (ha : a < base) : y.mem a = s.mem a := by
-      apply hyMem
-      simp only [Block.mem_footprint, Block.Owns]
-      omega
-    have hkeep (i : ℕ) (hi : i < len) : y.mem (base + i) ∈ refs := by
-      apply hs.subset
-      exact List.mem_ofFn.mpr ⟨⟨i, by
-        simpa only [len, kept, openedOutput, List.length_ofFn] using hi⟩,
-        rfl⟩
-    have hRef' (i : ℕ) (hi : i < len) : y.mem (base + i) < refEnd := hRef _ (hkeep i hi)
-    have hnext (i : ℕ) (hi : i < len) :
-        witness + (y.mem (base + i) + 1) * states ≤ witness + refEnd * states :=
-      Nat.add_le_add_left (Nat.mul_le_mul_right _ (hRef' i hi)) _
-    have hcache : cache + (begin + len) * states ≤ outputCacheEnd s refs.length := by
-      exact Nat.add_le_add_left
-        (Nat.mul_le_mul_right states (Nat.add_le_add_left hlen' begin)) cache
-    have hfields (i : ℕ) (hi : i < len) (j : ℕ) (hj : j < states) :
-        Fits w (y.mem (witness + y.mem (base + i) * states + j)) := by
-      have hh := hnext i hi
-      rw [Nat.add_mul, one_mul] at hh
-      rw [hmem _ (by change witness + refEnd * states ≤ base at hRefBefore; omega)]
-      exact hBounded.2 _
-    obtain ⟨v, hcopy, hv, hstart⟩ := copyFinishPass_spec y w len (y₀.trans hzero) (y₁.trans hone)
-      (by rw [yFinish]; exact hk.symm)
-      (by simpa only [yW, yFinish, yM] using fun i hi => hRefBound.of_le (hnext i hi))
-      (by simpa only [yW, yFinish, yM] using hfields)
-      (by simpa only [yCache, yCount, yM] using hOutFit.of_le hcache)
-      (by rw [yCount]; exact hNewFit.of_le (Nat.add_le_add_left hlen' _))
-      (by rw [yTotal]; exact hTotalFit.of_le (Nat.add_le_add_left hlen' _))
-      (by rw [yFinish]; exact hroom.of_le (Nat.add_le_add_left hlen' _))
-      (by simpa only [yCache, yCount, yM, yW] using hcache.trans hBelowWitness)
-      (by rw [yCache, yCount, yM, yFinish]; exact
-        (hcache.trans hBelowWitness).trans ((Nat.le_add_right ..).trans hRefBefore))
-    have hvS : v.regs newCount = begin + len := hv.stored_eq.trans (congrArg (· + len) yCount)
-    have hvT : v.regs total = s.regs total + len := hv.total_eq.trans (congrArg (· + len) yTotal)
-    have hvR : v.regs replica = s.regs replica :=
-      (hcopy.regs_eq (by decide)).trans (hyFrame replica (by decide) (by decide))
-    have hvRecord : finishedRecordAddress v = address := by
-      simp only [finishedRecordAddress, hvR,
-        (hcopy.regs_eq (by decide : copyFinishPass.Preserves newMeta)).trans
-          (hyFrame newMeta (by decide) (by decide)),
-        (hcopy.regs_eq (by decide : copyFinishPass.Preserves dest)).trans
-          (hyFrame dest (by decide) (by decide)),
-        (hcopy.regs_eq (by decide : copyFinishPass.Preserves replicas)).trans
-          (hyFrame replicas (by decide) (by decide))]
-      rfl
-    obtain ⟨out, hsave, hoR, hoT, hoS, hoMem⟩ := saveFinishedBank_spec v w begin len
-      (hstart.trans yCount) hvS ((hcopy.regs_eq (by decide)).trans (y₁.trans hone))
-      (hNewFit.of_le (Nat.add_le_add_left hlen' _)) (hvRecord.symm ▸ hRecord)
-      (hvR.symm ▸ hReplica)
-    rw [hvRecord] at hoMem
-    have hp : out.mem address = begin := by
-      rw [hoMem, Function.update_of_ne (by omega : address ≠ address + 1), Function.update_self]
-    have hl : out.mem (address + 1) = len := by rw [hoMem, Function.update_self]
-    have hc : out.regs newCount = begin + len := hoS.trans hvS
-    have hlenEq : out.regs newCount - begin = len := by rw [hc, Nat.add_sub_cancel_left]
-    have hPost : FinishReplicaPost s out refs.length := by
-      refine ⟨hoR.trans (congrArg (· + 1) hvR), by omega, by omega, ?_, hp,
-        hl.trans hlenEq.symm, ?_, ?_⟩
-      · exact (hoT.trans hvT).trans (congrArg (s.regs total + ·) hlenEq.symm)
-      · intro i hi j hj
-        have hil : i < len := by
-          change i < out.regs newCount - begin at hi
-          exact hlenEq ▸ hi
-        have hLt : cache + (begin + i) * states + j < address := by
-          have hh := Nat.mul_le_mul_right states (show begin + i + 1 ≤ begin + len by omega)
-          rw [Nat.add_mul, one_mul] at hh
-          have hlimit : cache + (begin + len) * states ≤ address := hcache.trans hBelowMeta
-          change j < states at hj
-          omega
-        have hrow := hv.rows i hil
-        change ∀ j : Fin (y.regs m),
-          v.mem (y.regs newCache + (y.regs newCount + i) * y.regs m + j.val) =
-            (readCacheRow (y.regs m) (y.regs witnesses)
-              (y.mem (y.regs finishSamples + i)) y j).toNat
-          at hrow
-        rw [yM] at hrow
-        have hrow' := hrow ⟨j, hj⟩
-        change v.mem (y.regs newCache + (y.regs newCount + i) * states + j) = _ at hrow'
-        rw [yCache, yCount] at hrow'
-        change out.mem (cache + (begin + i) * states + j) ≤ 1
-        rw [hoMem, Function.update_of_ne (by omega : _ ≠ address + 1),
-          Function.update_of_ne (by omega : _ ≠ address), hrow']
-        exact Bool.toNat_le _
-      · intro a ha hf hm₁ hm₂
-        rw [hoMem, Function.update_of_ne hm₂, Function.update_of_ne hm₁]
-        have hvFrame := hv.frame a
-        change (a < y.regs newCache + y.regs newCount * y.regs m ∨
-          y.regs newCache + (y.regs newCount + len) * y.regs m ≤ a) → v.mem a = y.mem a at hvFrame
-        rw [yCache, yCount, yM] at hvFrame
-        rw [hvFrame (by simpa only [hc] using ha)]
-        exact hyMem a (by simp only [Block.mem_footprint, Block.Owns]; omega)
-    have hlimit : cache + (begin + len) * states ≤ address := hcache.trans hBelowMeta
-    have hdecode : decode out = kept.map record := by
-      apply finishedBankAt_eq hp (by simpa only [List.length_map] using hl)
-      intro i hi
-      have hil : i < len := by simpa only [List.length_map] using hi
-      have hrow (j : Fin states) : out.mem (cache + (begin + i) * states + j.val) =
-          (record kept[i] j).toNat := by
-        have h₀ : cache + (begin + i) * states + j.val < address := by
-          have hpre := Nat.add_le_add_left (Nat.mul_le_mul_right states (by omega :
-            begin + i + 1 ≤ begin + len)) cache
-          rw [Nat.add_mul, one_mul] at hpre
-          have hj := j.isLt
-          omega
-        have hrow' := hv.rows i hil
-        change ∀ j : Fin (y.regs m),
-          v.mem (y.regs newCache + (y.regs newCount + i) * y.regs m + j.val) =
-            (readCacheRow (y.regs m) (y.regs witnesses)
-              (y.mem (y.regs finishSamples + i)) y j).toNat
-          at hrow'
-        rw [yCache, yCount, yM, yW, yFinish] at hrow'
-        have hptr' : y.mem (base + i) = kept[i] := by simp [kept, openedOutput]
-        have hj' : witness + y.mem (base + i) * states + j.val < base := by
-          have hnext' := hnext i hil
-          rw [Nat.add_mul, one_mul] at hnext'
-          change witness + refEnd * states ≤ base at hRefBefore
-          have hj := j.isLt
-          omega
-        rw [hoMem, Function.update_of_ne (by omega : _ ≠ address + 1),
-          Function.update_of_ne (by omega : _ ≠ address), hrow' j]
-        simp only [readCacheRow, record, ← hptr']
-        change (decide (y.mem (witness + y.mem (base + i) * states + j.val) ≠ 0)).toNat =
-          (decide (s.mem (witness + y.mem (base + i) * states + j.val) ≠ 0)).toNat
-        rw [hmem _ hj']
-      simp only [List.getElem_map]
-      funext j
-      change decide (out.mem (cache + (begin + i) * states + j.val) ≠ 0) = record kept[i] j
-      rw [hrow]
-      cases record kept[i] j <;> decide
-    have hcost : len * (12 * states + 14) + 5 + 9 ≤ (12 * states + 14) * refs.length + 14 := by
-      rw [Nat.mul_comm (12 * states + 14)]
-      exact (by have hh := Nat.mul_le_mul_right (12 * states + 14) hlen'; omega)
-    have hcopy' : ExecWithin w copyFinishPass y v (len * (12 * states + 14) + 5) := by
-      simpa only [yM] using hcopy
-    exact ((ExecRandLaw.of_execWithin (hcopy'.seq hsave) hPost).congr_law
-      (congrArg PMF.pure hdecode)).mono (fun _ h => h) hcost le_rfl
-  have h := ExecRandLaw.seq (R₂ := 0) (κ := fun kept => PMF.pure (kept.map record))
-    hthin.withRegisterFrame.withSupport (fun y ⟨⟨⟨hlo, _, hmem⟩, hregs⟩, hsup⟩ =>
-      hsuffix y hlo hmem hregs hsup)
-  have he : (15 * refs.length + 15) + ((12 * states + 14) * refs.length + 14) ≤
+        kept.map fun ref => readCacheRow states witness ref s) := by
+  obtain ⟨u, hload, humem, hu0, hu1, hu2, hu3, hu10, hu11, hu12, hu9⟩ :=
+    loadStagedBank_spec s w input refs prior next hone hpriorNum hpriorDen hnextNum hnextDen
+      hptr hlen hframe (by fits)
+  rw [← humem] at hrefs
+  have hthin : ExecRandLaw w thinStagedBank s
+      (fun y => base ≤ y.regs arg9 ∧
+        ∀ a, a < base ∨ base + refs.length ≤ a → y.mem a = s.mem a)
+      (15 * refs.length + 15) refs.length (openedOutput arg9 base)
+      (thinDistribution next prior refs []) :=
+    (ExecRandLaw.seq_det hload ((thinSlice_law_from next prior refs []
+      (u.comap (Fin.castLE (by decide))) hu0 hu1 hu2 hu3 hu10 hu11 hu12 (hu9.trans hbase) hrefs
+      (fun i => i.elim0) (by fits) hroom (Or.inl hsep) hn hd).rename_post
+        (Fin.castLE_injective _))).mono (fun y h => ⟨h.1.1, fun a ha =>
+          (Modifies.block_iff.mp h.1.2.2 a ha).trans (congrFun humem a)⟩)
+      (by omega) le_rfl
+  have htime : 15 * refs.length + 15 + ((12 * states + 14) * refs.length + 14) ≤
       (12 * states + 29) * refs.length + 31 := by
     rw [Nat.add_mul, Nat.add_mul]
     omega
-  simpa only [finishReplicaPass, Nat.add_zero, PMF.map, Function.comp_def] using
-    (h.mono (fun _ h => h) he le_rfl)
-
-private theorem finishReplicaPass_preserves {i : Fin 84} (hi : 20 ≤ i.val)
-    (hh : i.val ≤ 50 ∨ i = dest ∨ i = priorNum ∨ i = priorDen ∨ i = nextNum ∨ i = nextDen) :
-    finishReplicaPass.Preserves i := by
-  have hv : i.val ≤ 50 ∨ i.val = 54 ∨ i.val = 61 ∨ i.val = 62 ∨ i.val = 63 ∨ i.val = 64 := by
-    rcases hh with h | rfl | rfl | rfl | rfl | rfl
-    · exact Or.inl h
-    all_goals decide
-  have ht : thinStagedBank.Preserves i := thinStagedBank_preserves hi (by
-    rintro rfl
-    norm_num [metaAddr, reg] at hv)
-  simp only [finishReplicaPass, copyFinishPass, copyFinishedBank, copyRetainedSample,
-    writeMembershipRow, saveFinishedBank, Code.Preserves, Op.dest, Op.bin, ht,
-    true_and, and_true, ne_eq, reduceCtorEq, not_false_eq_true]
-  repeat' apply And.intro
-  all_goals
-    intro he
-    have he' := congrArg Fin.val (Option.some.inj he)
-    norm_num [reg, sample, finishEnd, bankStart, tmp, currentRow, outputRow, sampleEnd,
-      state, addr, flag, newCount, total, metaAddr, bankLength, replica] at he'
-    omega
+  refine ((ExecRandLaw.seq (R₂ := 0) (T₂ := (12 * states + 14) * refs.length + 14)
+    (κ := fun kept => PMF.pure (kept.map (readCacheRow states witness · s)))
+    hthin.withRegisterFrame.withSupport ?_).congr_law (PMF.bind_pure_comp ..)).mono
+    (fun _ h => h) htime le_rfl
+  rintro y ⟨⟨⟨hlo, hmem⟩, hregs⟩, hsup⟩
+  generalize hkept : openedOutput arg9 base y = kept at hsup ⊢
+  have hs := thinDistribution_sublist next prior refs hsup
+  have hlen' := hs.length_le
+  have hk : y.regs arg9 = base + kept.length := by
+    simp only [← hkept, openedOutput, List.length_ofFn]
+    exact (Nat.add_sub_cancel' hlo).symm
+  have hget (i : ℕ) (hi : i < kept.length) : y.mem (base + i) = kept[i] := by
+    simp only [← hkept, openedOutput, List.getElem_ofFn]
+  have keep (i : Fin 84) (hi : 20 ≤ i.val ∧ i ≠ metaAddr := by decide) : y.regs i = s.regs i :=
+    hregs i (thinStagedBank_preserves hi)
+  have hRef' (i : ℕ) (hi : i < kept.length) : kept[i] * states + states ≤ refEnd * states :=
+    (Nat.succ_mul ..).symm.trans_le
+      (Nat.mul_le_mul_right _ (hRef _ (hs.subset (List.getElem_mem hi))))
+  have hcount : (s.regs newCount + kept.length) * states ≤
+      (s.regs newCount + refs.length) * states := Nat.mul_le_mul_right _ (by omega)
+  obtain ⟨v, hcopy, hvStart, hvCount, hvTotal, hvRows, hvFrame⟩ := copyFinishPass_spec y w states
+    witness cache (s.regs newCount) base kept.length ((keep m).trans hm)
+    ((keep witnesses).trans hwitness) ((keep newCache).trans hcache) (keep newCount)
+    ((keep finishSamples).trans hbase) hk ((keep zero).trans hzero) ((keep one).trans hone)
+    (fun i hi => hroom.of_le (by have := hRef' i hi; rw [hget i hi, Nat.succ_mul]; omega))
+    (fun i hi j hj => by
+      rw [hmem _ (by have := hRef' i hi; rw [hget i hi]; omega)]
+      exact hBounded.2 _)
+    (by fits) (by rw [keep total]; fits) (by fits) (by omega) (by omega)
+  have hvRegs (i : Fin 84)
+      (hi : copyFinishPass.Preserves i ∧ 20 ≤ i.val ∧ i ≠ metaAddr := by decide) :
+      v.regs i = s.regs i := (hcopy.regs_eq hi.1).trans (keep i hi.2)
+  obtain ⟨out, hsave, hoReplica, hoMem⟩ := saveFinishedBank_spec v w (s.regs newCount)
+    kept.length address
+    (by simpa only [finishedRecordAddress, hvRegs newMeta, hvRegs dest, hvRegs replicas,
+      hvRegs replica] using haddress)
+    hvStart hvCount ((hvRegs one).trans hone) (by fits) hRecord
+    (by rw [hvRegs replica]; exact hReplica)
+  obtain ⟨hp, hl, hoFrame⟩ := updateBankCells hoMem
+  have hoCount : out.regs newCount = s.regs newCount + kept.length :=
+    (hsave.regs_eq (by decide)).trans hvCount
+  have hoTotal : out.regs total = s.regs total + kept.length :=
+    (hsave.regs_eq (by decide)).trans (hvTotal.trans (congrArg (· + _) (keep total)))
+  have hrow (i : ℕ) (hi : i < kept.length) (j : ℕ) (hj : j < states) :
+      out.mem (cache + (s.regs newCount + i) * states + j) =
+        (decide (s.mem (witness + kept[i] * states + j) ≠ 0)).toNat := by
+    have h₁ := Nat.mul_le_mul_right states
+      (show s.regs newCount + i + 1 ≤ s.regs newCount + kept.length by omega)
+    have h₂ := hRef' i hi
+    rw [Nat.succ_mul] at h₁
+    rw [hoFrame _ (by omega) (by omega), hvRows i hi j hj, hget i hi, hmem _ (by omega)]
+  have hpost : FinishReplicaPost s out states cache base address refs.length :=
+    ⟨hoReplica.trans (congrArg (· + 1) (hvRegs replica)), by omega, by omega, by omega, hp,
+      by omega, fun i hi j hj => (hrow i (by omega) j hj).trans_le (Bool.toNat_le _),
+      fun a ha hb h₁ h₂ => (hoFrame a h₁ h₂).trans
+        ((hvFrame a (hoCount ▸ ha)).trans (hmem a (by omega)))⟩
+  have hdecode : finishedBankAt states cache address out =
+      kept.map (readCacheRow states witness · s) :=
+    finishedBankAt_eq hp (hl.trans (List.length_map ..).symm) fun i hi => by
+      rw [List.length_map] at hi
+      funext j
+      simp [readCacheRow, hrow i hi j j.isLt]
+  refine ((ExecRandLaw.of_execWithin (hcopy.seq hsave) hpost).congr_law
+    (congrArg PMF.pure hdecode)).mono (fun _ h => h) ?_ le_rfl
+  have := Nat.mul_le_mul_left (12 * states + 14) hlen'
+  rw [Nat.mul_comm] at this
+  omega
 
 private abbrev FinishSettings (i : Fin 84) : Prop :=
   20 ≤ i.val ∧ (i.val ≤ 50 ∨ i = dest ∨ i = priorNum ∨ i = priorDen ∨ i = nextNum ∨ i = nextDen)
+
+private theorem finishReplicaPass_preserves {i : Fin 84} (hi : FinishSettings i) :
+    finishReplicaPass.Preserves i := by
+  have ht : thinStagedBank.Preserves i := thinStagedBank_preserves (by revert i; decide)
+  simp only [finishReplicaPass, copyFinishPass, copyFinishedBank, copyRetainedSample,
+    writeMembershipRow, saveFinishedBank, Code.Preserves, Op.dest, Op.bin, ht, true_and,
+    ne_eq, reduceCtorEq, not_false_eq_true, and_true]
+  clear ht
+  revert i
+  decide
 
 private def finishedPrefix (states cache table count : ℕ) (s : Data 84) :
     List (List (Fin states → Bool)) :=
@@ -3025,8 +2396,9 @@ private theorem finishDestination_law (s : Data 84) (w copies refEnd scratch sta
     (hMetaBefore : s.regs newMeta + 2 * (s.regs dest * copies + copies) ≤ s.regs witnesses)
     (hNewFit : Fits w (s.regs newCount + replicaLengthSum (fun r => (refs r).length) 0 copies))
     (hTotalFit : Fits w (s.regs total + replicaLengthSum (fun r => (refs r).length) 0 copies))
-    (hOut :
-      outputCacheEnd s (replicaLengthSum (fun r => (refs r).length) 0 copies) ≤ s.regs newMeta) :
+    (hOut : s.regs newCache +
+      (s.regs newCount + replicaLengthSum (fun r => (refs r).length) 0 copies) * states ≤
+        s.regs newMeta) :
     let scan := replicaLengthSum (fun r => (refs r).length) 0 copies
     let table := s.regs newMeta + 2 * (s.regs dest * copies)
     ExecRandLaw w finishDestination s (fun y => FinishPrefix (w := w) s y table scan scratch copies)
@@ -3085,10 +2457,6 @@ private theorem finishDestination_law (s : Data 84) (w copies refEnd scratch sta
     change s.regs stageSamples ≤ input at hsLo
     change input + (refs r).length ≤ base at hsHi
     have hwitEnd : witness + refEnd * states ≤ s.regs stageSamples := hRefBefore
-    have hwitBefore : witness ≤ base := by
-      have hh := hRefBefore
-      change witness + refEnd * states ≤ s.regs stageSamples at hh
-      omega
     have hwitFit := hStageFit.of_le (by omega : witness ≤ s.regs stageMeta + 2 * copies)
     have htable : table + 2 * copies ≤ witness := by
       change s.regs newMeta + 2 * (s.regs dest * copies + copies) ≤ witness at hMetaBefore
@@ -3101,17 +2469,10 @@ private theorem finishDestination_law (s : Data 84) (w copies refEnd scratch sta
       have hh := hy.stored_hi
       change y.regs newCount ≤ begin + used r at hh
       omega
-    have hyOut : outputCacheEnd y (refs r).length ≤ s.regs newMeta := by
-      rw [outputCacheEnd, hyCache, hyM]
-      exact (Nat.add_le_add_left (Nat.mul_le_mul_right _ hcountMax) _).trans hOut
-    have hOutFits : Fits w (outputCacheEnd y (refs r).length) := hwitFit.of_le (by
-      have ht : s.regs newMeta ≤ table := Nat.le_add_right ..
-      omega)
-    have hcacheEnd : cache + y.regs newCount * states ≤ s.regs newMeta := by
-      have hh := Nat.mul_le_mul_right states (Nat.le_add_right (y.regs newCount) (refs r).length)
-      have hout : cache + (y.regs newCount + (refs r).length) * states ≤ s.regs newMeta := by
-        simpa only [outputCacheEnd, hyCache, hyM] using hyOut
-      exact (Nat.add_le_add_left hh cache).trans hout
+    have hout : cache + (y.regs newCount + (refs r).length) * states ≤ s.regs newMeta :=
+      (Nat.add_le_add_left (Nat.mul_le_mul_right _ hcountMax) _).trans hOut
+    have hcacheEnd : cache + y.regs newCount * states ≤ s.regs newMeta :=
+      (Nat.add_le_add_left (Nat.mul_le_mul_right _ (Nat.le_add_right _ _)) _).trans hout
     have hkeep (a : ℕ) (ha : witness ≤ a) (ha' : a < base ∨ base + scratch ≤ a) :
         y.mem a = s.mem a := hy.frame a (Or.inr (by
           change cache + y.regs newCount * states ≤ a
@@ -3137,29 +2498,23 @@ private theorem finishDestination_law (s : Data 84) (w copies refEnd scratch sta
     have hbaseFit : Fits w (base + (refs r).length) := hStageFit.of_le (by
       have := hMax r hr
       omega)
-    have hrecordFit : Fits w (finishedRecordAddress y + 1) := hwitFit.of_le (by rw [haddr]; omega)
+    have hrecordFit : Fits w (table + (r + r) + 1) := hwitFit.of_le (by omega)
     have hrFit : Fits w (y.regs replica + 1) := (hBounded.1 replicas).of_le (by omega)
     have hnFit : Fits w (y.regs newCount + (refs r).length) := hNewFit.of_le hcountMax
     have htFit : Fits w (y.regs total + (refs r).length) := hTotalFit.of_le (by
       change _ ≤ s.regs total + used copies
       have hh : y.regs total = s.regs total + (y.regs newCount - begin) := hy.total_eq
       omega)
-    have hsep : input + (refs r).length ≤ y.regs finishSamples := hyB.symm ▸ hsHi
-    have hl := finishReplicaPass_law y w input refEnd states hyM prior next (refs r)
+    have hl := finishReplicaPass_law y w input refEnd states witness cache base (table + (r + r))
+      prior next (refs r) hyM hyW hyCache hyB haddr
       ((hy.registers zero (by decide)).trans hzero) ((hy.registers one (by decide)).trans hone)
       ((hy.registers priorNum (by decide)).trans hpriorNum)
       ((hy.registers priorDen (by decide)).trans hpriorDen)
       ((hy.registers nextNum (by decide)).trans hnextNum)
       ((hy.registers nextDen (by decide)).trans hnextDen)
-      yPtr yLen yRefs hstage₁ (hbaseFit.of_le (by omega)) (hyB.symm ▸ hbaseFit)
-      hsep hn hd (hRef r hr)
-      (by rw [hyW, hyM]; exact hStageFit.of_le (by omega))
-      (by rw [hyW, hyM, hyB]; omega) hy.bounded hOutFits
-      (by
-        rw [hyW]
-        exact hyOut.trans (by have ht : s.regs newMeta ≤ table := Nat.le_add_right ..; omega))
-      (by rw [haddr]
-          exact hyOut.trans (by dsimp only [table]; omega))
+      yPtr yLen yRefs hstage₁ hbaseFit hsHi hn hd (hRef r hr) (by omega) hy.bounded
+      (by have ht : s.regs newMeta ≤ table := Nat.le_add_right ..; omega)
+      (by dsimp only [table]; omega)
       hnFit htFit hrecordFit hrFit
     have hread (ref : ℕ) (href : ref ∈ refs r) : readCacheRow states witness ref y =
         readCacheRow states witness ref s := by
@@ -3171,30 +2526,26 @@ private theorem finishDestination_law (s : Data 84) (w copies refEnd scratch sta
       have he := hkeep (witness + ref * states + i.val) (by omega) (Or.inl (by omega))
       simp only [readCacheRow, he]
     have hdraw : ((thinDistribution next prior (refs r) []).map fun kept =>
-          kept.map fun ref => readCacheRow states (y.regs witnesses) ref y) = draw r := by
-      rw [hyW]
+          kept.map fun ref => readCacheRow states witness ref y) = draw r := by
       apply Probability.PMF.map_congr_on_support
       intro kept hkept
       apply List.map_congr_left
       intro ref href
       exact hread ref ((thinDistribution_sublist next prior _ hkept).subset href)
     have hlo := (hl.congr_law hdraw).withRegisterFrame.withBounded hy.bounded
-    have hspan (z : Data 84) (hz : FinishReplicaPost y z (refs r).length) (a : ℕ)
+    have hspan (z : Data 84)
+        (hz : FinishReplicaPost y z states cache base (table + (r + r)) (refs r).length) (a : ℕ)
         (ha : a < cache + y.regs newCount * states ∨ cache + z.regs newCount * states ≤ a)
         (hs : a < base ∨ base + scratch ≤ a)
         (hm : a < table + (r + r) ∨ table + (r + r) + 2 ≤ a) : z.mem a = y.mem a := by
-      refine hz.frame a ?_ ?_ ?_ ?_
-      · simpa only [hyCache, hyM] using ha
-      · rw [hyB]
-        have := hMax r hr
-        omega
-      · rw [haddr]; omega
-      · rw [haddr]; omega
-    have hEnd (z : Data 84) (hz : FinishReplicaPost y z (refs r).length) :
+      have := hMax r hr
+      exact hz.frame a ha (by omega) (by omega) (by omega)
+    have hEnd (z : Data 84)
+        (hz : FinishReplicaPost y z states cache base (table + (r + r)) (refs r).length) :
         cache + z.regs newCount * states ≤ s.regs newMeta :=
-      (Nat.add_le_add_left (Nat.mul_le_mul_right states hz.stored_hi) cache).trans (by
-        simpa only [outputCacheEnd, hyCache, hyM] using hyOut)
-    have hPrev (z : Data 84) (hz : FinishReplicaPost y z (refs r).length) :
+      (Nat.add_le_add_left (Nat.mul_le_mul_right states hz.stored_hi) cache).trans hout
+    have hPrev (z : Data 84)
+        (hz : FinishReplicaPost y z states cache base (table + (r + r)) (refs r).length) :
         finishedPrefix states cache table r z = finishedPrefix states cache table r y := by
       apply List.map_congr_left
       intro i hi
@@ -3215,7 +2566,8 @@ private theorem finishDestination_law (s : Data 84) (w copies refEnd scratch sta
         (show y.mem a + j < y.regs newCount by omega) q.isLt
       rw [Nat.mul_comm states (y.mem a + j)] at hcell
       exact hspan z hz _ (Or.inl (by omega)) (Or.inl (by omega)) (Or.inl (by omega))
-    have hpost (z : Data 84) (hz : FinishReplicaPost y z (refs r).length) :
+    have hpost (z : Data 84)
+        (hz : FinishReplicaPost y z states cache base (table + (r + r)) (refs r).length) :
         finishedPrefix states cache table (r + 1) z =
           finishedPrefix states cache table r y ++
             [finishedBankAt states cache (table + (r + r)) z] := by
@@ -3224,8 +2576,8 @@ private theorem finishDestination_law (s : Data 84) (w copies refEnd scratch sta
     refine ((hlo.map (fun xs => read y ++ [xs])).congr_observation read ?_).mono ?_ ?_ le_rfl
     · intro z ⟨⟨hz, _⟩, _⟩
       change finishedPrefix states cache table (z.regs replica) z = _
-      rw [hz.replica_eq, hyr, hpost z hz, hyCache, haddr]
-      simp only [read, hyr, cache]
+      rw [hz.replica_eq, hyr, hpost z hz]
+      simp only [read, hyr]
     · intro z ⟨⟨hz, hreg⟩, hb⟩
       have hLo := hz.stored_lo
       have hHi := hz.stored_hi
@@ -3236,12 +2588,12 @@ private theorem finishDestination_law (s : Data 84) (w copies refEnd scratch sta
       change y.regs newCount ≤ begin + used r at hyHi
       change begin ≤ y.regs newCount at hyLo
       refine ⟨⟨fun i hi =>
-        (hreg i (finishReplicaPass_preserves hi.1 hi.2)).trans (hy.registers i hi),
+        (hreg i (finishReplicaPass_preserves hi)).trans (hy.registers i hi),
         hyLo.trans hLo, by omega, by omega, ?_, ?_, ?_, ?_, hb⟩,
         hz.replica_eq.trans (congrArg (· + 1) hyr)⟩
       · rw [hpost z hz, List.map_append, List.sum_append, List.map_cons, List.map_nil,
           List.sum_cons, List.sum_nil, Nat.add_zero, hy.count_eq, finishedBankAt, List.length_ofFn,
-          ← haddr, hz.size_eq]
+          hz.size_eq]
         omega
       · intro i hi hj j hj'
         have ht₀ : s.regs newMeta ≤ table := Nat.le_add_right ..
@@ -3253,9 +2605,8 @@ private theorem finishDestination_law (s : Data 84) (w copies refEnd scratch sta
           change z.mem (cache + i * states + j) ≤ 1
           rw [hspan z hz _ (Or.inl ha) (Or.inl (by omega)) (Or.inl (by omega))]
           exact hy.bits i hi hit j hj'
-        · have hh := hz.bits (i - y.regs newCount) (by omega) j (by rwa [hyM])
-          rw [hyM, hyCache, Nat.add_sub_of_le (by omega : y.regs newCount ≤ i)] at hh
-          exact hh
+        · have hh := hz.bits (i - y.regs newCount) (by omega) j hj'
+          rwa [Nat.add_sub_of_le (by omega : y.regs newCount ≤ i)] at hh
       · intro a ha hscratch hm
         have hbalance := Nat.mul_le_mul_right states hLo
         have hstart := Nat.mul_le_mul_right states hyLo
@@ -3269,7 +2620,7 @@ private theorem finishDestination_law (s : Data 84) (w copies refEnd scratch sta
       · intro i hi
         by_cases h : i = r
         · subst i
-          rw [← haddr, hz.pointer_eq, hz.size_eq]
+          rw [hz.pointer_eq, hz.size_eq]
           omega
         · have ilt : i < r := by omega
           have hp := hy.bank_bounds i ilt
@@ -3292,36 +2643,12 @@ private theorem finishDestination_law (s : Data 84) (w copies refEnd scratch sta
     simpa only [transition, id_eq, List.map_id] using foldAppend_eq_mapM rs draw id initial
   simp only [← List.range_eq_range', htime, List.length_range, ← replicaLengthSum_eq_sum, hdraw,
     read, show u.regs replica = 0 from rfl, finishedPrefix, List.range_zero, List.map_nil,
-    List.nil_append] at hloop
-  have hmap (μ : PMF (List (List (Fin states → Bool)))) : μ.map (fun xs => xs) = μ := PMF.map_id μ
-  rw [hmap] at hloop
+    List.nil_append, ← Function.id_def, PMF.map_id] at hloop
   have hfull := (ExecRandLaw.seq_det hinit hloop).congr_observation
     (finishedPrefix states cache table copies) (by intro y hy; simp only [hy.2, finishedPrefix])
   have ht : 1 + ((12 * states + 29) * used copies + 33 * copies + 2) ≤
       (12 * states + 29) * used copies + 33 * copies + 3 := by omega
   exact hfull.mono (fun _ h => h.1) ht le_rfl
-
-private theorem initialiseRate_spec (s : Data 84) (w i table : ℕ)
-    (hi : s.regs dest = i) (htable : s.regs oldRates = table)
-    (hone : s.regs one = 1) (hfit : Fits w (table + (i + i) + 1))
-    (hnext : Fits w (i + 1)) :
-    ∃ y, ExecWithin w initialiseRate s y 6 ∧ y.regs dest = i + 1 ∧
-      y.mem = Function.update (Function.update s.mem (table + (i + i)) 1)
-        (table + (i + i) + 1) 1 := by
-  have ha : Fits w (i + i) := hfit.of_le (by omega)
-  have hb : Fits w (table + (i + i)) := hfit.of_le (Nat.le_succ _)
-  unfold initialiseRate
-  wram_exec [ha, hb, hi, htable, hfit, hone, hnext]
-  exact ⟨rfl, rfl⟩
-
-private theorem updateBankCells {mem : ℕ → ℕ} (a num den : ℕ) :
-    let out := Function.update (Function.update mem a num) (a + 1) den
-    out a = num ∧ out (a + 1) = den ∧ ∀ j, j ≠ a → j ≠ a + 1 → out j = mem j := by
-  refine ⟨?_, ?_, ?_⟩
-  · rw [Function.update_of_ne (by omega : a ≠ a + 1), Function.update_self]
-  · rw [Function.update_self]
-  · intro j h₁ h₂
-    rw [Function.update_of_ne h₂, Function.update_of_ne h₁]
 
 private theorem initialiseRates_spec (s : Data 84) (w states table : ℕ)
     (hm : s.regs m = states) (htable : s.regs oldRates = table)
@@ -3330,106 +2657,32 @@ private theorem initialiseRates_spec (s : Data 84) (w states table : ℕ)
     ∃ y, ExecWithin w initialiseRates s y (8 * states + 3) ∧
       (∀ a, table ≤ a → a < table + 2 * states → y.mem a = 1) ∧
       ∀ a, a < table ∨ table + 2 * states ≤ a → y.mem a = s.mem a := by
-  let u := s.set dest 0
-  have huv : ExecWithin w (.op (.copy dest zero) : Code .standard 84) s u 1 := by
-    simpa only [u, hzero] using
-      (ExecWithin.copy (B := .standard) (w := w) (x := s) (d := dest) (s := zero))
-  let P (k : ℕ) (y : Data 84) :=
-    (∀ i, initialiseRate.Preserves i → y.regs i = s.regs i) ∧
-    (∀ a, table ≤ a → a < table + 2 * k → y.mem a = 1) ∧
-    ∀ a, a < table ∨ table + 2 * k ≤ a → y.mem a = s.mem a
-  obtain ⟨y, hy, hp, _⟩ := ExecWithin.loop_count (index := dest) (limit := m)
-    (body := initialiseRate) (N := states) (T := 6) P
-    (fun z hz => (hz.1 m (by decide)).trans hm) (by
-      intro z ⟨hregs, hmem, hframe⟩ hlt
-      let i := z.regs dest
-      let a := table + (i + i)
-      have ha : Fits w (table + (i + i) + 1) := hfit.of_le (by omega)
-      obtain ⟨out, ho, oi, om⟩ := initialiseRate_spec z w i table rfl
-        ((hregs oldRates (by decide)).trans htable) ((hregs one (by decide)).trans hone) ha
-        (hstatesFit.of_le (by omega))
-      obtain ⟨hw₁, hw₂, hw₃⟩ := updateBankCells (mem := z.mem) a 1 1
-      refine ⟨out, ho, ⟨fun j hj => (ho.regs_eq hj).trans (hregs j hj), ?_, ?_⟩, oi⟩
-      · intro j h₁ h₂
-        rw [om]
-        by_cases h : j = a
-        · exact h ▸ hw₁
-        by_cases h' : j = a + 1
-        · exact h' ▸ hw₂
-        exact (hw₃ j h h').trans (hmem j h₁ (by dsimp only [a, i] at *; omega))
-      · intro j hj
-        rw [om]
-        exact (hw₃ j (by dsimp only [a, i] at *; omega)
-          (by dsimp only [a, i] at *; omega)).trans (hframe j (by omega)))
-    (x := u) (by change 0 ≤ states; omega) (by
-      change P 0 u
-      refine ⟨?_, by omega, fun _ _ => rfl⟩
-      intro i hi
-      have hn : i ≠ dest := by
-        rintro rfl
-        exact (by decide : ¬initialiseRate.Preserves dest) hi
-      simp only [u, Data.set_regs, Function.update_of_ne hn])
-  have hy' : ExecWithin w (.loop (.lt dest m) initialiseRate) u y (states * 8 + 2) := by
-    simpa only [show u.regs dest = 0 from rfl, Nat.sub_zero] using hy
-  exact ⟨y, by simpa only [initialiseRates, Nat.mul_comm states 8,
-    Nat.add_comm 1, Nat.add_assoc] using huv.seq hy', hp.2⟩
+  let P (k : ℕ) (u : Data 84) :=
+    u.regs m = states ∧ u.regs oldRates = table ∧ u.regs one = 1 ∧
+    (∀ a, table ≤ a → a < table + 2 * k → u.mem a = 1) ∧
+    ∀ a, a < table ∨ table + 2 * k ≤ a → u.mem a = s.mem a
+  apply WP.exists_execWithin
+  unfold initialiseRates
+  wram_exec [hzero, fits_zero w]
+  refine WP.of_spec (ExecWithin.loop_count (N := states) (T := 6) P
+      (fun _ hu => hu.1) ?_ (by simp [Data.set_regs]) ?_) ?_
+  · intro u ⟨hum, hut, huo, hmem, hframe⟩ hi
+    generalize hk : u.regs dest = k at hmem hframe hi ⊢
+    apply WP.exists_execWithin
+    unfold initialiseRate
+    wram_exec [hut, huo, hk]
+    refine ⟨⟨hum, hut, huo, fun a h₁ h₂ => ?_, fun a ha => ?_⟩, rfl⟩ <;>
+      simp only [Data.write_mem, Data.set_mem, Function.update_apply] <;>
+      split_ifs <;> first | rfl | omega | exact hmem a h₁ (by omega) | exact hframe a (by omega)
+  · exact ⟨hm, htable, hone, fun a h₁ h₂ => by wram_simp at h₂; omega, fun _ _ => rfl⟩
+  · intro y ⟨⟨_, _, _, hmem, hframe⟩, _⟩
+    exact ⟨by omega, hmem, hframe⟩
 
 private def initialPointer (first count i : ℕ) : ℕ :=
   if first ≤ i ∧ i < first + count then i - first else 0
 
 private def initialLength (first count i : ℕ) : ℕ :=
   if first ≤ i ∧ i < first + count then 1 else 0
-
-private theorem selectInitialBank_spec (s : Data 84) (w first count i : ℕ)
-    (h0 : s.regs zero = 0) (h1 : s.regs one = 1) (hi : s.regs sample = i)
-    (ha : s.regs arg13 = first) (hb : s.regs arg14 = first + count)
-    (hfit : Fits w i) :
-    ∃ y, ExecWithin w selectInitialBank s y 6 ∧ y.mem = s.mem ∧
-      y.regs bankStart = initialPointer first count i ∧
-      y.regs bankLength = initialLength first count i := by
-  unfold selectInitialBank
-  by_cases h₁ : i < first
-  · have hc : (Cond.lt sample arg13).Holds s := by simpa only [Cond.holds_lt, hi, ha] using h₁
-    have hex : ExecWithin w (ram[bankStart ← zero; bankLength ← zero] : Code .standard 84)
-        s ((s.set bankStart 0).set bankLength 0) 2 := by wram_exec [h0]
-    refine ⟨_, (ExecWithin.branch_pos hc hex).mono (by decide), rfl, ?_, ?_⟩
-    · simp [initialPointer, Nat.not_le_of_lt h₁, Data.set_regs,
-        Function.update_of_ne (by decide : bankStart ≠ bankLength)]
-    · simp [initialLength, Nat.not_le_of_lt h₁, Data.set_regs]
-  · have hc : ¬(Cond.lt sample arg13).Holds s := by simpa only [Cond.holds_lt, hi, ha] using h₁
-    by_cases h₂ : i < first + count
-    · have h₂' : (Cond.lt sample arg14).Holds s := by simpa only [Cond.holds_lt, hi, hb] using h₂
-      have hf : Fits w (i - first) := hfit.of_le (Nat.sub_le ..)
-      have hex : ExecWithin w
-          (ram[bankStart ← sample - arg13; bankLength ← one] : Code .standard 84)
-          s ((s.set bankStart (i - first)).set bankLength 1) 2 := by wram_exec [ha, hi, hf, h1]
-      have hbranch : ExecWithin w selectInitialBank s
-          ((s.set bankStart (i - first)).set bankLength 1) 5 :=
-        ExecWithin.branch_neg hc (ExecWithin.branch_pos h₂' hex)
-      refine ⟨_, hbranch.mono (by decide), rfl, ?_, ?_⟩
-      · simp [initialPointer, Nat.le_of_not_gt h₁, h₂, Data.set_regs,
-        Function.update_of_ne (by decide : bankStart ≠ bankLength)]
-      · simp [initialLength, Nat.le_of_not_gt h₁, h₂, Data.set_regs]
-    · have h₂' : ¬(Cond.lt sample arg14).Holds s := by simpa only [Cond.holds_lt, hi, hb] using h₂
-      have hex : ExecWithin w (ram[bankStart ← zero; bankLength ← zero] : Code .standard 84)
-          s ((s.set bankStart 0).set bankLength 0) 2 := by wram_exec [h0]
-      refine ⟨_, ExecWithin.branch_neg hc (ExecWithin.branch_neg h₂' hex), rfl, ?_, ?_⟩
-      · simp [initialPointer, h₂, Data.set_regs,
-        Function.update_of_ne (by decide : bankStart ≠ bankLength)]
-      · simp [initialLength, h₂, Data.set_regs]
-
-private theorem writeInitialBank_spec (s : Data 84) (w i table ptr len : ℕ)
-    (hi : s.regs sample = i) (htable : s.regs oldMeta = table)
-    (hone : s.regs one = 1) (hptr : s.regs bankStart = ptr) (hlen : s.regs bankLength = len)
-    (hfit : Fits w (table + (i + i) + 1)) (hnext : Fits w (i + 1)) :
-    ∃ y, ExecWithin w writeInitialBank s y 6 ∧ y.regs sample = i + 1 ∧
-      y.mem = Function.update (Function.update s.mem (table + (i + i)) ptr)
-        (table + (i + i) + 1) len := by
-  have ha : Fits w (i + i) := hfit.of_le (by omega)
-  have hb : Fits w (table + (i + i)) := hfit.of_le (Nat.le_succ _)
-  unfold writeInitialBank
-  wram_exec [ha, hb, hi, htable, hfit, hone, hptr, hlen, hnext]
-  exact ⟨rfl, rfl⟩
 
 private theorem initialiseMetadata_spec (s : Data 84) (w states copies start table : ℕ)
     (hm : s.regs m = states) (hr : s.regs replicas = copies)
@@ -3441,113 +2694,38 @@ private theorem initialiseMetadata_spec (s : Data 84) (w states copies start tab
         y.mem (table + (i + i)) = initialPointer (start * copies) copies i ∧
         y.mem (table + (i + i) + 1) = initialLength (start * copies) copies i) ∧
       ∀ a, a < table ∨ table + 2 * (states * copies) ≤ a → y.mem a = s.mem a := by
-  let first := start * copies
-  let limit := states * copies
-  have hcount : Fits w limit := hfit.of_le (by omega)
-  have hfirstLe : first + copies ≤ limit := by
-    have hh := Nat.mul_le_mul_right copies (Nat.succ_le_of_lt hstart)
-    change (start + 1) * copies ≤ limit at hh
-    simpa only [first, Nat.add_mul, one_mul] using hh
-  have hfirstEnd : Fits w (first + copies) := hcount.of_le hfirstLe
-  have hfirst : Fits w first := hfirstEnd.of_le (Nat.le_add_right ..)
+  have hlast := Nat.mul_le_mul_right copies (Nat.succ_le_of_lt hstart)
+  rw [Nat.succ_mul] at hlast
   let P (k : ℕ) (u : Data 84) :=
-    (∀ i, (i = zero ∨ i = one ∨ i = oldMeta) → u.regs i = s.regs i) ∧
-    u.regs sampleEnd = limit ∧ u.regs arg13 = first ∧ u.regs arg14 = first + copies ∧
-    (∀ i < k, u.mem (table + (i + i)) = initialPointer first copies i ∧
-      u.mem (table + (i + i) + 1) = initialLength first copies i) ∧
+    u.regs zero = 0 ∧ u.regs one = 1 ∧ u.regs oldMeta = table ∧
+    u.regs sampleEnd = states * copies ∧ u.regs arg13 = start * copies ∧
+    u.regs arg14 = start * copies + copies ∧
+    (∀ i < k, u.mem (table + (i + i)) = initialPointer (start * copies) copies i ∧
+      u.mem (table + (i + i) + 1) = initialLength (start * copies) copies i) ∧
     ∀ a, a < table ∨ table + 2 * k ≤ a → u.mem a = s.mem a
-  let u := (((s.set sample 0).set sampleEnd limit).set arg13 first).set arg14 (first + copies)
-  have hu : ExecWithin w prepareInitialMetadata s u 4 := by
-    unfold prepareInitialMetadata
-    wram_exec [hz, hm, hr, hs, show start * copies = first from rfl, hcount, hfirst, hfirstEnd]
-  have hP : P 0 u := by
-    refine ⟨?_, rfl, rfl, rfl, fun i hi => (Nat.not_lt_zero i hi).elim, fun _ _ => rfl⟩
-    rintro i (rfl | rfl | rfl) <;> rfl
-  have hbody (v : Data 84) (hv : P (v.regs sample) v) (hi : v.regs sample < limit) :
-      ∃ y, ExecWithin w initialiseBank v y 12 ∧ P (v.regs sample + 1) y ∧
-        y.regs sample = v.regs sample + 1 := by
-    obtain ⟨hregs, hlim, hfirst', hlast', hbank, hframe⟩ := hv
-    let i := v.regs sample
-    let addr := table + (i + i)
-    have h₀ : v.regs zero = 0 := (hregs zero (Or.inl rfl)).trans hz
-    have h₁ : v.regs one = 1 := (hregs one (Or.inr (Or.inl rfl))).trans ho
-    have hbase : v.regs oldMeta = table := (hregs oldMeta (Or.inr (Or.inr rfl))).trans hmBase
-    obtain ⟨mid, hs, hmem, hp, hl⟩ := selectInitialBank_spec v w first copies i
-      h₀ h₁ rfl hfirst' hlast' (hcount.of_le hi.le)
-    have hAddr : Fits w (addr + 1) := hfit.of_le (by change _ ≤ table + 2 * limit; omega)
-    have hidx : Fits w (i + 1) := hcount.of_le (Nat.succ_le_of_lt hi)
-    obtain ⟨out, hwrite, hindex, hw⟩ := writeInitialBank_spec mid w i table
-      (initialPointer first copies i) (initialLength first copies i)
-      (hs.regs_eq (by decide)) ((hs.regs_eq (by decide)).trans hbase)
-      ((hs.regs_eq (by decide)).trans h₁) hp hl hAddr hidx
-    have hcode : ExecWithin w initialiseBank v out 12 := hs.seq hwrite
-    rw [hmem] at hw
-    obtain ⟨hpat, hlen, hout⟩ := updateBankCells (mem := v.mem) addr
-      (initialPointer first copies i) (initialLength first copies i)
-    refine ⟨out, hcode, ⟨?_, ?_, ?_, ?_, ?_, ?_⟩, hindex⟩
-    · rintro k (rfl | rfl | rfl)
-      · exact (hcode.regs_eq (by decide)).trans (hregs zero (Or.inl rfl))
-      · exact (hcode.regs_eq (by decide)).trans (hregs one (Or.inr (Or.inl rfl)))
-      · exact (hcode.regs_eq (by decide)).trans (hregs oldMeta (Or.inr (Or.inr rfl)))
-    · exact (hcode.regs_eq (by decide)).trans hlim
-    · exact (hcode.regs_eq (by decide)).trans hfirst'
-    · exact (hcode.regs_eq (by decide)).trans hlast'
-    · intro k hk
-      rw [hw]
-      by_cases he : k = i
-      · subst k
-        exact ⟨hpat, hlen⟩
-      · have hk' : k < i := by omega
-        have h₀ := hbank k hk'
-        exact ⟨(hout _ (by omega) (by omega)).trans h₀.1,
-          (hout _ (by omega) (by omega)).trans h₀.2⟩
-    · intro a ha
-      rw [hw]
-      exact (hout a (by omega) (by omega)).trans (hframe a (by omega))
-  obtain ⟨y, hy, hpost, _⟩ := ExecWithin.loop_count (index := sample) (limit := sampleEnd)
-    (body := initialiseBank) (N := limit) (T := 12) P
-    (fun _ hv => hv.2.1) hbody (x := u) (by change 0 ≤ limit; omega) hP
-  have hloop : ExecWithin w (.loop (.lt sample sampleEnd) initialiseBank) u y (limit * 14 + 2) := by
-    simpa only [show u.regs sample = 0 from rfl, Nat.sub_zero] using hy
-  exact ⟨y, by simpa only [initialiseMetadata, Nat.mul_comm limit 14, Nat.add_comm 4,
-    Nat.add_assoc] using hu.seq hloop, hpost.2.2.2.2⟩
-
-private theorem copyInitialCacheRow_spec (s : Data 84) (w states index base cache : ℕ)
-    (row : ℕ → Bool)
-    (hm : s.regs m = states) (hr : s.regs replica = index)
-    (hbase : s.regs liveTable = base) (hcache : s.regs oldCache = cache)
-    (hz : s.regs zero = 0) (ho : s.regs one = 1) (h1 : Fits w 1)
-    (hrow : ∀ i < states, s.mem (base + i) = (row i).toNat)
-    (hsep : base + states ≤ cache) (hfit : Fits w (cache + index * states + states))
-    (hnext : Fits w (index + 1)) :
-    ∃ y, ExecWithin w copyInitialCacheRow s y (12 * states + 8) ∧ y.regs replica = index + 1 ∧
-      (∀ j < states, y.mem (cache + index * states + j) = (row j).toNat) ∧
-      ∀ a, a < cache + index * states ∨ cache + index * states + states ≤ a →
-        y.mem a = s.mem a := by
-  let dst := cache + index * states
-  have hoff : Fits w (index * states) := hfit.of_le (by omega)
-  have hdst : Fits w dst := hfit.of_le (by dsimp only [dst]; omega)
-  have hbefore : base + states ≤ dst := hsep.trans (Nat.le_add_right ..)
-  have hmax : max (max base base) dst = dst := by rw [max_self, max_eq_right (by omega)]
-  have hs : Fits w (max (max base base) dst + states) := by
-    rwa [hmax]
-  have hb (i : ℕ) (hi : i < states) : Fits w (s.mem (base + i)) := by
-    rw [hrow i hi]
-    exact h1.of_le (by cases row i <;> decide)
-  unfold copyInitialCacheRow
   apply WP.exists_execWithin
-  wram_exec [hm, hr, hbase, hcache, hoff, hdst]
-  wram_call
-    (writeMembershipRow_spec (count := states) (left := base) (right := base) (output := dst))
-    [hm, hz, ho, hs, Or.inl hbefore, hb] with u ⟨hu, hf⟩
-  have hrep : u.regs replica = index := by regs_frame
-  have hOne : u.regs one = 1 := by regs_frame
-  wram_exec [hrep, hOne, hnext]
-  refine ⟨rfl, ?_, hf⟩
-  intro i hi
-  rw [show (u.set replica (index + 1)).mem (dst + i) = u.mem (dst + i) from rfl, hu i hi]
-  simp only [membershipBit, or_self, Data.set_mem, hrow i hi]
-  cases row i <;> decide
+  unfold initialiseMetadata prepareInitialMetadata
+  wram_exec [hz, hm, hr, hs]
+  refine WP.of_spec (ExecWithin.loop_count (N := states * copies) (T := 12) P
+      (fun _ hu => hu.2.2.2.1) ?_ (by wram_simp; omega) ?_) ?_
+  · intro u ⟨huz, huo, hut, hue, hua, hub, hmem, hframe⟩ hi
+    generalize hk : u.regs sample = k at hmem hframe hi ⊢
+    apply WP.exists_execWithin
+    unfold initialiseBank selectInitialBank writeInitialBank
+    wram_exec [huz, huo, hut, hua, hub, hk]
+    all_goals
+      refine ⟨⟨huz, huo, hut, hue, hua, hub, fun i hi => ?_, fun a ha => ?_⟩, rfl⟩ <;>
+        simp only [Data.write_mem, Data.set_mem, Function.update_apply] <;> split_ifs <;>
+        first
+        | exact hframe a (by omega)
+        | exact hmem i (by omega)
+        | (exfalso; omega)
+        | (obtain rfl : i = k := by omega
+           unfold initialPointer initialLength
+           constructor <;> split_ifs <;> omega)
+  · exact ⟨hz, ho, hmBase, rfl, rfl, rfl, fun i hi => by wram_simp at hi, fun _ _ => rfl⟩
+  · intro y ⟨⟨_, _, _, _, _, _, hmem, hframe⟩, _⟩
+    exact ⟨by omega, hmem, hframe⟩
 
 private theorem initialiseCache_spec (s : Data 84) (w states copies base cache : ℕ)
     (row : ℕ → Bool)
@@ -3560,58 +2738,48 @@ private theorem initialiseCache_spec (s : Data 84) (w states copies base cache :
     ∃ y, ExecWithin w initialiseCache s y (copies * (12 * states + 10) + 3) ∧
       (∀ r < copies, ∀ i < states, y.mem (cache + r * states + i) = (row i).toNat) ∧
       ∀ a, a < cache ∨ cache + copies * states ≤ a → y.mem a = s.mem a := by
-  let u := s.set replica 0
-  have hu : ExecWithin w (.op (.copy replica zero) : Code .standard 84) s u 1 := by
-    simpa only [u, hz] using
-      (ExecWithin.copy (B := .standard) (w := w) (x := s) (d := replica) (s := zero))
-  let P (k : ℕ) (v : Data 84) :=
-    (∀ i, copyInitialCacheRow.Preserves i → v.regs i = s.regs i) ∧
-    (∀ r < k, ∀ i < states, v.mem (cache + r * states + i) = (row i).toNat) ∧
-    ∀ a, a < cache ∨ cache + k * states ≤ a → v.mem a = s.mem a
-  obtain ⟨y, hy, hp, _⟩ := ExecWithin.loop_count (index := replica) (limit := replicas)
-    (body := copyInitialCacheRow) (N := copies) (T := 12 * states + 8) P
-    (fun v hv => (hv.1 replicas (by decide)).trans hR) (by
-      intro v ⟨hregs, hmem, hframe⟩ hv
-      let r := v.regs replica
-      have hnext : cache + r * states + states = cache + (r + 1) * states := by ring
-      have hfit' : Fits w (cache + r * states + states) := hfit.of_le (by
-        rw [hnext]
-        exact Nat.add_le_add_left (Nat.mul_le_mul_right _ (Nat.succ_le_of_lt hv)) _)
-      obtain ⟨z, he, zR, zrow, zframe⟩ := copyInitialCacheRow_spec v w states r base cache row
-        ((hregs m (by decide)).trans hm) rfl ((hregs liveTable (by decide)).trans hb)
-        ((hregs oldCache (by decide)).trans hc) ((hregs zero (by decide)).trans hz)
-        ((hregs one (by decide)).trans ho) h1
-        (fun i hi => (hframe _ (Or.inl (by omega))).trans (hrow i hi)) hsep hfit'
-        (hcopies.of_le (Nat.succ_le_of_lt hv))
-      refine ⟨z, he, ⟨fun i hi => (he.regs_eq hi).trans (hregs i hi), ?_, ?_⟩, zR⟩
-      · intro j hj i hi
-        by_cases h : j = r
-        · subst j
-          exact zrow i hi
-        · have hj' : j < r := by omega
-          have hlt : cache + j * states + i < cache + r * states := by
-            have hh := Nat.mul_le_mul_right states (Nat.succ_le_of_lt hj')
-            rw [Nat.succ_eq_add_one, Nat.add_mul, one_mul] at hh
-            omega
-          exact (zframe _ (Or.inl hlt)).trans (hmem j hj' i hi)
-      · intro a ha
-        change a < cache ∨ cache + (r + 1) * states ≤ a at ha
-        have hwidth : r * states ≤ (r + 1) * states := Nat.mul_le_mul_right _ (Nat.le_succ _)
-        exact (zframe a (by omega)).trans (hframe a (by
-          change a < cache ∨ cache + r * states ≤ a
-          omega)))
-    (x := u) (by change 0 ≤ copies; omega) (by
-      change P 0 u
-      refine ⟨?_, by omega, fun _ _ => rfl⟩
-      intro i hi
-      have hn : i ≠ replica := by
-        rintro rfl
-        exact (by decide : ¬copyInitialCacheRow.Preserves replica) hi
-      simp only [u, Data.set_regs, Function.update_of_ne hn])
-  have hy' : ExecWithin w (.loop (.lt replica replicas) copyInitialCacheRow) u y
-      (copies * (12 * states + 8 + 2) + 2) := by
-    simpa only [show u.regs replica = 0 from rfl, Nat.sub_zero] using hy
-  exact ⟨y, by simpa only [initialiseCache, Nat.add_comm 1, Nat.add_assoc] using hu.seq hy', hp.2⟩
+  let P (k : ℕ) (u : Data 84) :=
+    u.regs m = states ∧ u.regs replicas = copies ∧ u.regs liveTable = base ∧
+    u.regs oldCache = cache ∧ u.regs zero = 0 ∧ u.regs one = 1 ∧
+    (∀ r < k, ∀ i < states, u.mem (cache + r * states + i) = (row i).toNat) ∧
+    ∀ a, a < cache ∨ cache + k * states ≤ a → u.mem a = s.mem a
+  apply WP.exists_execWithin
+  unfold initialiseCache
+  wram_exec [hz, fits_zero w]
+  refine WP.of_spec (ExecWithin.loop_count (N := copies) (T := 12 * states + 8) P
+      (fun _ hu => hu.2.1) ?_ (by wram_simp; omega) ?_) ?_
+  · intro u ⟨hum, huR, hub, huc, huz, huo, hmem, hframe⟩ hi
+    generalize hk : u.regs replica = k at hmem hframe hi ⊢
+    have hnext := Nat.add_one_mul k states
+    have hle := Nat.mul_le_mul_right states (show k + 1 ≤ copies from hi)
+    have hrow' (i : ℕ) (hi : i < states) : u.mem (base + i) = (row i).toNat :=
+      (hframe _ (Or.inl (by omega))).trans (hrow i hi)
+    have hword (i : ℕ) (hi : i < states) : Fits w (u.mem (base + i)) :=
+      h1.of_le (by rw [hrow' i hi]; exact Bool.toNat_le _)
+    have hout : Fits w (max (max base base) (cache + k * states) + states) := by
+      rw [max_self, max_eq_right (by omega)]
+      exact hfit.of_le (by omega)
+    apply WP.exists_execWithin
+    unfold copyInitialCacheRow
+    wram_exec [hum, hk, hub, huc, hfit.of_le (show k * states ≤ _ by omega),
+      hfit.of_le (show cache + k * states ≤ _ by omega)]
+    wram_call (writeMembershipRow_spec (count := states) (left := base) (right := base)
+        (output := cache + k * states))
+      [hout, Or.inl (show base + states ≤ cache + k * states by omega), hword] with v ⟨hv, hf⟩
+    wram_exec *
+    refine ⟨⟨by regs_frame, by regs_frame, by regs_frame, by regs_frame, by regs_frame,
+      by regs_frame, fun r hr j hj => ?_,
+      fun a ha => (hf a (by omega)).trans (hframe a (by omega))⟩, rfl⟩
+    obtain hr | rfl := Nat.lt_succ_iff_lt_or_eq.mp hr
+    · have := Nat.mul_le_mul_right states (Nat.succ_le_of_lt hr)
+      rw [Nat.succ_mul] at this
+      exact (hf _ (Or.inl (by omega))).trans (hmem r hr j hj)
+    · rw [Data.set_mem, hv j hj]
+      simp only [Data.set_mem, hrow' j hj, membershipBit]
+      cases row j <;> rfl
+  · exact ⟨hm, hR, hb, hc, hz, ho, fun r hr => by wram_simp at hr, fun _ _ => rfl⟩
+  · intro y ⟨⟨_, _, _, _, _, _, hmem, hframe⟩, _⟩
+    exact ⟨by wram_simp; simp only [Nat.mul_add]; omega, hmem, hframe⟩
 
 private structure InitialBanksPost (s y : Data 84) (states copies start : ℕ) (row : ℕ → Bool) : Prop
     where
@@ -3646,45 +2814,26 @@ private theorem initialiseBanks_spec (s : Data 84) (w states copies start : ℕ)
   have htFit : Fits w (table + 2 * (states * copies)) := hFit.of_le (by omega)
   obtain ⟨u, hU, urates, uframe⟩ :=
     initialiseRates_spec s w states rateTable hm rfl hz ho hFit hmFit
-  have uM : u.regs m = states := (hU.regs_eq (by decide)).trans hm
-  have uR : u.regs replicas = copies := (hU.regs_eq (by decide)).trans hr
-  have uS : u.regs startState = start := (hU.regs_eq (by decide)).trans hs
-  have uT : u.regs oldMeta = table := hU.regs_eq (by decide)
-  have uZ : u.regs zero = 0 := (hU.regs_eq (by decide)).trans hz
-  have uO : u.regs one = 1 := (hU.regs_eq (by decide)).trans ho
-  obtain ⟨v, hV, vmeta, vframe⟩ :=
-    initialiseMetadata_spec u w states copies start table uM uR uS uT uZ uO hstart htFit
-  have vM : v.regs m = states := (hV.regs_eq (by decide)).trans uM
-  have vR : v.regs replicas = copies := (hV.regs_eq (by decide)).trans uR
-  have vZ : v.regs zero = 0 := (hV.regs_eq (by decide)).trans uZ
-  have vO : v.regs one = 1 := (hV.regs_eq (by decide)).trans uO
-  have vL : v.regs liveTable = s.regs liveTable :=
-    (hV.regs_eq (by decide)).trans (hU.regs_eq (by decide))
-  have vC : v.regs oldCache = cache := (hV.regs_eq (by decide)).trans (hU.regs_eq (by decide))
+  obtain ⟨v, hV, vmeta, vframe⟩ := initialiseMetadata_spec u w states copies start table
+    (by regs_frame) (by regs_frame) (by regs_frame) (by regs_frame) (by regs_frame)
+    (by regs_frame) hstart htFit
   have vrow (i : ℕ) (hi : i < states) : v.mem (s.regs liveTable + i) = (row i).toNat := by
     rw [vframe _ (Or.inl (by omega)), uframe _ (Or.inl (by omega))]
     exact hrow i hi
   obtain ⟨y, hY, ycache, yframe⟩ := initialiseCache_spec v w states copies (s.regs liveTable) cache
-    row vM vR vL vC vZ vO h1 vrow hLiveBefore hcFit hCopiesFit
-  have yR : y.regs replicas = copies := (hY.regs_eq (by decide)).trans vR
+    row (by regs_frame) (by regs_frame) (by regs_frame) (by regs_frame) (by regs_frame)
+    (by regs_frame) h1 vrow hLiveBefore hcFit hCopiesFit
   let out := (y.set oldCount copies).set total copies
   have hout : ExecWithin w setInitialCount y out 2 := by
     unfold setInitialCount
-    wram_exec [yR]
-  have hcount : out.regs oldCount = copies := rfl
-  have htotal : out.regs total = copies := rfl
-  have hmem : out.mem = y.mem := rfl
-  refine ⟨out, (hU.seq (hV.seq (hY.seq hout))).mono (by omega), hcount, htotal, ?_, ?_, ?_, ?_⟩
-  · intro a ha hb
-    rw [hmem, yframe _ (Or.inr (by omega)), vframe _ (Or.inr (by omega))]
+    wram_exec [show y.regs replicas = copies by regs_frame]
+  refine ⟨out, (hU.seq (hV.seq (hY.seq hout))).mono (by omega), rfl, rfl,
+    fun a ha hb => ?_, fun i hi => ?_, ycache, fun a hac ham har => ?_⟩
+  · rw [Data.set_mem, Data.set_mem, yframe _ (Or.inr (by omega)), vframe _ (Or.inr (by omega))]
     exact urates a ha hb
-  · intro i hi
-    have hu : table + (i + i) < table + 2 * (states * copies) := by omega
-    rw [hmem, yframe _ (Or.inr (by omega)), yframe _ (Or.inr (by omega))]
+  · rw [Data.set_mem, Data.set_mem, yframe _ (Or.inr (by omega)), yframe _ (Or.inr (by omega))]
     exact vmeta i hi
-  · exact ycache
-  · intro a hac ham har
-    rw [hmem, yframe _ hac, vframe _ ham, uframe _ har]
+  · rw [Data.set_mem, Data.set_mem, yframe _ hac, vframe _ ham, uframe _ har]
 
 private structure BankLayout where
   cache : ℕ
@@ -4244,12 +3393,6 @@ private theorem updateStageNative_spec (x : Instance) (p t w depth : ℕ) (s : D
   exact ⟨out, he.mono (cubicRateUpdateSteps_le x p), ⟨hpost.1, hpost.2.1, hpost.2.2.1,
     hpost.2.2.2.1, hpost.2.2.2.2⟩, Rate.update_components_le prior hb hB hMiddle hPrior.1 hPrior.2⟩
 
-private theorem thinDistribution_empty_eq (next prior : Rate) (refs : List ℕ) :
-    thinDistribution next prior refs [] =
-      ProbComp.eval (normalize next.value (refs.map fun i => (i, prior.value))) := by
-  simp only [thinDistribution, normalize_commonPrior, ProbComp.eval_map, List.nil_append]
-  exact PMF.map_id _
-
 private theorem finishedNative_law (x : Instance) (p t w depth : ℕ) (s : Data 84)
     (target : Fin x.states) (prior next : Rate)
     (hp : ParametersLoaded x p t s)
@@ -4338,9 +3481,8 @@ private theorem finishedNative_law (x : Instance) (p t w depth : ℕ) (s : Data 
     change s.regs finishSamples + 2 * cap ≤ s.regs stageMeta at h
     dsimp only [scan]
     omega
-  have hOut : outputCacheEnd s width ≤ s.regs newMeta := by
-    rw [outputCacheEnd, hp.states_eq]
-    exact (Nat.add_le_add_left (Nat.mul_le_mul_right _ hNew') _).trans
+  have hOut : s.regs newCache + (s.regs newCount + width) * x.states ≤ s.regs newMeta :=
+    (Nat.add_le_add_left (Nat.mul_le_mul_right _ hNew') _).trans
       ((Nat.add_le_add_right (le_max_right (s.regs oldCache) (s.regs newCache)) _).trans
         (hg.cache_before.trans (min_le_right ..)))
   have hWidthEach (r : ℕ) (hr : r < copies) : (refs r).length ≤ scan := by
@@ -4388,6 +3530,7 @@ private theorem finishedNative_law (x : Instance) (p t w depth : ℕ) (s : Data 
           s.regs newRates ≤ a → a < s.regs newRates + 2 * x.states → y.mem a = s.mem a := by
         intro a ha hb
         have hcache : cache + y.regs newCount * s.regs m ≤ s.regs newMeta := by
+          rw [hp.states_eq]
           exact (Nat.add_le_add_left (Nat.mul_le_mul_right _ hy.stored_hi) _).trans hOut
         have htable' : s.regs newMeta ≤ table := Nat.le_add_right ..
         apply hy.frame a (Or.inr (by omega)) (Or.inl (by
@@ -5880,54 +5023,55 @@ private structure CoreEnvironment (x : Instance) (p t w : ℕ) (s : Data 84) : P
     s.mem (s.regs liveTable + d * x.states + i.val) = (x.reachableAtLength d i).toNat
 
 private theorem SettingsRegister.layerFixed {i : Fin 84} (hi : SettingsRegister i) : LayerFixed i :=
-  ⟨hi.1, hi.2.elim (fun h => Or.inl (by omega)) (fun h => Or.inr (Or.inr (Or.inr (Or.inr h))))⟩
-
-private theorem ScratchAllocated.transferOrientation {s y : Data 84} {layout : ScratchLayout}
-    (h : ScratchAllocated s layout ∨ ScratchAllocated s layout.swapped)
-    (hregs : ∀ i : Fin 84, 36 ≤ i.val → i.val < 50 → y.regs i = s.regs i) :
-    ScratchAllocated y layout ∨ ScratchAllocated y layout.swapped :=
-  h.imp (fun a => a.transfer hregs) (fun a => a.transfer hregs)
+  ⟨hi.1, by omega⟩
 
 private theorem CoreEnvironment.cache_after {x : Instance} {p t w : ℕ} {s : Data 84}
     (h : CoreEnvironment x p t w s) : s.regs arena ≤ min (s.regs oldCache) (s.regs newCache) := by
-  obtain ha | ha := h.allocated
-  · rw [h.params.arena_eq, ha.cache₀_eq, ha.cache₁_eq]
-    dsimp only [machineLayout, scratchLayout]
-    omega
+  obtain ha | ha := h.allocated <;>
   · rw [h.params.arena_eq, ha.cache₀_eq, ha.cache₁_eq]
     dsimp only [machineLayout, ScratchLayout.swapped, scratchLayout]
     omega
 
+private theorem CoreEnvironment.keys_le_arena {x : Instance} {p t w : ℕ} {s : Data 84}
+    (h : CoreEnvironment x p t w s) : keyAddress x ≤ s.regs arena :=
+  h.params.arena_eq ▸ Nat.le_add_right ..
+
+private theorem CoreEnvironment.columns_before_keys {x : Instance} {p t w : ℕ} {s : Data 84}
+    (h : CoreEnvironment x p t w s) :
+    s.regs falseColumns + x.states * x.states ≤ keyAddress x ∧
+      s.regs trueColumns + x.states * x.states ≤ keyAddress x := by
+  rw [h.params.false_eq, h.params.true_eq, keyAddress, Nat.mul_assoc]
+  omega
+
 private theorem CoreEnvironment.live_before_keys {x : Instance} {p t w : ℕ} {s : Data 84}
     (h : CoreEnvironment x p t w s) (d : ℕ) (hd : d ≤ x.length) :
     s.regs liveTable + d * x.states + x.states ≤ keyAddress x := by
-  have hh := Nat.mul_le_mul_right x.states (Nat.succ_le_succ hd)
-  rw [Nat.succ_eq_add_one, Nat.add_mul, one_mul, Nat.succ_eq_add_one, Nat.add_mul, one_mul] at hh
-  rw [h.params.live_eq]
-  unfold keyAddress
-  rw [Nat.add_mul, one_mul]
+  have hh := Nat.mul_le_mul_right x.states hd
+  rw [h.params.live_eq, keyAddress, Nat.add_mul, one_mul]
   omega
 
 private theorem CoreEnvironment.live_before {x : Instance} {p t w : ℕ} {s : Data 84}
     (h : CoreEnvironment x p t w s) (d : ℕ) (hd : d ≤ x.length) :
     s.regs liveTable + d * x.states + x.states ≤ s.regs arena :=
-  (h.live_before_keys d hd).trans (h.params.arena_eq ▸ Nat.le_add_right ..)
+  (h.live_before_keys d hd).trans h.keys_le_arena
 
 private theorem CoreEnvironment.false_before {x : Instance} {p t w : ℕ} {s : Data 84}
     (h : CoreEnvironment x p t w s) :
-    s.regs falseColumns + x.states * x.states ≤ s.regs arena := by
-  have hl := h.live_before 0 (Nat.zero_le _)
-  rw [h.params.live_eq] at hl
-  rw [h.params.false_eq]
-  nlinarith
+    s.regs falseColumns + x.states * x.states ≤ s.regs arena :=
+  h.columns_before_keys.1.trans h.keys_le_arena
 
 private theorem CoreEnvironment.true_before {x : Instance} {p t w : ℕ} {s : Data 84}
     (h : CoreEnvironment x p t w s) :
-    s.regs trueColumns + x.states * x.states ≤ s.regs arena := by
-  have hl := h.live_before 0 (Nat.zero_le _)
-  rw [h.params.live_eq] at hl
-  rw [h.params.true_eq]
-  nlinarith
+    s.regs trueColumns + x.states * x.states ≤ s.regs arena :=
+  h.columns_before_keys.2.trans h.keys_le_arena
+
+private theorem ScratchAllocated.transferOrientation {s y : Data 84} {layout : ScratchLayout}
+    (h : ScratchAllocated s layout ∨ ScratchAllocated s layout.swapped)
+    (hregs : ∀ i : Fin 84, 36 ≤ i.val → i.val < 50 → y.regs i = s.regs i) :
+    ScratchAllocated y layout ∨ ScratchAllocated y layout.swapped := by
+  obtain h | h := h <;> [left; right] <;>
+    · cases h
+      constructor <;> simp (disch := decide) only [hregs] <;> assumption
 
 private theorem CoreEnvironment.transfer {x : Instance} {p t w : ℕ} {s y : Data 84}
     (h : CoreEnvironment x p t w s)
@@ -5942,12 +5086,32 @@ private theorem CoreEnvironment.transfer {x : Instance} {p t w : ℕ} {s y : Dat
     cases hp
     constructor <;> rwa [hregs _ (by decide) (by decide)]
   · exact h.columns.frame (hregs _ (by decide) (by decide)) (hregs _ (by decide) (by decide))
-      (by rw [h.params.false_eq]; unfold keyAddress; nlinarith)
-      (by rw [h.params.true_eq]; unfold keyAddress; nlinarith) hmem
+      h.columns_before_keys.1 h.columns_before_keys.2 hmem
   · intro d hd i
     have hh := h.live_before_keys d hd
     rw [hregs liveTable (by decide) (by decide), hmem _ (by have := i.isLt; omega)]
     exact h.live d hd i
+
+/-- Deterministic code keeps the environment when it preserves the settings and the workspace
+pointers (every register in `[20, 50)` and `[78, 84)` except `run`) and the memory below the
+key array. -/
+private theorem CoreEnvironment.frame {x : Instance} {p t w T : ℕ} {s y : Data 84}
+    {c : Code .standard 84} (h : CoreEnvironment x p t w s) (he : ExecWithin w c s y T)
+    (hregs : ∀ i : Fin 84, 20 ≤ i.val → i.val < 50 ∨ 78 ≤ i.val → i ≠ run → c.Preserves i)
+    (hmem : ∀ a < keyAddress x, y.mem a = s.mem a) : CoreEnvironment x p t w y := by
+  have ha (i : Fin 84) (lo : 36 ≤ i.val) (hi : i.val < 50) : y.regs i = s.regs i :=
+    he.regs_eq (hregs i (by omega) (Or.inl hi) (by rintro rfl; contradiction))
+  exact h.transfer (he.bounded h.bounded) (ScratchAllocated.transferOrientation h.allocated ha)
+    (fun i hi hn => he.regs_eq (hregs i hi.1 (hi.2.imp_left fun _ => by omega) hn)) hmem
+
+private theorem readLayer_transport {s y : Data 84} {layout : BankLayout}
+    {states copies processed stored bound : ℕ}
+    (h : ValidCache s layout states copies processed stored bound)
+    (hf : BankFrame layout states copies processed stored s y)
+    (ht : y.regs total = s.regs total) :
+    readLayer states copies processed layout y = readLayer states copies processed layout s := by
+  simp only [readLayer, ht]
+  exact congrArg (SampleBanks.mk · _) (readLayer_rows_transport h hf)
 
 private structure CoreInv (x : Instance) (p t w done : ℕ) (s : Data 84) : Prop where
   env : CoreEnvironment x p t w s
@@ -5957,13 +5121,9 @@ private structure CoreInv (x : Instance) (p t w done : ℕ) (s : Data 84) : Prop
     ValidCache s (activeLayout s) x.states (s.regs replicas) x.states (s.regs oldCount)
       (rateMultiplierBound x (cubicParameters x p) ^ done)
 
-private theorem prepareExtensions_fixed
-  : ∀ i : Fin 84, LayerFixed i → prepareExtensions.Preserves i := by
-  intro i hi
-  apply prepareExtensions_preserves (by have := hi.1; omega)
-  all_goals
-    rintro rfl
-    exact (by decide : ¬LayerFixed _) hi
+private def coreView (x : Instance) (p : ℕ) (s : Data 84) :
+    Option (SampleBanks (Vector Bool x.states)) :=
+  cappedLayerView x (cubicParameters x p) (s.regs replicas) x.states (activeLayout s) s
 
 private theorem prepareLayer_spec (x : Instance) (p t w done : ℕ) (s : Data 84)
     (h : CoreInv x p t w done s) (hDone : done ≤ x.length)
@@ -5973,61 +5133,46 @@ private theorem prepareLayer_spec (x : Instance) (p t w done : ℕ) (s : Data 84
       LayerSource x p t w done y ∧
       (∀ i, LayerFixed i ∨ i = total → y.regs i = s.regs i) ∧
       (∀ a < s.regs arena, y.mem a = s.mem a) ∧
-      readLayer x.states (y.regs replicas) x.states (activeLayout y) y =
-        readLayer x.states (s.regs replicas) x.states (activeLayout s) s := by
-  let params := cubicParameters x p
-  let hc := h.env.cache_after
-  let hs := workspaceBounds s x p t h.env.allocated
+      coreView x p s =
+        some (readLayer x.states (y.regs replicas) x.states (activeLayout y) y) := by
+  have hc := h.env.cache_after
+  have hs := workspaceBounds s x p t h.env.allocated
   have hv := h.valid hCap
   have hOld := h.old_le.trans_lt hCap
-  have hMaxRate := le_max_left (s.regs oldRates) (s.regs newRates)
   have hc' := hs.oldCache_before_meta
   have hm := hs.oldMeta_before_rate
+  rw [← h.env.copies] at hm
   have hr := hs.rate_before
   have hW := hs.witness_before
   have hB := Nat.mul_le_mul_right x.states
     (show s.regs oldCount ≤ 3 * (cubicParameters x p).sampleCap by omega)
+  have hB₂ := Nat.mul_le_mul_right x.states (Nat.mul_le_mul_left 2 hOld.le)
+  have hLive := h.env.live_before done hDone
   have hcBefore : s.regs oldCache + s.regs oldCount * x.states ≤ s.regs witnesses := by omega
-  have hf : s.regs falseColumns + x.states * x.states ≤ s.regs witnesses :=
-    h.env.false_before.trans ((hc.trans (min_le_left ..)).trans (by omega))
-  have ht : s.regs trueColumns + x.states * x.states ≤ s.regs witnesses :=
-    h.env.true_before.trans ((hc.trans (min_le_left ..)).trans (by omega))
-  have hFits : Fits w (s.regs witnesses + (2 * s.regs oldCount) * x.states) :=
-    (h.env.bounded.1 stageSamples).of_le (hW |> Nat.le_trans
-      (Nat.add_le_add_left (Nat.mul_le_mul_right _ (Nat.mul_le_mul_left 2 hOld.le)) _))
   obtain ⟨y, he, hwit, hframe⟩ := prepareExtensions_spec x s w (s.regs oldCount) (s.regs oldCache)
     (s.regs witnesses) (fun i => readCacheRow x.states (s.regs oldCache) i s) h.env.params.states_eq
-    rfl rfl rfl h.env.params.zero_eq h.env.params.one_eq hv.readCell h.env.columns hf ht hcBefore
-    hFits (h.env.bounded.1 oldCount)
-  have hregs (i) (hi : LayerFixed i ∨ i = total) : y.regs i = s.regs i := by
-    rcases hi with hf | rfl
-    · exact he.regs_eq (prepareExtensions_fixed _ hf)
-    · exact he.regs_eq (prepareExtensions_preserves (by decide) (by decide) (by decide) (by decide))
+    rfl rfl rfl h.env.params.zero_eq h.env.params.one_eq hv.readCell h.env.columns
+    (h.env.false_before.trans (by omega)) (h.env.true_before.trans (by omega)) hcBefore
+    ((h.env.bounded.1 stageSamples).of_le (by omega)) (h.env.bounded.1 oldCount)
+  have hregs (i : Fin 84) (hi : LayerFixed i ∨ i = total) : y.regs i = s.regs i := by
+    have hk : 14 ≤ i.val ∧ i ≠ sample ∧ i ≠ currentRow ∧ i ≠ outputRow := by revert i; decide
+    exact he.regs_eq (prepareExtensions_preserves hk.1 hk.2.1 hk.2.2.1 hk.2.2.2)
   have hL (i) (hi : LayerFixed i) := hregs i (Or.inl hi)
-  have hMem (a) (ha : a < s.regs arena) : y.mem a = s.mem a :=
-    hframe a (Or.inl (by have := hc.trans (min_le_left ..); omega))
+  have hlow (a) (ha : a < s.regs witnesses) : y.mem a = s.mem a := hframe a (Or.inl ha)
+  have hMem (a) (ha : a < s.regs arena) : y.mem a = s.mem a := hlow a (by omega)
   have hBank : BankFrame (activeLayout s) x.states (s.regs replicas) x.states
-    (s.regs oldCount) s y := by
-    refine ⟨?_, ?_, ?_⟩
-    · intro a _ ha
-      change a < s.regs oldCache + s.regs oldCount * x.states at ha
-      exact hframe a (Or.inl (ha.trans_le hcBefore))
-    · intro a _ ha
-      change a < s.regs oldMeta + 2 * (x.states * s.regs replicas) at ha
-      rw [h.env.copies] at ha
-      exact hframe a (Or.inl (by omega))
-    · intro a _ ha
-      change a < s.regs oldRates + 2 * x.states at ha
-      exact hframe a (Or.inl (by omega))
-  have hLive : s.regs liveRow + x.states ≤ s.regs arena := h.live_eq ▸ h.env.live_before done hDone
+      (s.regs oldCount) s y := by
+    constructor <;> intro a _ ha <;> dsimp only [activeLayout] at ha <;> exact hlow a (by omega)
   have hRows (i : ℕ) (hi : i < s.regs oldCount) :
       readCacheRow x.states (y.regs oldCache) i y
         = readCacheRow x.states (s.regs oldCache) i s := by
     funext j
     have hh := Nat.mul_le_mul_right x.states (Nat.succ_le_of_lt hi)
-    rw [Nat.succ_eq_add_one, Nat.add_mul, one_mul] at hh
-    simp only [readCacheRow, hL oldCache (by decide)]
-    rw [hframe _ (Or.inl (by have := j.isLt; omega))]
+    rw [Nat.succ_mul] at hh
+    have ha : s.regs oldCache + i * x.states + j.val < s.regs witnesses := by
+      have := j.isLt
+      omega
+    simp only [readCacheRow, hL oldCache (by decide), hlow _ ha]
   have hSource : LayerSource x p t w done y := by
     refine ⟨h.env.params.transfer hL, hs.transfer (fun i hi _ => hL i hi),
       (hL _ (by decide)).trans h.env.copies,
@@ -6035,9 +5180,9 @@ private theorem prepareLayer_spec (x : Instance) (p t w done : ℕ) (s : Data 84
     · exact h.env.columns.frame (hL _ (by decide)) (hL _ (by decide))
         h.env.false_before h.env.true_before hMem
     · intro j
-      rw [hL liveRow (by decide), hMem _ (by have := j.isLt; omega), h.live_eq]
+      rw [hL liveRow (by decide), hMem _ (by have := j.isLt; have := h.live_eq; omega), h.live_eq]
       exact h.env.live done hDone j
-    · simpa only [hL liveRow (by decide), hL arena (by decide)] using hLive
+    · simpa only [hL liveRow (by decide), hL arena (by decide), h.live_eq] using hLive
     · simpa only [hL falseColumns (by decide), hL arena (by decide)] using h.env.false_before
     · simpa only [hL trueColumns (by decide), hL arena (by decide)] using h.env.true_before
     · simpa only [hL arena (by decide), hL oldCache (by decide), hL newCache (by decide)] using hc
@@ -6049,12 +5194,8 @@ private theorem prepareLayer_spec (x : Instance) (p t w done : ℕ) (s : Data 84
       exact hwit i hi b j
     · simpa only [hL oldCount (by decide)] using hOld
   refine ⟨y, he, hSource, hregs, hMem, ?_⟩
-  rw [hL replicas (by decide), activeLayout_fixed hL]
-  have hRows := readLayer_rows_transport hv hBank
-  have hTotal := hregs total (Or.inr rfl)
-  unfold readLayer at *
-  rw [hTotal]
-  exact congrArg (fun rows => SampleBanks.mk rows (s.regs total)) hRows
+  rw [coreView, cappedLayerView, ite_eq_left hCap, hL replicas (by decide), activeLayout_fixed hL,
+    readLayer_transport hv hBank (hregs total (Or.inr rfl))]
 
 private def layerBudget (states copies occupied : ℕ) : ℕ :=
   2048 * states ^ 2 * copies + 256 * states ^ 2 * occupied
@@ -6073,15 +5214,7 @@ private theorem layerInstructionBudget_le (m copies occupied : ℕ) (hm : 0 < m)
   have hA₁ : m * occupied ≤ m ^ 2 * occupied := Nat.mul_le_mul_right _ hmSq
   have hA₂ : occupied ≤ m ^ 2 * occupied := Nat.le_mul_of_pos_left _ hPosSq
   unfold witnessPairSteps destinationSteps stagingSteps remainingDestinationSteps layerBudget
-  have h : (occupied * (2 * (m * (12 * m + 12) + 10) + 5) + 4) +
-      (m * ((22 * m + 14 + ((28 * m + 13) * copies + 18 * (2 * occupied) + 4 +
-        (1530 * copies * m + ((12 * m + 29) * (2 * occupied) + 33 * copies + 3)))) + 5) + 4) +
-          18 + 2 =
-        1558 * (m ^ 2 * copies) + 46 * (m * copies) +
-          48 * (m ^ 2 * occupied) + 118 * (m * occupied) + 25 * occupied +
-          22 * m ^ 2 + 26 * m + 28 := by ring
-  rw [h, Nat.mul_assoc 2048, Nat.mul_assoc 256]
-  omega
+  linarith
 
 private def cacheReserve (cap total stored : ℕ) : ℕ :=
   if total < cap then cap - total + stored else 0
@@ -6142,14 +5275,7 @@ private theorem cubicCorePotential_le (x : Instance) (p : ℕ) :
   change corePotential x.states copies x.length cap 0 copies copies ≤ 320 * cap * x.states ^ 2
   unfold corePotential
   rw [Nat.sub_zero]
-  have e₁ : 64 * x.states ^ 2 * (32 * copies * x.length) =
-      2048 * x.states ^ 2 * copies * x.length := by ring
-  have e₂ : 64 * x.states ^ 2 * cap = 64 * (cap * x.states ^ 2) := by ring
-  have e₃ : 256 * x.states ^ 2 * cap = 256 * (cap * x.states ^ 2) := by ring
-  rw [e₁, e₂] at h3
-  rw [e₃] at h4
-  rw [Nat.mul_assoc 320]
-  omega
+  linarith
 
 private theorem selectEstimate_spec (rates : List (Option Rate)) (s : Data 84)
     (w base width : ℕ) (hne : 0 < rates.length)
@@ -6224,15 +5350,6 @@ private theorem swapBanks_preservesSettings {i : Fin 84} (hi : SettingsRegister 
   have hPreserves : ∀ i : Fin 84, SettingsRegister i → swapBanks.Preserves i := by decide +kernel
   exact hPreserves i hi
 
-private theorem advanceDepth_preserves {i : Fin 84} (hi : i ≠ depth) (hj : i ≠ liveRow) :
-    advanceDepth.Preserves i := by
-  simp only [advanceDepth, Code.Preserves, Op.dest, Op.bin, ne_eq, Option.some.injEq]
-  exact ⟨Ne.symm hi, Ne.symm hj⟩
-
-private def coreView (x : Instance) (p : ℕ) (s : Data 84) :
-    Option (SampleBanks (Vector Bool x.states)) :=
-  cappedLayerView x (cubicParameters x p) (s.regs replicas) x.states (activeLayout s) s
-
 private theorem cubic_copies_pos (x : Instance) (p : ℕ) :
     0 < (cubicParameters x p).batchSize * (cubicParameters x p).batches :=
   Nat.mul_pos (cubic_batch_pos x p) (by change 0 < 8 * _ + 1; omega)
@@ -6264,7 +5381,6 @@ private theorem activeLayer_law (x : Instance) (p t w done : ℕ) (s : Data 84)
       (some (readLayer x.states (u.regs replicas) x.states (activeLayout u) u)) done) =
         ProbComp.eval (sampleCachedLayer x params (coreView x p s) done) := by
     rw [hRead]
-    simp only [coreView, cappedLayerView, ite_eq_left hCap]
   have hD : ExecRandLaw w sampleDestinations u
       (fun y => DestinationLoopInv x p t w done u y x.states ∧ y.regs dest = x.states)
       budget (x.states * (4 * s.regs oldCount)) view
@@ -6464,18 +5580,13 @@ private theorem startCore_spec (x : Instance) (p t w : ℕ) (s : Data 84)
       (hl : i ≠ liveRow) (hDest : i ≠ dest) : y.regs i = s.regs i := by
     simpa only [y, Data.set_regs, Function.update_of_ne hd, Function.update_of_ne hl]
       using hU i hi hc hDest
-  have hAlloc := ScratchAllocated.transferOrientation h.allocated fun i hlo hhi => by
-    apply hY i ⟨by omega, Or.inl (by omega)⟩
-    all_goals
-      rintro rfl
-      contradiction
   have hyReg (i : Fin 84) (hi : SettingsRegister i) : y.regs i = s.regs i := by
     apply hY i hi.layerFixed
     all_goals rintro rfl; exact (by decide : ¬SettingsRegister _) hi
   have hFrame (a : ℕ) (ha : a < s.regs arena) : y.mem a = s.mem a :=
     hu.frame a (Or.inl (ha.trans_le hC)) (Or.inl (by omega)) (Or.inl (by omega))
-  have hYEnv := h.transfer ((hInit.seq hStart).bounded h.bounded) hAlloc (fun i hi _ => hyReg i hi)
-    (fun a ha => hFrame a (ha.trans_le (h.params.arena_eq ▸ Nat.le_add_right ..)))
+  have hYEnv := h.frame (hInit.seq hStart) (by decide +kernel) fun a ha =>
+    hFrame a (ha.trans_le (h.params.arena_eq ▸ Nat.le_add_right ..))
   have hLayout : activeLayout y = activeLayout s := by
     unfold activeLayout
     rw [hY oldCache (by decide) (by decide) (by decide) (by decide) (by decide),
@@ -6516,25 +5627,15 @@ private theorem skipLayer_spec (x : Instance) (p t w done : ℕ) (s : Data 84)
   have hExec : ExecWithin w advanceDepth s z 2 := by
     unfold advanceDepth
     wram_exec [hdepth, h.env.params.one_eq, h.env.params.states_eq, he, hD, hR]
-  have hReg (i) (hi : i ≠ depth) (hj : i ≠ liveRow) : z.regs i = s.regs i :=
-    hExec.regs_eq (advanceDepth_preserves hi hj)
-  have hZ (i) (hi : SettingsRegister i) : z.regs i = s.regs i := by
-    apply hReg i
-    all_goals rintro rfl; exact (by decide : ¬SettingsRegister _) hi
-  have hAlloc := ScratchAllocated.transferOrientation (y := z) h.env.allocated (fun i hlo hhi =>
-    hReg i (by
-      rintro rfl
-      exact (by decide : ¬depth.val < 50) hhi) (by
-      rintro rfl
-      exact (by decide : ¬liveRow.val < 50) hhi))
+  have hZ (i) (hi : SettingsRegister i) : z.regs i = s.regs i :=
+    hExec.regs_eq ((by decide +kernel : ∀ i : Fin 84, SettingsRegister i →
+      advanceDepth.Preserves i) i hi)
   have hT : z.regs total = s.regs total := rfl
   have hO : z.regs oldCount = s.regs oldCount := rfl
   have hView : coreView x p z = none := by
     simp only [coreView, cappedLayerView, hT, ite_eq_right hcap]
-  refine ⟨z, hExec, ⟨h.env.transfer (hExec.bounded h.env.bounded) hAlloc (fun i hi _ => hZ i hi)
-    (fun _ _ => rfl),
-    ?_, hO ▸ hT ▸ h.old_le, fun ha => (hcap (hT ▸ ha)).elim⟩,
-    rfl, hT, hO, hView, hZ, rfl⟩
+  refine ⟨z, hExec, ⟨h.env.frame hExec (by decide +kernel) fun _ _ => rfl, ?_,
+    hO ▸ hT ▸ h.old_le, fun ha => (hcap (hT ▸ ha)).elim⟩, rfl, hT, hO, hView, hZ, rfl⟩
   rw [hZ liveTable (by decide)]
   rfl
 
@@ -6710,8 +5811,7 @@ private theorem coreInitSteps_le (x : Instance) (p : ℕ) :
     exact Nat.mul_le_mul hc hms
   unfold coreInitSteps
   change 8 * m + 14 * (m * r) + r * (12 * m + 10) + 16 + 8 ≤ 80 * c * m ^ 2
-  rw [show r * (12 * m + 10) = 12 * (m * r) + 10 * r by ring, Nat.mul_assoc 80]
-  omega
+  linarith
 
 private theorem executeCore_law (x : Instance) (p t w : ℕ) (s : Data 84)
     (hw : countNFAWordWidth x p t ≤ w) (hlive : x.reachableAtLength x.length x.accept = true)
@@ -6730,21 +5830,13 @@ private theorem executeCore_law (x : Instance) (p t w : ℕ) (s : Data 84)
     (Q := fun y => CoreRunPost s y ∧ CoreEnvironment x p t w y) hL (by
       intro y ⟨hy, hyM, hyR⟩
       obtain ⟨z, he, hzRate, hzNum, hzDen, hzMem⟩ := readCoreResult_spec x p t w y hy
-      have hzReg (i : Fin 84) (hi : SettingsRegister i) : z.regs i = y.regs i := by
-        apply he.regs_eq
-        have hpres : ∀ i : Fin 84, SettingsRegister i → readCoreResult.Preserves i := by
-          decide +kernel
-        exact hpres i hi
+      have hzReg (i : Fin 84) (hi : SettingsRegister i) : z.regs i = y.regs i :=
+        he.regs_eq ((by decide +kernel : ∀ i : Fin 84, SettingsRegister i →
+          readCoreResult.Preserves i) i hi)
       have hArena := huReg arena (by decide)
       have hEarly (a) (ha : a < s.regs arena) : z.mem a = s.mem a := by
         rw [hzMem, hyM a (hArena.symm ▸ ha), huMem a ha]
-      have hzEnv : CoreEnvironment x p t w z := by
-        have hKeep : ∀ i : Fin 84, 36 ≤ i.val → i.val < 50 → readCoreResult.Preserves i := by
-          decide +kernel
-        have hAlloc := ScratchAllocated.transferOrientation hy.env.allocated fun i lo hi =>
-          he.regs_eq (hKeep i lo hi)
-        exact hy.env.transfer (he.bounded hy.env.bounded) hAlloc (fun i hi _ => hzReg i hi)
-          (fun a _ => congrFun hzMem a)
+      have hzEnv := hy.env.frame he (by decide +kernel) fun a _ => congrFun hzMem a
       have hs' (i) (hi : SettingsRegister i) :=
         (hzReg i hi).trans ((hyR i hi).trans (huReg i hi))
       have hz : CoreRunPost s z :=
@@ -6860,15 +5952,7 @@ private theorem executeAndSave_law (x : Instance) (p t w idx : ℕ) (s : Data 84
         rw [List.map_append, List.map_singleton, hzMem]
         have hh := hYSame.append_one (estimateKey base (rawCoreRate y))
         rwa [List.length_map, hLen] at hh
-      have hFixed (i : Fin 84) (hi : SettingsRegister i) : i ≠ run → z.regs i = y.regs i := by
-        have hKeep : ∀ i : Fin 84, SettingsRegister i → i ≠ run → saveRawKey.Preserves i := by
-          decide +kernel
-        exact fun hn => he.regs_eq (hKeep i hi hn)
-      have hKeep : ∀ i : Fin 84, 36 ≤ i.val → i.val < 50 → saveRawKey.Preserves i := by
-        decide +kernel
-      have hAlloc := ScratchAllocated.transferOrientation hyEnv.allocated fun i lo hi =>
-        he.regs_eq (hKeep i lo hi)
-      have hEnv := hyEnv.transfer (he.bounded hyEnv.bounded) hAlloc hFixed (fun a ha => by
+      have hEnv := hyEnv.frame he (by decide +kernel) (fun a ha => by
         rw [hzMem, Function.update_of_ne (show a ≠ addr + idx by
           change a < addr at ha
           omega)])
@@ -6924,14 +6008,8 @@ private theorem repeatCores_law (x : Instance) (p t w : ℕ) (s : Data 84)
   have hu : ExecWithin (B := .standard) w (.op (.copy run zero)) s u 1 := by
     simpa only [h.params.zero_eq] using (ExecWithin.copy (B := .standard) (x := s)
       (w := w) (d := run) (s := zero))
-  have hFrame (i) (hi : i ≠ run) : u.regs i = s.regs i := Function.update_of_ne hi ..
-  have hAlloc := ScratchAllocated.transferOrientation h.allocated fun i hlo hhi =>
-    hFrame i (by
-      rintro rfl
-      contradiction)
   have hSeed : RepeatInv x p t w 0 u :=
-    ⟨h.transfer (hu.bounded h.bounded) hAlloc (fun i _ => hFrame i) (fun _ _ => rfl),
-      [], rfl, nofun, Block.holdsList_nil _ _⟩
+    ⟨h.frame hu (by decide +kernel) fun _ _ => rfl, [], rfl, nofun, Block.holdsList_nil _ _⟩
   have hc : u.regs run = 0 := rfl
   have hLoop := ExecRandLaw.loop_range (RepeatInv x p t w) obs κ
     (fun _ => coreSteps x p + 16) (fun _ => coreSteps x p)
@@ -6999,8 +6077,7 @@ private theorem repeatCores_law (x : Instance) (p t w : ℕ) (s : Data 84)
 
 private theorem inputFits (x : Instance) (p t w : ℕ) (hw : countNFAWordWidth x p t ≤ w) :
     InputFits w (countNFAInput x p t) := by
-  have hk : Fits w (keyAddress x) := (scratch_fits x p t w hw).of_le
-    ((scratch_after_live x p t).trans (Nat.le_add_right _ _ |>.trans (Nat.le_add_right _ _)))
+  have hk := keyAddress_fits hw
   let scale := p + t + x.length + x.states + (cubicParameters x p).sampleCap +
     rateMultiplierBound x (cubicParameters x p) + estimateKeyWidth x (cubicParameters x p) + 1
   have hparam (v : ℕ) (hv : v ≤ scale) : Fits w v :=
@@ -7048,20 +6125,10 @@ private theorem readLiveFlag_spec (x : Instance) (p t w : ℕ) (s : Data 84)
     unfold readLiveFlag
     wram_exec (disch := exact hFit.of_le (by unfold a; omega))
       [h.params.length_eq, h.params.states_eq, h.params.accept_eq, a, hMem, h.bounded.2]
-  have hRegs (i : Fin 84) (hi : SettingsRegister i) : y.regs i = s.regs i := by
-    have hPres : ∀ i : Fin 84, SettingsRegister i → readLiveFlag.Preserves i := by decide +kernel
-    exact hIns.regs_eq (hPres i hi)
-  have hKeep : ∀ i : Fin 84, 36 ≤ i.val → i.val < 50 → readLiveFlag.Preserves i := by
-    decide +kernel
-  have hAlloc := ScratchAllocated.transferOrientation h.allocated fun i lo hi =>
-    hIns.regs_eq (hKeep i lo hi)
-  have hEnv := h.transfer (hIns.bounded h.bounded) hAlloc (fun i hi _ => hRegs i hi)
-    (fun _ _ => rfl)
-  have he : ¬(Cond.eq flag zero).Holds y := by
-    change ¬y.regs flag = y.regs zero
-    rw [hRegs zero (by decide), h.params.zero_eq]
-    exact Nat.one_ne_zero
-  exact ⟨y, hIns, hEnv, he⟩
+  refine ⟨y, hIns, h.frame hIns (by decide +kernel) fun _ _ => rfl, ?_⟩
+  change ¬y.regs flag = y.regs zero
+  rw [hIns.regs_eq (i := zero) (by decide), h.params.zero_eq]
+  exact Nat.one_ne_zero
 
 private def certifiedBudget (x : Instance) (p t : ℕ) : ℕ :=
   4096 * ((cubicParameters x p).sampleCap * x.states ^ 2 * (8 * t + 1))
@@ -7088,9 +6155,7 @@ private theorem totalNativeSteps_le (x : Instance) (p t : ℕ) (hn : 0 < x.lengt
   change preprocessingSteps x p + 7 + (r * (400 * c * m ^ 2 + 18) + 3 + (sort + 9)) ≤
     4096 * volume
   rw [show r * (400 * c * m ^ 2 + 18) = 400 * volume + 18 * r by unfold volume; ring]
-  rw [Nat.mul_assoc 320] at hPrep
-  rw [Nat.mul_assoc 2414] at hMed
-  omega
+  linarith
 
 /-- Decode register 10 of a halted sampler configuration as an exact rational. -/
 def decodeCountNFA (x : Instance) (p : ℕ) : RandCfg 84 → ℚ
