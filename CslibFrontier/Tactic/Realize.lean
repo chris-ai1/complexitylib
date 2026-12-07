@@ -218,10 +218,11 @@ register_option realize.closeFromDomain : Bool := {
   descr := "realize: close entry goals that are conjuncts of the requested domain"
 }
 
-/-- Close entry goals about numerals only (`2 ≠ 0`) by `decide`. -/
+/-- Close entry goals about numerals only (`2 ≠ 0`) by `decide`, and randomized conditions
+`∀ a s', … → True`. -/
 register_option realize.closeNumerals : Bool := {
   defValue := false
-  descr := "realize: close entry goals about numerals only by `decide`"
+  descr := "realize: close entry goals about numerals only, or trivially true, by `decide`"
 }
 
 /-- Combinator bundle for ordinary `Realizes` goals. -/
