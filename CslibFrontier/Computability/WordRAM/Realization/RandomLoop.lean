@@ -247,7 +247,7 @@ iteration. -/
 theorem iterationMax_le {body : δ × σ → ProbOracleComp Memory.Op.Result σ}
     {g : δ × σ → Memory.State → ℕ} {K : ℕ} (h : ∀ x s, g x s ≤ K) (d : δ) (fuel : ℕ) (a : σ)
     (s : Memory.State) : iterationMax body g d fuel a s ≤ K :=
-  Finset.sup_le fun j _ => (pathCost_mono (fun b t => h (d, b) t) s).trans_eq (pathMax_const _ _ _)
+  Finset.sup_le fun _ _ => (pathCost_mono (fun b t => h (d, b) t) s).trans_eq (pathMax_const _ _ _)
 
 namespace RealizesRand
 
