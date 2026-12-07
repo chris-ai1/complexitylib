@@ -8,6 +8,7 @@ module
 -- upstream: candidate
 
 public import CslibFrontier.Computability.Complexity.Problems.SharpNFA.Client.CoreCert
+public import CslibFrontier.Computability.Complexity.Problems.SharpNFA.Client.Outer
 import CslibFrontier.Tactic.RealizeRand
 
 /-!
