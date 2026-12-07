@@ -83,9 +83,11 @@ the sample cap `cap`:
 6. Certificates of the composite clients: the whole destination step with amortized staging and
    finishing loops (`realizes_destination`, `Client.DestFull`), the destination loop step, one
    layer and one step of the core loop (`realizes_destLoopStep`, `realizes_layerRun`,
-   `realizes_coreStep`, `Client.LayerCert`). Still missing: the core loop charged along the
-   layer potential, the core run, the repetitions and the median, reading the header and
-   computing the parameters, and the headline.
+   `realizes_coreStep`, `Client.LayerCert`), the loop over the layers charged along the potential
+   of the samples under the cap (`realizes_coreLoop`, `Client.CoreCert`), the median
+   (`realizes_medianKey`, `Client.MedianCert`), the core run, one repetition and the estimator
+   (`realizes_coreRun`, `realizes_repStep`, `realizes_outerRun`, `Client.RunCert`). Still
+   missing: reading the header and computing the parameters, and the headline.
 
 The coins of the thinning phases draw `u` uniform below `q.num * p.den` and keep a candidate
 when `u < p.num * q.den`; this is `ProbComp.bernoulliRat (p.value / q.value)` in law

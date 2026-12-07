@@ -14,6 +14,22 @@ import CslibFrontier.Tactic.RealizeRand
 
 /-!
 # Certificates of the core run, the repetitions and the estimator
+
+`realize` certifies the core run (`coreRunBranch`, with the initial abort flag and the copy of the
+last rates as branches), one repetition (`repStepBranch`, with the key's `if` as branches) and
+the estimator `outerRun`, whose loop over the repetitions has a constant budget per repetition.
+Their domains carry the hypotheses of the couplings (`coreRun_refines`, `repLoop_refines`,
+`medianKey_spec`), which give the facts needed at the reached states.
+
+## Main definitions
+
+* `CoreRunFits`, `RepStepFits`, `OuterFits`: the domains.
+* `coreTime`, `outerTime`: the explicit time budgets.
+
+## Main results
+
+* `coreRun_setup`: the live table and the initial banks, and the domain of the layer loop.
+* `realizes_coreRun`, `realizes_repStep`, `realizes_outerRun`: the certificates.
 -/
 
 @[expose] public section
