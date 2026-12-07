@@ -600,7 +600,6 @@ theorem realizes_destTail :
   · exact hP.front.of_le (by omega)
   · exact hP.front.of_le (by omega)
   · exact tail_finishFits hP hmodg hfr2 hnext
-  · exact fun _ _ _ => trivial
   · simp only [memoryCost_pure, memoryCost_write, DestEnv.fin]
     rw [hrest]
     change memoryCost (groupTotals (e.stageMeta + 1, e.beta, e.gamma, e.totals)) s +
