@@ -1,0 +1,268 @@
+/-
+Copyright (c) 2026 Christian Reitwiessner. All rights reserved.
+Released under Apache 2.0 license as described in the file LICENSE.
+Authors: Christian Reitwiessner
+-/
+
+module
+-- upstream: candidate
+
+public import CslibFrontier.Computability.Complexity.Problems.SharpNFA.Client.Rows
+import CslibFrontier.Tactic.Realize
+
+/-!
+# Sample banks as memory clients
+
+`prepareExtensions` writes both witness rows of every sample of a layer (the extensions of
+`prepareLayerWith extendCache`), and `initBanks` writes the initial rates, bank metadata and
+cache rows (`initialCachedSamples`).
+-/
+
+@[expose] public section
+
+namespace Cslib.Complexity.SharpNFA.Client
+
+open Cslib.DataStructure Cslib.WordRAM Cslib.WordRAM.Realization
+
+/-! ## Extensions -/
+
+/-- Both witness rows of sample `k`: the cache row at `cache + m * k`, the witness rows at
+`wit + m * (2 * k)` (false) and `wit + m * (2 * k + 1)` (true). -/
+def extensionStep : (ℕ × ℕ × ℕ × ℕ × ℕ) × ℕ → Memory.Prog ℕ
+  | ((m, colF, colT, cache, wit), k) => do
+    let _ ← witnessRow (cache + m * k, colF, m, wit + m * (2 * k))
+    let _ ← witnessRow (cache + m * k, colT, m, wit + m * (2 * k + 1))
+    pure (k + 1)
+
+/-- The arguments of `prepareExtensions`. -/
+structure ExtensionArgs where
+  /-- The number of states. -/
+  states : ℕ
+  /-- The false-letter matrix. -/
+  colF : ℕ
+  /-- The true-letter matrix. -/
+  colT : ℕ
+  /-- The cache rows. -/
+  cache : ℕ
+  /-- The witness rows. -/
+  wit : ℕ
+  /-- The number of samples. -/
+  count : ℕ
+
+/-- Word encoding of `ExtensionArgs`. -/
+word_enc_structure extensionArgsWords : ExtensionArgs where
+  states : wordWords,
+  colF : wordWords,
+  colT : wordWords,
+  cache : wordWords,
+  wit : wordWords,
+  count : wordWords
+
+/-- Both witness rows of each of the `count` samples of the cache. -/
+def prepareExtensions (a : ExtensionArgs) : Memory.Prog ℕ :=
+  iterate extensionStep (a.states, a.colF, a.colT, a.cache, a.wit) a.count 0
+
+/-- The geometric precondition of `prepareExtensions`: matrices, cache and witness rows are
+consecutive regions in this order below the frontier. -/
+def ExtensionFits (a : ExtensionArgs) (s : Memory.State) : Prop :=
+  a.colF + a.states * a.states ≤ a.cache ∧ a.colT + a.states * a.states ≤ a.cache ∧
+    a.cache + a.states * a.count ≤ a.wit ∧ a.wit + a.states * (2 * a.count) ≤ s.frontier
+
+/-- The domain of `extensionStep`. -/
+def ExtensionStepFits (w : ℕ) : (ℕ × ℕ × ℕ × ℕ × ℕ) × ℕ → Memory.State → Prop
+  | ((m, colF, colT, cache, wit), k), s =>
+    colF + m * m ≤ cache ∧ colT + m * m ≤ cache ∧ cache + m * (k + 1) ≤ wit ∧
+      wit + m * (2 * k + 2) ≤ s.frontier ∧ Fits w s.frontier ∧ Fits w (2 * k + 1)
+
+theorem realizes_extensionStep :
+    Realizes .exact extensionStep WordEncoding.encode WordEncoding.encode ExtensionStepFits
+      (fun _ _ => 0) := by
+  realize [realizes_witnessRow]
+  all_goals
+    obtain ⟨⟨m, colF, colT, cache, wit⟩, k⟩ := d
+    obtain ⟨h1, h2, h3, h4, h5, h6⟩ := h
+    dsimp only at *
+    have hk1 : m * (k + 1) = m * k + m := by ring
+    have hk2 : m * (2 * k + 2) = m * (2 * k) + m + m := by ring
+    have hk3 : m * (2 * k + 1) = m * (2 * k) + m := by ring
+    have hmm : m ≤ m * m ∨ m = 0 := by
+      rcases Nat.eq_zero_or_pos m with h | h
+      · exact Or.inr h
+      · exact Or.inl (Nat.le_mul_of_pos_right _ h)
+    have hw : WitnessRowFits w (cache + m * k, colF, m, wit + m * (2 * k)) s :=
+      ⟨by omega, by omega, by omega, by omega, by omega, h5.of_le (by omega)⟩
+  · exact h5.of_le (by omega)
+  · exact h5.of_le (by omega)
+  · exact h6.of_le (by omega)
+  · exact hw
+  · exact h5.of_le (by omega)
+  · exact h6
+  · dsimp only [WitnessRowFits]
+    rw [witnessRow_frontier hw]
+    exact ⟨by omega, by omega, by omega, by omega, by omega, h5.of_le (by omega)⟩
+  · exact h6.of_le (by omega)
+
+/-- The witness rows of samples `0, …, count - 1` of the cache at `cache` are at `wit`. -/
+def WitnessesHold (x : Instance) (cache wit count : ℕ) (cacheMem mem : ℕ → ℕ) : Prop :=
+  ∀ k < count, ∀ (b : Bool) (j : Fin x.states),
+    mem (wit + x.states * (2 * k + b.toNat) + j.val) =
+      optionWord (x.predecessor (rowAt cacheMem (cache + x.states * k) x.states) b j)
+
+/-- One sample's extensions change only its two witness rows. -/
+theorem extensionStep_spec (x : Instance) {cols : Bool → ℕ} {w cache wit k : ℕ}
+    {s : Memory.State}
+    (h : ExtensionStepFits w ((x.states, cols false, cols true, cache, wit), k) s)
+    (hcols : ColumnsHold x cols s.mem) :
+    Memory.FramedTriple w s (extensionStep ((x.states, cols false, cols true, cache, wit), k))
+      (2 * ((2 * x.states + 1) * x.states))
+      (Set.Ico (wit + x.states * (2 * k)) (wit + x.states * (2 * k + 2))) fun r t =>
+        r = k + 1 ∧ t.frontier = s.frontier ∧ ∀ (b : Bool) (j : Fin x.states),
+          t.mem (wit + x.states * (2 * k + b.toNat) + j.val) =
+            optionWord (x.predecessor (rowAt s.mem (cache + x.states * k) x.states) b j) := by
+  obtain ⟨h1, h2, h3, h4, h5, h6⟩ := h
+  have hk1 : x.states * (k + 1) = x.states * k + x.states := by ring
+  have hk2 : x.states * (2 * k + 2) = x.states * (2 * k) + x.states + x.states := by ring
+  have hk3 : x.states * (2 * k + 1) = x.states * (2 * k) + x.states := by ring
+  have hmm : x.states ≤ x.states * x.states := Nat.le_mul_of_pos_right _ x.start.pos
+  have hcolsLt : ∀ (b : Bool) (i j : Fin x.states),
+      cols b + x.states * j.val + i.val < cache := by
+    intro b i j
+    have : x.states * j.val + i.val < x.states * x.states :=
+      calc x.states * j.val + i.val < x.states * j.val + x.states := by omega
+        _ = x.states * (j.val + 1) := by ring
+        _ ≤ x.states * x.states := Nat.mul_le_mul_left _ j.isLt
+    cases b <;> omega
+  refine (?_ : Memory.FramedTriple w s _ ((2 * x.states + 1) * x.states +
+    ((2 * x.states + 1) * x.states + 0)) _ _).mono (by omega) fun _ _ h => h
+  dsimp only [extensionStep]
+  refine Memory.FramedTriple.call (witnessRow_spec x false hcols
+    ⟨by omega, by omega, by omega, by omega, by omega, h5.of_le (by omega)⟩)
+    (fun c hc => by simp only [Set.mem_Ico] at hc ⊢; omega) fun _ t1 ⟨_, hf1, hw1⟩ hm1 => ?_
+  have hk1' : ∀ c < wit + x.states * (2 * k), t1.mem c = s.mem c := fun c hc =>
+    hm1.mem_eq_of_not_mem (by omega) (by simp only [Set.mem_Ico]; omega)
+  have hcols1 : ColumnsHold x cols t1.mem := fun b i j =>
+    (hk1' _ (by have := hcolsLt b i j; omega)).trans (hcols b i j)
+  refine Memory.FramedTriple.call (witnessRow_spec x true hcols1
+    ⟨by omega, by omega, by omega, by omega, by omega, h5.of_le (by omega)⟩)
+    (fun c hc => by simp only [Set.mem_Ico] at hc ⊢; omega) fun _ t2 ⟨_, hf2, hw2⟩ hm2 => ?_
+  have hrow : rowAt t1.mem (cache + x.states * k) x.states =
+      rowAt s.mem (cache + x.states * k) x.states := by
+    funext i
+    simp only [rowAt]
+    rw [hk1' _ (by omega)]
+  refine Memory.FramedTriple.pure ⟨rfl, hf2.trans hf1, fun b j => ?_⟩
+  cases b
+  · simp only [Bool.toNat_false, Nat.add_zero]
+    rw [hm2.mem_eq_of_not_mem (by omega) (by simp only [Set.mem_Ico]; omega)]
+    exact hw1 j
+  · simp only [Bool.toNat_true]
+    rw [hw2 j, hrow]
+
+/-- **Extensions.** `prepareExtensions` writes both witness rows of every sample and changes
+only the witness rows. -/
+theorem prepareExtensions_spec (x : Instance) {cols : Bool → ℕ} {w cache wit count : ℕ}
+    {s : Memory.State}
+    (h : ExtensionFits ⟨x.states, cols false, cols true, cache, wit, count⟩ s)
+    (hfront : Fits w s.frontier) (hcount : Fits w (2 * count + 1))
+    (hcols : ColumnsHold x cols s.mem) :
+    iterationSafe extensionStep ExtensionStepFits w (x.states, cols false, cols true, cache, wit)
+      count 0 s ∧
+    Memory.FramedTriple w s (prepareExtensions ⟨x.states, cols false, cols true, cache, wit, count⟩)
+      ((2 * ((2 * x.states + 1) * x.states)) * count)
+      (Set.Ico wit (wit + x.states * (2 * count))) fun r t =>
+        r = count ∧ t.frontier = s.frontier ∧ WitnessesHold x cache wit count s.mem t.mem := by
+  obtain ⟨h1, h2, h3, h4⟩ := h
+  dsimp only at h1 h2 h3 h4
+  have hmm : x.states ≤ x.states * x.states := Nat.le_mul_of_pos_right _ x.start.pos
+  have hcolsLt : ∀ (b : Bool) (i j : Fin x.states),
+      cols b + x.states * j.val + i.val < cache := by
+    intro b i j
+    have : x.states * j.val + i.val < x.states * x.states :=
+      calc x.states * j.val + i.val < x.states * j.val + x.states := by omega
+        _ = x.states * (j.val + 1) := by ring
+        _ ≤ x.states * x.states := Nat.mul_le_mul_left _ j.isLt
+    cases b <;> omega
+  refine Memory.FramedTriple.iterate (a₀ := 0) (fun k (a : ℕ) t => k ≤ count ∧ a = k ∧
+      t.frontier = s.frontier ∧ WitnessesHold x cache wit k s.mem t.mem)
+    ⟨Nat.zero_le _, rfl, rfl, fun _ h => absurd h (Nat.not_lt_zero _)⟩
+    (fun k hk a t ⟨_, ha, htf, hset⟩ hmod => ?_)
+    fun a t ⟨_, ha, htf, hset⟩ _ => ⟨ha, htf, hset⟩
+  subst ha
+  have hkc : x.states * (a + 1) ≤ x.states * count := Nat.mul_le_mul_left _ hk
+  have hkc2 : x.states * (2 * a + 2) ≤ x.states * (2 * count) := Nat.mul_le_mul_left _ (by omega)
+  have hsame : ∀ c < wit, t.mem c = s.mem c := fun c hc =>
+    hmod.mem_eq_of_not_mem (by omega) (by simp only [Set.mem_Ico]; omega)
+  have hcolsT : ColumnsHold x cols t.mem := fun b i j =>
+    (hsame _ (by have := hcolsLt b i j; omega)).trans (hcols b i j)
+  have hfit : ExtensionStepFits w ((x.states, cols false, cols true, cache, wit), a) t :=
+    ⟨h1, h2, by omega, by omega, htf ▸ hfront, hcount.of_le (by omega)⟩
+  have ha1 : x.states * (a + 1) = x.states * a + x.states := by ring
+  have ha2 : x.states * (2 * a + 2) = x.states * (2 * a) + x.states + x.states := by ring
+  have hrow : rowAt t.mem (cache + x.states * a) x.states =
+      rowAt s.mem (cache + x.states * a) x.states := by
+    funext i
+    simp only [rowAt]
+    rw [hsame _ (by have := i.isLt; omega)]
+  refine ⟨hfit, (extensionStep_spec x hfit hcolsT).weaken ?_
+    fun r t' ⟨hr, hf, hw⟩ hm => ⟨by omega, hr, hf.trans htf, fun k' hk' b j => ?_⟩⟩
+  · intro c hc
+    simp only [Set.mem_Ico] at hc ⊢
+    omega
+  · rcases Nat.lt_succ_iff_lt_or_eq.mp hk' with hk' | rfl
+    · have hlt : x.states * (2 * k' + 2) ≤ x.states * (2 * a) := Nat.mul_le_mul_left _ (by omega)
+      have hk2 : x.states * (2 * k' + 2) = x.states * (2 * k') + x.states + x.states := by ring
+      have hb : x.states * (2 * k' + b.toNat) + j.val < x.states * (2 * k' + 2) := by
+        have := j.isLt
+        cases b <;> simp only [Bool.toNat_false, Bool.toNat_true, Nat.add_zero] <;>
+          [omega; (have : x.states * (2 * k' + 1) = x.states * (2 * k') + x.states := by ring
+                   omega)]
+      rw [hm.mem_eq_of_not_mem (by omega) (by simp only [Set.mem_Ico]; omega)]
+      exact hset k' hk' b j
+    · rw [hw b j, hrow]
+
+theorem extensionStep_frontier {w : ℕ} {e : ℕ × ℕ × ℕ × ℕ × ℕ} {k : ℕ} {s : Memory.State}
+    (h : ExtensionStepFits w (e, k) s) :
+    (Memory.spec 0).clientResult s (extensionStep (e, k)) = k + 1 ∧
+      ((Memory.spec 0).clientState s (extensionStep (e, k))).frontier = s.frontier := by
+  obtain ⟨m, colF, colT, cache, wit⟩ := e
+  obtain ⟨h1, h2, h3, h4, h5, h6⟩ := h
+  have hk1 : m * (k + 1) = m * k + m := by ring
+  have hk2 : m * (2 * k + 2) = m * (2 * k) + m + m := by ring
+  have hk3 : m * (2 * k + 1) = m * (2 * k) + m := by ring
+  have hmm : m ≤ m * m ∨ m = 0 := by
+    rcases Nat.eq_zero_or_pos m with h | h
+    · exact Or.inr h
+    · exact Or.inl (Nat.le_mul_of_pos_right _ h)
+  have hw : WitnessRowFits w (cache + m * k, colF, m, wit + m * (2 * k)) s :=
+    ⟨by omega, by omega, by omega, by omega, by omega, h5.of_le (by omega)⟩
+  set t1 := (Memory.spec 0).clientState s (witnessRow (cache + m * k, colF, m, wit + m * (2 * k)))
+  have hf1 : t1.frontier = s.frontier := witnessRow_frontier hw
+  have hw' : WitnessRowFits w (cache + m * k, colT, m, wit + m * (2 * k + 1)) t1 := by
+    dsimp only [WitnessRowFits]
+    rw [hf1]
+    exact ⟨by omega, by omega, by omega, by omega, by omega, h5.of_le (by omega)⟩
+  dsimp only [extensionStep]
+  rw [StateTransitionSpec.clientState_bind (D := Memory.spec 0),
+    StateTransitionSpec.clientState_bind (D := Memory.spec 0)]
+  simp only [StateTransitionSpec.clientResult_bind]
+  exact ⟨rfl, (witnessRow_frontier hw').trans hf1⟩
+
+theorem realizes_prepareExtensions :
+    Realizes .exact prepareExtensions extensionArgsWords WordEncoding.encode
+      (fun w a s => ExtensionFits a s ∧ Fits w (2 * a.count + 1)) (fun a _ => a.count) := by
+  unfold prepareExtensions
+  realize [realizes_extensionStep]
+  · obtain ⟨⟨h1, h2, h3, h4⟩, hc⟩ := h
+    refine iterationSafe_of_invariant (fun k a t => a = k ∧ t.frontier = s.frontier)
+      ⟨rfl, rfl⟩ fun k hk a t ⟨ha, htf⟩ => ?_
+    subst ha
+    have hkc : d.states * (2 * a + 2) ≤ d.states * (2 * d.count) :=
+      Nat.mul_le_mul_left _ (by omega)
+    have hkc1 : d.states * (a + 1) ≤ d.states * d.count := Nat.mul_le_mul_left _ (by omega)
+    have hfit : ExtensionStepFits w ((d.states, d.colF, d.colT, d.cache, d.wit), a) t :=
+      ⟨h1, h2, by omega, by omega, htf ▸ hmem.frontier_fits, hc.of_le (by omega)⟩
+    obtain ⟨hr, hf⟩ := extensionStep_frontier hfit
+    exact ⟨hfit, hr, hf.trans htf⟩
+  · rw [iterationWork_zero]
+
+end Cslib.Complexity.SharpNFA.Client
