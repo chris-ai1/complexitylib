@@ -10,6 +10,7 @@ module
 public import CslibFrontier.Computability.Complexity.Problems.SharpNFA.Client.RunCert
 public import CslibFrontier.Computability.Complexity.Problems.SharpNFA.Client.Arena
 import CslibFrontier.Tactic.RealizeRand
+import CslibFrontier.Foundations.Data.List.RowMajor
 
 /-!
 # The whole sampler as a memory client
@@ -26,6 +27,68 @@ logarithm of `β + 2 * cap + 1` and the base `(2 ^ L) ^ n`, allocates the arena 
 -/
 
 @[expose] public section
+
+namespace Cslib.Complexity.SharpNFA
+
+open Cslib.DataStructure
+
+/-- The transition matrix of letter `letter`, by destination column, sources within a column:
+the word `1` when the source steps to the destination and `0` otherwise. -/
+def columnWords (x : Instance) (letter : Bool) : List ℕ :=
+  (List.finRange x.states).flatMap fun target =>
+    List.ofFn fun source : Fin x.states => if x.transition source letter target then 1 else 0
+
+/-- **The input encoding.** The six header words `x.states, x.length, x.start, x.accept, p, t`
+(state count, word length, initial and accepting state, inverse accuracy, confidence), followed
+by the two transition matrices (`columnWords`), false first. The word length is a word, not
+unary. -/
+def countNFAInput (x : Instance) (p t : ℕ) : List ℕ :=
+  [x.states, x.length, x.start.val, x.accept.val, p, t] ++
+    columnWords x false ++ columnWords x true
+
+theorem length_columnWords (x : Instance) (letter : Bool) :
+    (columnWords x letter).length = x.states * x.states := by
+  simp [columnWords, List.flatMap_ofFn_prod]
+
+theorem length_countNFAInput (x : Instance) (p t : ℕ) :
+    (countNFAInput x p t).length = 6 + 2 * (x.states * x.states) := by
+  simp only [countNFAInput, List.length_append, length_columnWords, List.length_cons,
+    List.length_nil]
+  omega
+
+/-- The matrices of the input are in the memory of the input convention, by column. -/
+theorem input_columns (x : Instance) (p t : ℕ) :
+    Client.ColumnsHold x (Client.inputCols x.states)
+      (Memory.State.init (countNFAInput x p t)).mem := by
+  intro letter i q
+  have hk : x.states * q.val + i.val < x.states * x.states :=
+    Nat.mul_add_lt_mul_of_lt_of_lt q.isLt i.isLt
+  have hword : (columnWords x letter).getD (x.states * q.val + i.val) 0 =
+      (x.transition i letter q).toNat := by
+    rw [Nat.mul_comm, columnWords,
+      List.getD_flatMap_ofFn (fun j i => if x.transition i letter j then 1 else 0)]
+    cases x.transition i letter q <;> rfl
+  change (WordRAM.Data.init (r := 0) (countNFAInput x p t)).mem _ = _
+  rw [← hword, Client.inputCols, Nat.add_assoc, Nat.add_comm]
+  generalize x.states * q.val + i.val = k at hk ⊢
+  cases letter <;>
+    simp [countNFAInput, Nat.add_comm 7, ← Nat.add_assoc, WordRAM.Data.init_mem_succ,
+      List.getD_eq_getElem?_getD, List.getElem?_append, length_columnWords, hk]
+
+theorem init_header (x : Instance) (p t : ℕ) :
+    (Memory.State.init (countNFAInput x p t)).mem 1 = x.states ∧
+    (Memory.State.init (countNFAInput x p t)).mem 2 = x.length ∧
+    (Memory.State.init (countNFAInput x p t)).mem 3 = x.start.val ∧
+    (Memory.State.init (countNFAInput x p t)).mem 4 = x.accept.val ∧
+    (Memory.State.init (countNFAInput x p t)).mem 5 = p ∧
+    (Memory.State.init (countNFAInput x p t)).mem 6 = t ∧
+    (Memory.State.init (countNFAInput x p t)).frontier = 7 + 2 * (x.states * x.states) := by
+  refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, ?_⟩
+  change (countNFAInput x p t).length + 1 = _
+  rw [length_countNFAInput]
+  omega
+
+end Cslib.Complexity.SharpNFA
 
 namespace Cslib.Complexity.SharpNFA.Client
 
