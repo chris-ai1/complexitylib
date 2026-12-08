@@ -203,4 +203,115 @@ theorem two_slice_reset_framedTriple
     hoff hwid (by omega) (by omega) (fun _ => by omega) (by nlinarith)
     (Or.inr (by omega)) hhef (nodeFrame_of_hdrMod hv0 hfr hmod) hrep1
 
+/-! ## 2. Two-slice `FramedTriple` lookup clients -/
+
+theorem two_slice_lookup_framedTriple
+    {r0 r1 : BTreeSliceRef} {B : BTreePoolBounds} {w q : ℕ}
+    {sl0 sl1 : BTreeSlice} {mf0 : ℕ → Option ℕ} {s : Memory.State}
+    (hv0 : r0.Valid B w) (hfr : r0.inFrontier B s.frontier)
+    (hrep0 : r0.MemRep B.nSlice sl0 s.mem) (hrep1 : r1.MemRep B.nSlice sl1 s.mem)
+    (hval0 : BTreeSliceValid r0.fpBits r0.wValLane r0.tMin sl0 mf0) (hq : q < 2 ^ r0.fpBits) :
+    Memory.RWConfined (r0.ownedSet B) ∅ s (btreeLookupLayoutProg (r0, q)) ∧
+    Memory.FramedTriple w s (btreeLookupLayoutProg (r0, q)) 262 ∅
+      fun res t =>
+        res = (match mf0 q with | some v => (1, v) | none => (0, 0)) ∧
+        r0.MemRep B.nSlice sl0 t.mem ∧
+        r1.MemRep B.nSlice sl1 t.mem := by
+  obtain ⟨_, _, _, hrw⟩ := btreeLookupLayoutProg_spec hv0 hrep0 hval0 hq (s := s)
+  refine ⟨hrw, Triple.mono (framedTriple_btreeLookupLayout hv0 hfr hrep0 hval0 hq) le_rfl ?_⟩
+  rintro _ t ⟨hmod, hres, rfl⟩
+  exact ⟨hmod, hres, hrep0, hrep1⟩
+
+theorem two_slice_reset_then_lookup_framedTriple
+    {r0 r1 : BTreeSliceRef} {B : BTreePoolBounds} {w N1 q : ℕ}
+    {sl1 : BTreeSlice} {s : Memory.State}
+    (hoff : r1.toBTreeArrayOffsets = r0.toBTreeArrayOffsets)
+    (hwid : r1.toBTreeWordWidths = r0.toBTreeWordWidths)
+    (hhdr0 : r0.hdrIdx = 2 * 0) (hhdr1 : r1.hdrIdx = 2 * 1)
+    (hnb0 : r0.nodeBase = 0 * B.nSlice) (hnb1 : r1.nodeBase = 1 * B.nSlice)
+    (hcap : B.hdrCap = 2 * N1) (htot : B.totalNodes = N1 * B.nSlice) (hN1 : 2 ≤ N1)
+    (hv0 : r0.Valid B w) (hwf : Memory.WellFormed w s) (hfr : r0.inFrontier B s.frontier)
+    (hrep1 : r1.MemRep B.nSlice sl1 s.mem) (hq : q < 2 ^ r0.fpBits) :
+    Memory.FramedTriple w s
+      (do
+        resetBTreeSliceLayoutProg r0
+        btreeLookupLayoutProg (r0, q))
+      270 (r0.hdrOwnedSet B)
+      fun res t =>
+        res = (0, 0) ∧
+        r0.MemRep B.nSlice zeroBTreeSlice t.mem ∧
+        r1.MemRep B.nSlice sl1 t.mem := by
+  have ⟨_, ft1⟩ := two_slice_reset_framedTriple hoff hwid hhdr0 hhdr1 hnb0 hnb1 hcap htot hN1
+    hv0 hwf hfr hrep1
+  rw [show (270 : ℕ) = 8 + 262 from rfl]
+  refine Memory.FramedTriple.call ft1 le_rfl ?_
+  rintro _ t1 ⟨hrep0_1, hrep1_1, _⟩ hmod1
+  have hfr1 : r0.inFrontier B t1.frontier := hfr.trans hmod1.1
+  have hval0 : BTreeSliceValid r0.fpBits r0.wValLane r0.tMin zeroBTreeSlice (fun _ => none) :=
+    Or.inl ⟨rfl, rfl⟩
+  have ft2 := framedTriple_btreeLookupLayout hv0 hfr1 hrep0_1 hval0 hq
+  exact Triple.mono (ft2.frame_mono (Set.empty_subset _)) le_rfl
+    fun res t ⟨hmod2, hres, ht_eq⟩ => ⟨hmod2, hres, ht_eq ▸ hrep0_1, ht_eq ▸ hrep1_1⟩
+
+/-! ## 3. Two-slice `FramedTriple` mutating clients (`Update`, `Delete`) -/
+
+private theorem two_slice_preserve {r0 r1 : BTreeSliceRef} {B : BTreePoolBounds}
+    {N1 bd : ℕ} {sl1 : BTreeSlice} {s t : Memory.State}
+    (hoff : r1.toBTreeArrayOffsets = r0.toBTreeArrayOffsets)
+    (hwid : r1.toBTreeWordWidths = r0.toBTreeWordWidths)
+    (hhdr0 : r0.hdrIdx = 2 * 0) (hhdr1 : r1.hdrIdx = 2 * 1)
+    (hnb0 : r0.nodeBase = 0 * B.nSlice) (hnb1 : r1.nodeBase = 1 * B.nSlice)
+    (hcap : B.hdrCap = 2 * N1) (htot : B.totalNodes = N1 * B.nSlice) (hN1 : 2 ≤ N1)
+    (hbd : bd ≤ B.nSlice)
+    (hhef : r0.HdrEntryFrame B true s.mem t.mem)
+    (hnef : r0.NodeEntryFrame B bd s.mem t.mem)
+    (hrep1 : r1.MemRep B.nSlice sl1 s.mem) :
+    r1.MemRep B.nSlice sl1 t.mem :=
+  other_slice_memRep (r := r0) (r' := r1) (B := B) (tR := true) (bd := bd)
+    hoff hwid (by omega) (by omega) (fun _ => by omega) (by nlinarith)
+    (Or.inr (by omega)) hhef hnef hrep1
+
+theorem two_slice_update_framedTriple
+    {r0 r1 : BTreeSliceRef} {B : BTreePoolBounds} {w N1 q newVal : ℕ}
+    {sl0 sl1 : BTreeSlice} {mf0 : ℕ → Option ℕ} {s : Memory.State}
+    (hoff : r1.toBTreeArrayOffsets = r0.toBTreeArrayOffsets)
+    (hwid : r1.toBTreeWordWidths = r0.toBTreeWordWidths)
+    (hhdr0 : r0.hdrIdx = 2 * 0) (hhdr1 : r1.hdrIdx = 2 * 1)
+    (hnb0 : r0.nodeBase = 0 * B.nSlice) (hnb1 : r1.nodeBase = 1 * B.nSlice)
+    (hcap : B.hdrCap = 2 * N1) (htot : B.totalNodes = N1 * B.nSlice) (hN1 : 2 ≤ N1)
+    (hv0 : r0.Valid B w) (hwf : Memory.WellFormed w s) (hfr : r0.inFrontier B s.frontier)
+    (hrep0 : r0.MemRep B.nSlice sl0 s.mem) (hrep1 : r1.MemRep B.nSlice sl1 s.mem)
+    (hval0 : BTreeSliceValid r0.fpBits r0.wValLane r0.tMin sl0 mf0)
+    (hq : q < 2 ^ r0.fpBits) (hval : newVal < 2 ^ r0.wValLane) :
+    Memory.FramedTriple w s (btreeUpdateLayoutProg ((r0, q), newVal)) 274 (r0.nodeOwnedSet B)
+      fun _ t =>
+        r0.MemRep B.nSlice (btreeUpdate r0.fpBits r0.wValLane r0.tMin sl0 q newVal) t.mem ∧
+        r1.MemRep B.nSlice sl1 t.mem ∧
+        Memory.WellFormed w t := by
+  refine Triple.mono (framedTriple_btreeUpdateLayout hv0 hwf hfr hrep0 hval0 hq hval) le_rfl ?_
+  rintro _ t ⟨hmod, hrep0', hnef, hwf'⟩
+  exact ⟨hmod, hrep0', two_slice_preserve hoff hwid hhdr0 hhdr1 hnb0 hnb1 hcap htot hN1 hrep0.1
+    (hdrFrame_of_nodeMod hv0 hfr hmod) hnef hrep1, hwf'⟩
+
+theorem two_slice_delete_framedTriple
+    {r0 r1 : BTreeSliceRef} {B : BTreePoolBounds} {w N1 q : ℕ}
+    {sl0 sl1 : BTreeSlice} {mf0 : ℕ → Option ℕ} {s : Memory.State}
+    (hoff : r1.toBTreeArrayOffsets = r0.toBTreeArrayOffsets)
+    (hwid : r1.toBTreeWordWidths = r0.toBTreeWordWidths)
+    (hhdr0 : r0.hdrIdx = 2 * 0) (hhdr1 : r1.hdrIdx = 2 * 1)
+    (hnb0 : r0.nodeBase = 0 * B.nSlice) (hnb1 : r1.nodeBase = 1 * B.nSlice)
+    (hcap : B.hdrCap = 2 * N1) (htot : B.totalNodes = N1 * B.nSlice) (hN1 : 2 ≤ N1)
+    (hv0 : r0.Valid B w) (hwf : Memory.WellFormed w s) (hfr : r0.inFrontier B s.frontier)
+    (hrep0 : r0.MemRep B.nSlice sl0 s.mem) (hrep1 : r1.MemRep B.nSlice sl1 s.mem)
+    (hval0 : BTreeSliceValid r0.fpBits r0.wValLane r0.tMin sl0 mf0) (hq : q < 2 ^ r0.fpBits) :
+    Memory.FramedTriple w s (btreeDeleteLayoutProg (r0, q)) 274 (r0.nodeOwnedSet B)
+      fun _ t =>
+        r0.MemRep B.nSlice (btreeDelete r0.fpBits r0.wValLane r0.tMin sl0 q) t.mem ∧
+        r1.MemRep B.nSlice sl1 t.mem ∧
+        Memory.WellFormed w t := by
+  refine Triple.mono (framedTriple_btreeDeleteLayout hv0 hwf hfr hrep0 hval0 hq) le_rfl ?_
+  rintro _ t ⟨hmod, hrep0', hnef, hwf'⟩
+  exact ⟨hmod, hrep0', two_slice_preserve hoff hwid hhdr0 hhdr1 hnb0 hnb1 hcap htot hN1 hrep0.1
+    (hdrFrame_of_nodeMod hv0 hfr hmod) hnef hrep1, hwf'⟩
+
 end CslibFrontierTests.DataStructure.WordRAM.SuccinctWhpBTreeProg

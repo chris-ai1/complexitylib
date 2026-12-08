@@ -25,6 +25,9 @@ would multiply the cost of a destination by the number of replicas.
 
 @[expose] public section
 
+-- These certificates charge loop environment setup before entering the loop.
+set_option realize.stageLoopEnv true
+
 namespace Cslib.Complexity.SharpNFA.Client
 
 open Cslib.DataStructure Cslib.WordRAM Cslib.WordRAM.Realization
@@ -706,4 +709,3 @@ theorem realizes_destination :
     exact key _ hpm.2
 
 end Cslib.Complexity.SharpNFA.Client
-

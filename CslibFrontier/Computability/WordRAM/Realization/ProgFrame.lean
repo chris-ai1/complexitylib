@@ -48,8 +48,7 @@ This module provides width-independent reasoning principles for `Memory.Prog` cl
 * `boundedWhile_invariant_of`, `iterate_invariant_of`, `iterate_nat_inv`, `iterate_fst_inv`,
   `iterationSafe_of_stepInv`, `iterationSafe_of_invariant`,
   `iterationSafe_of_stateless_step`, `clientState_iterate_eq_of`, `clientState_boundedWhile_eq_of`,
-  `memoryCost_iterate_le_of`, `memoryCost_iterate_eq_of`, `memoryCost_iterate_le_potential`,
-  `iterationWork_le_potential`:
+  `memoryCost_iterate_le_of`, `memoryCost_iterate_eq_of`, `memoryCost_iterate_le_potential`:
   generic loop invariant and cost lemmas, including an amortized bound with a potential.
 * `clientResult_bind_read`, `clientState_bind_write`, `runClient_read`, `runClient_write`,
   `memoryCost_bind_le`,
@@ -329,26 +328,6 @@ theorem boundedWhile_invariant_of {δ σ : Type}
     · simp only [hg, ↓reduceIte]
       exact hi
 
-/-- A loop domain from an invariant of the reached states, indexed by the number of iterations
-done: it holds at the start, and from each of the first `n` reached states the body's domain
-holds and the invariant is re-established at the body's result and final memory. -/
-theorem iterationSafe_of_invariant {δ σ : Type} {body : δ × σ → Memory.Prog σ}
-    {safe : ℕ → δ × σ → Memory.State → Prop} {w : ℕ} {d : δ} {n : ℕ} {a : σ}
-    {s : Memory.State} (I : ℕ → σ → Memory.State → Prop) (h₀ : I 0 a s)
-    (hstep : ∀ k < n, ∀ a t, I k a t → safe w (d, a) t ∧
-      I (k + 1) ((Memory.spec 0).clientResult t (body (d, a)))
-        ((Memory.spec 0).clientState t (body (d, a)))) :
-    iterationSafe body safe w d n a s := by
-  suffices ∀ j k a t, k + j = n → I k a t → iterationSafe body safe w d j a t from
-    this n 0 a s (Nat.zero_add n) h₀
-  intro j
-  induction j with
-  | zero => intro _ _ _ _ _; trivial
-  | succ j ih =>
-    intro k a t hk hI
-    obtain ⟨hs, hI'⟩ := hstep k (by omega) a t hI
-    exact ⟨hs, ih (k + 1) _ _ (by omega) hI'⟩
-
 /-- A step-indexed invariant `I j a s` preserved by `body` establishes `iterationSafe`. -/
 theorem iterationSafe_of_stepInv {δ σ : Type}
     (body : δ × σ → Memory.Prog σ) (safe : ℕ → δ × σ → Memory.State → Prop)
@@ -364,6 +343,22 @@ theorem iterationSafe_of_stepInv {δ σ : Type}
   | succ n ih =>
     obtain ⟨hs, hi'⟩ := hstep n a s hi
     exact ⟨hs, ih hi'⟩
+
+/-- A loop domain from an invariant of the reached states, indexed by the number of iterations
+done: it holds at the start, and from each of the first `n` reached states the body's domain
+holds and the invariant is re-established at the body's result and final memory. -/
+theorem iterationSafe_of_invariant {δ σ : Type} {body : δ × σ → Memory.Prog σ}
+    {safe : ℕ → δ × σ → Memory.State → Prop} {w : ℕ} {d : δ} {n : ℕ} {a : σ}
+    {s : Memory.State} (I : ℕ → σ → Memory.State → Prop) (h₀ : I 0 a s)
+    (hstep : ∀ k < n, ∀ a t, I k a t → safe w (d, a) t ∧
+      I (k + 1) ((Memory.spec 0).clientResult t (body (d, a)))
+        ((Memory.spec 0).clientState t (body (d, a)))) :
+    iterationSafe body safe w d n a s := by
+  refine iterationSafe_of_stepInv body safe w d (fun j x t => j ≤ n ∧ I (n - j) x t) ?_
+    ⟨le_rfl, by simpa only [Nat.sub_self] using h₀⟩
+  intro j x t ⟨hj, hI⟩
+  have ⟨hs, hnext⟩ := hstep (n - (j + 1)) (by omega) x t hI
+  exact ⟨hs, by omega, by rwa [show n - j = n - (j + 1) + 1 by omega]⟩
 
 /-- A counter loop whose step precondition holds below `N` at every state and whose step
 increments the counter is safe from any start `i₀` with `i₀ + rem ≤ N`. -/
@@ -505,32 +500,6 @@ theorem memoryCost_iterate_le_potential {δ σ : Type} (body : δ × σ → Memo
     rw [memoryCost_bind']
     obtain ⟨hi', h1⟩ := hstep m a s hi
     have h2 := ih _ _ hi'
-    rw [Nat.mul_succ]
-    omega
-
-/-- The loop's local work, amortized along a potential: when each reached iteration's work plus
-one control unit plus the potential after it is at most `c` plus the potential before it, the
-whole loop's `iterationWork` is at most `c * m` plus the initial potential. With
-`memoryCost_iterate_le_potential` this bounds a `realize` grade
-`memoryCost (iterate …) + iterationWork …` without charging every iteration the maximum. -/
-theorem iterationWork_le_potential {δ σ : Type} (body : δ × σ → Memory.Prog σ)
-    (work : δ × σ → Memory.State → ℕ) (d : δ)
-    (I : ℕ → σ → Memory.State → Prop) (Φ : σ → Memory.State → ℕ) (c : ℕ)
-    (hstep : ∀ j a s, I (j + 1) a s →
-      I j ((Memory.spec 0).clientResult s (body (d, a)))
-          ((Memory.spec 0).clientState s (body (d, a))) ∧
-        work (d, a) s + 1 +
-            Φ ((Memory.spec 0).clientResult s (body (d, a)))
-              ((Memory.spec 0).clientState s (body (d, a))) ≤
-          c + Φ a s)
-    (m : ℕ) (a : σ) (s : Memory.State) (hi : I m a s) :
-    iterationWork body work d m a s ≤ c * m + Φ a s := by
-  induction m generalizing a s with
-  | zero => simp [iterationWork]
-  | succ m ih =>
-    obtain ⟨hi', h1⟩ := hstep m a s hi
-    have h2 := ih _ _ hi'
-    simp only [iterationWork]
     rw [Nat.mul_succ]
     omega
 
@@ -704,5 +673,31 @@ theorem preservesAt_iterate_nat {a : ℕ} {δ : Type} {body : δ × ℕ → Memo
       let ⟨hp, hr⟩ := hstep i hi
       ⟨hr t, (hp t).trans hmem⟩)
     s rfl).2
+
+/-- The loop's local work, amortized along a potential: when each reached iteration's work plus
+one control unit plus the potential after it is at most `c` plus the potential before it, the
+whole loop's `iterationWork` is at most `c * m` plus the initial potential. With
+`memoryCost_iterate_le_potential` this bounds a `realize` grade
+`memoryCost (iterate …) + iterationWork …` without charging every iteration the maximum. -/
+theorem iterationWork_le_potential {δ σ : Type} (body : δ × σ → Memory.Prog σ)
+    (work : δ × σ → Memory.State → ℕ) (d : δ)
+    (I : ℕ → σ → Memory.State → Prop) (Φ : σ → Memory.State → ℕ) (c : ℕ)
+    (hstep : ∀ j a s, I (j + 1) a s →
+      I j ((Memory.spec 0).clientResult s (body (d, a)))
+          ((Memory.spec 0).clientState s (body (d, a))) ∧
+        work (d, a) s + 1 +
+            Φ ((Memory.spec 0).clientResult s (body (d, a)))
+              ((Memory.spec 0).clientState s (body (d, a))) ≤
+          c + Φ a s)
+    (m : ℕ) (a : σ) (s : Memory.State) (hi : I m a s) :
+    iterationWork body work d m a s ≤ c * m + Φ a s := by
+  induction m generalizing a s with
+  | zero => simp [iterationWork]
+  | succ m ih =>
+    obtain ⟨hi', h1⟩ := hstep m a s hi
+    have h2 := ih _ _ hi'
+    simp only [iterationWork]
+    rw [Nat.mul_succ]
+    omega
 
 end Cslib.WordRAM.Realization

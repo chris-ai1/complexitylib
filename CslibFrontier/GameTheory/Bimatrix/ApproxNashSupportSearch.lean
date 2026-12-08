@@ -29,7 +29,6 @@ import Mathlib.Algebra.Order.BigOperators.Group.Finset
 import Mathlib.Data.List.GetD
 import Mathlib.Tactic.FieldSimp
 import Mathlib.Tactic.FinCases
-import Mathlib.Tactic.Linarith
 import Mathlib.Tactic.NormNum
 import Mathlib.Tactic.Positivity
 import Mathlib.Tactic.Ring
@@ -1090,26 +1089,20 @@ private lemma solveGame_diff_isNash {m n : ℕ} [NeZero m] [NeZero n]
       rw [← Rat.cast_sum, hy1, Rat.cast_one]⟩
   have hmaximin : IsMaximinFeasible (G.A - G.B) xR (-(sol.value : ℝ)) := by
     refine ⟨hxR, fun j => ?_⟩
-    have hj : ((∑ i : Fin m, sol.row i * (B i j - A i j) : ℚ) : ℝ) ≤ (sol.value : ℝ) :=
-      (Rat.cast_le (K := ℝ)).2 (hrow_le j)
-    push_cast at hj
     have heq : (xR ᵥ* (G.A - G.B)) j =
         -(∑ i : Fin m, (sol.row i : ℝ) * ((B i j : ℝ) - (A i j : ℝ))) := by
       change (∑ i : Fin m, (sol.row i : ℝ) * ((A i j : ℝ) - (B i j : ℝ))) = _
       rw [← sum_neg_distrib]
       exact sum_congr rfl fun _ _ => by ring
-    linarith
+    cast_linarith [hrow_le j]
   have hminimax : IsMinimaxFeasible (G.A - G.B) yR (-(sol.value : ℝ)) := by
     refine ⟨hyR, fun i => ?_⟩
-    have hi : (sol.value : ℝ) ≤ ((∑ j : Fin n, sol.col j * (B i j - A i j) : ℚ) : ℝ) :=
-      (Rat.cast_le (K := ℝ)).2 (hcol_ge i)
-    push_cast at hi
     have heq : ((G.A - G.B) *ᵥ yR) i =
         -(∑ j : Fin n, (sol.col j : ℝ) * ((B i j : ℝ) - (A i j : ℝ))) := by
       change (∑ j : Fin n, ((A i j : ℝ) - (B i j : ℝ)) * (sol.col j : ℝ)) = _
       rw [← sum_neg_distrib]
       exact sum_congr rfl fun _ _ => by ring
-    linarith
+    cast_linarith [hcol_ge i]
   obtain ⟨hx_opt, hy_opt⟩ := isMaximinOptimal_and_isMinimaxOptimal_of_feasible hmaximin hminimax
   exact isNash_zeroSum_of_lpOptimal hx_opt hy_opt
 
@@ -1262,11 +1255,9 @@ private lemma bbmRefineOrientedRat_spec {m n : ℕ} [NeZero m] [NeZero n]
   by_cases hle : (A *ᵥ yStar) i₁ - xStar ⬝ᵥ (A *ᵥ yStar) ≤ bbmRatApproxBound
   · simp only [show (A *ᵥ yStar) (argmaxFinRat (A *ᵥ yStar)) - xStar ⬝ᵥ (A *ᵥ yStar) ≤
         bbmRatApproxBound from hle, ↓reduceIte]
-    have hg₁R_le : (G.A *ᵥ yR) i₁ - G.payoff₁ xR yR ≤ (bbmRatApproxBound : ℝ) :=
-      hg₁_cast ▸ (Rat.cast_le (K := ℝ)).2 hle
     refine isApproxNash_iff_pure.2 ⟨⟨hxR, fun i => ?_⟩, ⟨hyR, fun j => ?_⟩⟩
-    · linarith [hi₁_max i]
-    · linarith [hg₂_le_R j, hg₁_cast]
+    · cast_linarith [show g₁Q ≤ bbmRatApproxBound from hle, hi₁_max i, hg₁_cast]
+    · cast_linarith [show g₁Q ≤ bbmRatApproxBound from hle, hg₂_le_R j, hg₁_cast]
   · simp only [show ¬ ((A *ᵥ yStar) (argmaxFinRat (A *ᵥ yStar)) - xStar ⬝ᵥ (A *ᵥ yStar) ≤
         bbmRatApproxBound) from hle, ↓reduceIte]
     exact bbmRefineOrientedRat_active_spec A B hAR hBR hzs hi₁_max hg₁_cast hg₂_le_R hxB_cast
@@ -1699,14 +1690,6 @@ namespace Cslib.GameTheory
 
 open Cslib.GameTheory.BimatrixCode Cslib.GameTheory.BimatrixGame Mathlib.Tactic.Matrix Matrix
 open Turing.MultiTapeTM ComputableInPolyTime
-
-private lemma find?_congr_mem {α : Type*} {p q : α → Bool} {l : List α}
-    (h : ∀ x ∈ l, p x = q x) : l.find? p = l.find? q := by
-  induction l with
-  | nil => rfl
-  | cons a l ih =>
-    simp only [List.find?_cons, h a (List.mem_cons_self ..),
-      ih fun x hx => h x (List.mem_cons_of_mem _ hx)]
 
 private lemma all_congr_mem {α : Type*} {p q : α → Bool} {l : List α}
     (h : ∀ x ∈ l, p x = q x) : l.all p = l.all q := by
@@ -2239,7 +2222,7 @@ private lemma argmaxListRat_eq_argmaxFinRat {m : ℕ} [NeZero m] (l : List ℚ) 
         if hk' : k' < m then decide (l.getD k' 0 ≤ l.getD k 0) else true
       else false
   have hfind_congr : (List.range m).find? predL = (List.range m).find? predF := by
-    refine find?_congr_mem fun k hk => ?_
+    refine List.find?_congr rfl fun k hk => ?_
     have hk_lt : k < m := List.mem_range.1 hk
     simp only [predL, predF, hk_lt, ↓reduceDIte]
     refine all_congr_mem fun k' hk' => ?_

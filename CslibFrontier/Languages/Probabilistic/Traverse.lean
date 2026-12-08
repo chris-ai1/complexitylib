@@ -10,6 +10,9 @@ module
 public import CslibFrontier.Languages.Probabilistic.Basic
 public import CslibFrontier.Probability.IID
 public import Mathlib.Data.List.Forall2
+import CslibFrontier.Languages.Probabilistic.Vector
+import Mathlib.Data.List.FinRange
+import Cslib.Foundations.Control.Monad.IsMonadHom.List
 
 /-!
 # Probabilistic list traversal
@@ -61,68 +64,32 @@ theorem eval_mapM_splice {α β : Type} (program : α → ProbComp β)
     PMF.bind_bind, PMF.pure_bind]
   exact PMF.bind_comm _ _ _
 
-/-- Traversing `List.range k` with an indexed probabilistic computation has the law of drawing
-independent coordinates via `PMF.piFin` and converting to a list via `List.ofFn`. -/
-theorem eval_mapM_range {β : Type} :
-    ∀ (k : ℕ) (f : ℕ → ProbComp β),
-      eval ((List.range k).mapM f) =
-        (Cslib.Probability.PMF.piFin fun i : Fin k => eval (f i.val)).map List.ofFn
-  | 0, _ => by simp [Cslib.Probability.PMF.piFin]
-  | k + 1, f => by
-    rw [List.range_succ_eq_map, List.mapM_cons, List.mapM_map]
-    simp only [eval_bind, eval_pure, Cslib.Probability.PMF.piFin, PMF.map_bind, PMF.map_comp,
-      Function.comp_def]
-    refine congrArg _ (funext fun first => ?_)
-    change ((eval ((List.range k).mapM fun n => f (n + 1))).map (first :: ·)) = _
-    rw [eval_mapM_range k (fun n => f (n + 1)), PMF.map_comp]
-    exact congrArg (PMF.map · _) (funext fun _ => by simp [List.ofFn_succ])
-
 /-- Evaluation commutes with list traversal. -/
 theorem eval_mapM {α β : Type} (xs : List α) (program : α → ProbComp β) :
     eval (xs.mapM program) = xs.mapM (eval ∘ program) := by
-  induction xs with
-  | nil => rfl
-  | cons a xs ih =>
-    simp only [List.mapM_cons, eval_bind, eval_pure, ih, Function.comp_apply]
-    rfl
+  exact isMonadHom_eval.map_listMapM program xs
 
 /-- Evaluation commutes with a monadic left fold. -/
 theorem eval_foldlM {α β : Type} (xs : List α) (step : β → α → ProbComp β) (init : β) :
     eval (xs.foldlM step init) = xs.foldlM (fun acc a => eval (step acc a)) init := by
-  induction xs generalizing init with
-  | nil => rfl
-  | cons a xs ih =>
-    simp only [List.foldlM_cons, eval_bind, ih]
-    rfl
+  exact isMonadHom_eval.map_listFoldlM step init xs
 
-private theorem eval_mapM_entries_of_fallback {α β : Type} (xs : List α)
-    (program : α → ProbComp β) (fallback : ProbComp β) :
-    eval (xs.mapM program) =
-      (Cslib.Probability.PMF.piFin
-        fun i : Fin xs.length => eval (program xs[i.val])).map List.ofFn := by
-  let lookup (i : ℕ) := (xs[i]?.map program).getD fallback
-  have hlookup (i : ℕ) (hi : i < xs.length) : lookup i = program xs[i] := by
-    simp [lookup, List.getElem?_eq_getElem hi]
-  have hlist : (List.range xs.length).map lookup = xs.map program := by
-    apply List.ext_getElem
-    · simp
-    · intro i hi _
-      simp only [List.length_map, List.length_range] at hi
-      simp only [List.getElem_map, List.getElem_range, hlookup i hi]
-  have hm : (List.range xs.length).mapM lookup = xs.mapM program := by
-    simpa only [List.mapM_map, Function.comp_def, id_eq] using
-      congrArg (List.mapM (m := ProbComp) id) hlist
-  rw [← hm, eval_mapM_range]
-  simp only [hlookup _ (Fin.isLt _)]
-
-/-- Traversing an arbitrary list has the product law indexed by its positions. -/
+/-- Traversing a list has the product law indexed by its positions. -/
 theorem eval_mapM_entries {α β : Type} (xs : List α) (program : α → ProbComp β) :
     eval (xs.mapM program) =
       (Cslib.Probability.PMF.piFin
         fun i : Fin xs.length => eval (program xs[i.val])).map List.ofFn := by
-  cases xs with
-  | nil => simp [Cslib.Probability.PMF.piFin]
-  | cons a xs => exact eval_mapM_entries_of_fallback (a :: xs) program (program a)
+  conv_lhs => rw [← List.ofFn_getElem (xs := xs), List.ofFn_eq_map, List.mapM_map]
+  rw [← eval_pi_eq_piFin, eval_pi_map_ofFn]
+  rfl
+
+/-- Traversing `List.range k` draws independent coordinates and returns them in order. -/
+theorem eval_mapM_range {β : Type} (k : ℕ) (f : ℕ → ProbComp β) :
+    eval ((List.range k).mapM f) =
+      (Cslib.Probability.PMF.piFin fun i : Fin k => eval (f i.val)).map List.ofFn := by
+  rw [← List.map_coe_finRange_eq_range, List.mapM_map, ← eval_pi_eq_piFin,
+    eval_pi_map_ofFn]
+  rfl
 
 /-- Traversing `List.range k` where each step `h i` has law `(μ i).map (mapf i)` equals drawing
 from `PMF.pi μ` and collecting `List.ofFn fun i => mapf i (X i)`. -/

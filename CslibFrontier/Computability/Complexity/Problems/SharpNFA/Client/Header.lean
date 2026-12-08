@@ -39,6 +39,9 @@ the arena of `Client.Arena` and runs `outerRun` with `8 * t + 1` repetitions and
 
 @[expose] public section
 
+-- These certificates charge loop environment setup before entering the loop.
+set_option realize.stageLoopEnv true
+
 namespace Cslib.Complexity.SharpNFA
 
 open Cslib.DataStructure

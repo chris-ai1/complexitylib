@@ -23,6 +23,9 @@ import CslibFrontier.Tactic.Realize
 
 @[expose] public section
 
+-- These certificates charge loop environment setup before entering the loop.
+set_option realize.stageLoopEnv true
+
 namespace Cslib.Complexity.SharpNFA.Client
 
 open Cslib.Algorithms.WordRAM Cslib.DataStructure Cslib.WordRAM Cslib.WordRAM.Realization

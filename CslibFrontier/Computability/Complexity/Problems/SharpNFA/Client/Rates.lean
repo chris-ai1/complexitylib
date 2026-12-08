@@ -37,6 +37,9 @@ rates (`cachedPredecessorRate`), the batch totals of the staged slice lengths
 
 @[expose] public section
 
+-- These certificates charge loop environment setup before entering the loop.
+set_option realize.stageLoopEnv true
+
 namespace Cslib.Complexity.SharpNFA.Client
 
 open Cslib.DataStructure Cslib.WordRAM Cslib.WordRAM.Realization

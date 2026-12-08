@@ -18,7 +18,7 @@ public import Mathlib.Tactic.Linarith
 `n ^ 2 * m ^ 3 * p ^ 2 * L * (t + 1)` up to a constant, where `L` bounds the batch logarithm.
 -/
 
-@[expose] public section
+public section
 
 namespace Cslib.Complexity.SharpNFA.Client
 

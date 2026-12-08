@@ -5,6 +5,7 @@ Authors: Christian Reitwiessner
 -/
 
 module
+-- upstream: local-only (tests)
 
 import all CslibFrontier.Computability.Complexity.Problems.SharpNFA.Sampler
 public meta import CslibFrontier.Computability.Complexity.Problems.SharpNFA.Sampler

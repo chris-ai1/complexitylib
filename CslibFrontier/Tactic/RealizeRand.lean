@@ -91,12 +91,12 @@ open Cslib.Tactic.Realize
 
 /-- A goal closer of the randomized entry: on unless the option is explicitly set to `false`
 (the deterministic entry keeps it off by default). -/
-def randOption (o : Lean.Option Bool) : CoreM Bool := do
+private def randOption (o : Lean.Option Bool) : CoreM Bool := do
   let opts ← getOptions
   return if opts.contains o.name then o.get opts || realize.tidy.get opts else true
 
 /-- A randomized certificate built by `realize`. -/
-structure ROut where
+private structure ROut where
   /-- A proof of `RealizesRand B prog input output safe time calls`. -/
   proof : Expr
   /-- The output encoding. -/
@@ -110,7 +110,7 @@ structure ROut where
 
 /-- Read a certificate's output, domain and grades from its type, with beta-redexes and
 projections of constructors reduced, and restate the proof at those forms. -/
-def readOut (proof : Expr) : MetaM ROut := do
+private def readOut (proof : Expr) : MetaM ROut := do
   let ty ← whnfR (← instantiateMVars (← inferType proof))
   unless ty.isAppOfArity ``RealizesRand 11 do
     throwError "realize: internal error, expected a `RealizesRand` certificate{indentExpr ty}"
@@ -124,18 +124,18 @@ def readOut (proof : Expr) : MetaM ROut := do
   return { proof, output := args[7]!, safe, time, calls }
 
 /-- State `proof` for the client `prog` as written. The kernel checks the agreement. -/
-def certifyR (ctx : Ctx) (env : Env) (out : ROut) (prog : Expr) : MetaM ROut := do
+private def certifyR (ctx : Ctx) (env : Env) (out : ROut) (prog : Expr) : MetaM ROut := do
   let proof ← mkExpectedTypeHint out.proof
     (← mkAppM ``RealizesRand #[ctx.basis, prog, env.input, out.output, out.safe, out.time,
       out.calls])
   return { out with proof }
 
 /-- `Cslib.OracleComp.liftRight m`, with its deterministic client `m`. -/
-def liftRightArg? (e : Expr) : Option Expr :=
+private def liftRightArg? (e : Expr) : Option Expr :=
   if e.isAppOfArity ``Cslib.OracleComp.liftRight 6 then some e.appArg! else none
 
 /-- The bound `n` of a coin `Fin.val <$> ProbOracleComp.sample (ProbComp.unifFin n)`. -/
-def coinBound? (e : Expr) : MetaM (Option Expr) := do
+private def coinBound? (e : Expr) : MetaM (Option Expr) := do
   if e.isAppOfArity ``coinWord 1 then return some e.appArg!
   unless e.isAppOfArity ``Functor.map 6 do return none
   let f := e.getArg! 4
@@ -148,40 +148,33 @@ def coinBound? (e : Expr) : MetaM (Option Expr) := do
   return some q.appArg!
 
 /-- Whether the head is a form handled without unfolding. -/
-def isRandForm (e : Expr) : Bool :=
+private def isRandForm (e : Expr) : Bool :=
   (bindArgs? e).isSome || (pureArg? e).isSome || isClientMap e || e.isAppOfArity ``ite 5 ||
   (liftRightArg? e).isSome || e.isAppOfArity ``randIterate 6 || e.isAppOfArity ``randWhile 8
 
 /-- The deterministic engine on `Realizes` goals of the same basis. -/
-def detCtx (ctx : Ctx) : Ctx := { ctx with comb := unboundedCombinators }
-
-/-- The result type of a client with coins. -/
-def randResultType (body : Expr) : MetaM Expr := do
-  let ty ← whnfR (← inferType body)
-  unless ty.isAppOfArity ``PFunctor.FreeM 2 do
-    throwError "realize: expected a client with coins, got{indentExpr body}"
-  whnf ty.appArg!
-
-/-- Collect local `RealizesRand` certificates in the active basis. -/
-def localRandCerts (ctx : Ctx) : MetaM (Array (Expr × Array Expr)) := do
-  let mut out := #[]
-  for decl in ← getLCtx do
-    if decl.isImplementationDetail then continue
-    let ty ← whnfR (← instantiateMVars decl.type)
-    unless ty.isAppOfArity ``RealizesRand 11 do continue
-    let args := ty.getAppArgs
-    if ← withNewMCtxDepth (withReducible (isDefEq args[4]! ctx.basis)) then
-      out := out.push (decl.toExpr, args)
-  return out
+private def detCtx (ctx : Ctx) : Ctx := { ctx with comb := unboundedCombinators }
 
 /-- `pure a` as a deterministic client. -/
-def detPure (a : Expr) : MetaM Expr := do
+private def detPure (a : Expr) : MetaM Expr := do
   mkAppOptM ``Pure.pure #[mkConst ``Memory.Prog, none, ← inferType a, a]
+
+/-- Sequence a pure stage with a continuation at its value and unchanged memory. -/
+private def bindPureR (d a hP hQ : Expr) : MetaM Expr := do
+  let state := mkConst ``Memory.State
+  let (reply, next) ← withLocalDeclD `s state fun s => do
+    return (← mkLambdaFVars #[d, s] a, ← mkLambdaFVars #[d, s] s)
+  let hrun ← withLocalDeclD `w (mkConst ``Nat) fun w => withLocalDeclD `s state fun s => do
+    let spec ← mkAppM ``Memory.spec #[w]
+    let rand ← mkAppOptM ``StateTransitionSpec.toRandomized #[spec, none, none]
+    let coins ← mkAppM ``RandomizedSpec.withCoins #[rand]
+    mkLambdaFVars #[w, d, s] (← mkAppM ``RandomizedSpec.run_pure #[coins, a, s])
+  mkAppM ``RealizesRand.bind_of_run #[hP, hQ, reply, next, hrun]
 
 mutual
 
 /-- Certify a client `prog : δ → ProbOracleComp _ α` in the environment `env`. -/
-partial def realizeR (ctx : Ctx) (env : Env) (prog : Expr) (output? : Option Expr) :
+private partial def realizeR (ctx : Ctx) (env : Env) (prog : Expr) (output? : Option Expr) :
     TermElabM ROut :=
   withLocalDeclD `d env.ty fun d => do
     let atoms := env.atoms.map (·.beta #[d])
@@ -205,7 +198,7 @@ partial def realizeR (ctx : Ctx) (env : Env) (prog : Expr) (output? : Option Exp
     certifyR ctx env out prog
 
 /-- Certify the body of a client for the environment variable `d`. -/
-partial def realizeBodyR (ctx : Ctx) (env : Env) (d : Expr) (atoms : Array Expr)
+private partial def realizeBodyR (ctx : Ctx) (env : Env) (d : Expr) (atoms : Array Expr)
     (body : Expr) (output? : Option Expr) : TermElabM ROut := do
   -- a coin
   if let some n ← coinBound? body then
@@ -270,25 +263,19 @@ partial def realizeBodyR (ctx : Ctx) (env : Env) (d : Expr) (atoms : Array Expr)
 
 /-- Certify the staged client `rhs = pure a >>= f` and transport to `body = f a` by `pure_bind`
 (`pureBindEq`), not by `rfl`: the kernel would compare them by unfolding the callee (R15). -/
-partial def realizeStagedR (ctx : Ctx) (env : Env) (d rhs body : Expr) (output? : Option Expr) :
-    TermElabM ROut := do
+private partial def realizeStagedR (ctx : Ctx) (env : Env) (d rhs body : Expr)
+    (output? : Option Expr) : TermElabM ROut := do
   let out ← realizeR ctx env (← mkLambdaFVars #[d] rhs) output?
   let eq ← mkLambdaFVars #[d] (← pureBindEq rhs body)
   return { out with proof := ← mkAppM ``RealizesRand.congr #[out.proof, eq] }
 
 /-- Certify `bind m f`: the first client, then the continuation over the extended
 environment, by the rule matching the first client's form. -/
-partial def realizeBindR (ctx : Ctx) (env : Env) (d m f : Expr) (output? : Option Expr) :
+private partial def realizeBindR (ctx : Ctx) (env : Env) (d m f : Expr) (output? : Option Expr) :
     TermElabM ROut := do
-  let α ← randResultType m
+  let α ← resultType m
   let hP ← realizeR ctx env (← mkLambdaFVars #[d] m) none
-  let l ← encodingWidth hP.output
-  let env' ← extend env α hP.output l
-  let fd ← mkLambdaFVars #[d] f
-  let q ← withLocalDeclD `x env'.ty fun x => do
-    let x1 ← mkAppM ``Prod.fst #[x]
-    let x2 ← mkAppM ``Prod.snd #[x]
-    mkLambdaFVars #[x] (fd.beta #[x1, x2]).headBeta
+  let (env', q) ← bindContinuation env d f α hP.output
   let hQ ← realizeR ctx env' q output?
   let mR ← whnfR m
   let state := mkConst ``Memory.State
@@ -316,8 +303,8 @@ partial def realizeBindR (ctx : Ctx) (env : Env) (d m f : Expr) (output? : Optio
   readOut (← mkAppM ``RealizesRand.drop_one #[(← readOut proof).proof])
 
 /-- Certify `if c then t else e` on a word comparison of live words. -/
-partial def realizeIteR (ctx : Ctx) (env : Env) (d : Expr) (atoms : Array Expr) (body : Expr)
-    (output? : Option Expr) : TermElabM ROut := do
+private partial def realizeIteR (ctx : Ctx) (env : Env) (d : Expr) (atoms : Array Expr)
+    (body : Expr) (output? : Option Expr) : TermElabM ROut := do
   if (← cond? (body.getArg! 1)).isNone then
     if let some normalized ← normalizeBranch? body then
       let out ← realizeBodyR ctx env d atoms normalized.expr output?
@@ -349,7 +336,7 @@ partial def realizeIteR (ctx : Ctx) (env : Env) (d : Expr) (atoms : Array Expr) 
     return { out with proof }
   let out ← match output? with
     | some o => pure o
-    | none => encodingOf (← randResultType body)
+    | none => encodingOf (← resultType body)
   let k := env.k
   let hp ← realizeR ctx env (← mkLambdaFVars #[d] t) (some out)
   let hn ← realizeR ctx env (← mkLambdaFVars #[d] e) (some out)
@@ -377,7 +364,7 @@ partial def realizeIteR (ctx : Ctx) (env : Env) (d : Expr) (atoms : Array Expr) 
 
 /-- Certify `randIterate step D n a`: compute the initial state and the fuel, then run the body
 over the whole environment and the loop state (`RealizesRand.iterateMax`). -/
-partial def realizeIterateR (ctx : Ctx) (env : Env) (d : Expr) (_atoms : Array Expr)
+private partial def realizeIterateR (ctx : Ctx) (env : Env) (d : Expr) (_atoms : Array Expr)
     (body : Expr) (output? : Option Expr) : TermElabM ROut := do
   unless ctx.exact do throwError "realize: randomized loops are certified in the exact basis"
   let args := body.getAppArgs
@@ -432,54 +419,48 @@ partial def realizeIterateR (ctx : Ctx) (env : Env) (d : Expr) (_atoms : Array E
 
 /-- Reuse a local `RealizesRand` certificate before unfolding a call. Arguments that are not
 live words are computed first, in the method's input encoding. -/
-partial def tryRandCall (ctx : Ctx) (env : Env) (d : Expr) (atoms : Array Expr) (body : Expr)
-    (output? : Option Expr) : TermElabM (Option ROut) := do
-  for (cert, args) in ← localRandCerts ctx do
-    -- `matchMethodCall` reads the environment type at index 2 and the client at index 5
-    let certArgs := #[args[2]!, args[3]!, args[0]!, args[1]!, args[4]!, args[5]!]
-    let some arg ← tryBacktrack? (matchMethodCall certArgs body) | continue
-    let enc := args[6]!
-    let kc ← encodingWidth enc
-    let coords ← encodingAtoms enc arg kc
-    let positions ← coords.mapM fun c => (findAtom atoms c : MetaM _)
-    if positions.all Option.isSome then
-      let positions := positions.map Option.get!
-      let finEnv := mkApp (mkConst ``Fin) (mkNatLit env.k)
-      let ix ← vecOf (← positions.toList.mapM fun i => (finLit env.k i : MetaM Expr)) finEnv
-      let argClean ← etaContractStructures arg
-      let f ← mkLambdaFVars #[d] argClean
-      let finK := mkApp (mkConst ``Fin) (mkNatLit kc)
-      let hwTy ← withLocalDeclD `e env.ty fun e => withLocalDeclD `i finK fun i => do
-        let lhs := mkApp (← mkAppM ``DFunLike.coe #[enc, f.beta #[e]]) i
-        let rhs := mkApp (← mkAppM ``DFunLike.coe #[env.input, e]) (mkApp ix i)
-        mkForallFVars #[e, i] (← mkEq lhs rhs)
-      let hw ← proveResult hwTy kc
-      let proof ← mkAppM ``RealizesRand.reindex #[cert, f, env.input, ix, hw]
-      let out ← readOut proof
+private partial def tryRandCall (ctx : Ctx) (env : Env) (d : Expr) (atoms : Array Expr)
+    (body : Expr) (output? : Option Expr) : TermElabM (Option ROut) := do
+  for (cert, args) in ← localCerts ``RealizesRand 11 ctx.basis do
+    if let some out ← tryBacktrack? (do
+      -- `matchMethodCall` reads the environment type at index 2 and the client at index 5.
+      let certArgs := #[args[2]!, args[3]!, args[0]!, args[1]!, args[4]!, args[5]!]
+      let some arg ← matchMethodCall certArgs body | return none
       if let some o := output? then
-        unless ← isDefEq o out.output do continue
+        unless ← isDefEq o args[7]! do return none
+      let enc := args[6]!
+      let k ← encodingWidth enc
+      let coords ← encodingAtoms enc arg k
+      let positions ← coords.mapM fun c => (findAtom atoms c : MetaM _)
+      let arg ← etaContractStructures arg
+      if positions.all Option.isSome then
+        let proof ← wireCall ``RealizesRand.reindex env d arg cert enc (positions.map Option.get!)
+        return some (← readOut proof)
+      if let some (rhs, eq) ← liftArgumentIte? d body then
+        let out ← realizeR ctx env (← mkLambdaFVars #[d] rhs) output?
+        let eq ← mkLambdaFVars #[d] eq
+        return some { out with proof := ← mkAppM ``RealizesRand.congr #[out.proof, eq] }
+      let pureArg ← mkLambdaFVars #[d] (← detPure arg)
+      let hP ← realizeProg (detCtx ctx) env pureArg (some enc)
+      unless ← isZeroWork env.ty hP.work do return none
+      let hP ← mkAppM ``Realizes.toRandPure #[hP.proof]
+      let env' ← extend env args[0]! enc k
+      let hQ ← withLocalDeclD `x env'.ty fun x => do
+        wireCall ``RealizesRand.reindex env' x (← mkAppM ``Prod.snd #[x]) cert enc
+          ((Array.range k).map (env.k + ·))
+      let proof ← bindPureR d arg hP hQ
+      let proof ← mkAppM ``RealizesRand.drop_one #[(← readOut proof).proof]
+      let prog := (← whnfR (← inferType proof)).getArg! 5
+      let eq ← mkLambdaFVars #[d] (← pureBindEq (prog.beta #[d]) body)
+      return some (← readOut (← mkAppM ``RealizesRand.congr #[proof, eq]))) then
       return some out
-    -- an argument selected by an `if`, possibly inside a definition (R12): one call per branch
-    if let some (rhs, eq) ← liftArgumentIte? d body then
-      let out ← realizeR ctx env (← mkLambdaFVars #[d] rhs) output?
-      let eq ← mkLambdaFVars #[d] eq
-      return some { out with proof := ← mkAppM ``RealizesRand.congr #[out.proof, eq] }
-    -- compute the whole argument first, then call on the new live words
-    let argTy ← inferType arg
-    let M := (← whnfR (← inferType body)).appFn!
-    let staged ← withLocalDeclD `v argTy fun v => do
-      let call := (mkApp args[5]! v).headBeta
-      mkLambdaFVars #[v] call
-    let pv ← mkAppOptM ``Pure.pure #[M, none, none, arg]
-    let rhs ← mkAppM ``Bind.bind #[pv, staged]
-    return some (← realizeStagedR ctx env d rhs body output?)
   return none
 
 end
 
 /-- Prove a goal `RealizesRand B p input output safe time calls`, leaving the generated domain
 and the comparison of grades in the entry context. -/
-def elabRealizeRand : TacticM Unit := withMainContext do
+def elabRealizeRand (historyName? : Option Name) : TacticM Unit := withMainContext do
   let goal ← getMainGoal
   let target ← instantiateMVars (← whnfR (← goal.getType))
   unless target.isAppOfArity ``RealizesRand 11 do
@@ -507,15 +488,7 @@ def elabRealizeRand : TacticM Unit := withMainContext do
     refine Cslib.WordRAM.Realization.RealizesRand.consequence_valid (h := $hcert) ?_))
   evalTactic (← `(tactic| clear $hcert:ident))
   let [g] ← getGoals | throwError "realize: internal error in `consequence`"
-  let (_, g) ← g.introN 7 [`w, `d, `s, `hwords, `hmem, `hv, `h]
-  -- the goal and the domain `h` in the normal form `projNf`, as in the deterministic entry
-  let named ← realizeOption realize.namedProjections
-  let norm (e : Expr) : MetaM Expr := do
-    if named then projNf e else Core.betaReduce e
-  let g ← g.withContext do
-    let g ← g.replaceTargetDefEq (← norm (← g.getType))
-    let hdecl := (← getLCtx).lastDecl.get!
-    g.replaceLocalDeclDefEq hdecl.fvarId (← norm hdecl.type)
+  let g ← entryGoal g (some (historyName?.getD `hv))
   setGoals [g]
   evalTactic (← `(tactic| refine ⟨?_, ?_, ?_⟩))
   let [gs, gt, gc] ← getGoals | throwError "realize: internal error splitting the obligations"
@@ -525,9 +498,8 @@ def elabRealizeRand : TacticM Unit := withMainContext do
   -- `if` once, named projections, and conditions closed by numerals or by the domain `h`
   let hoist ← realizeOption realize.hoistBranchGoals
   let domain ← (← getGoals).flatMapM fun g => liftMetaM (splitDomain g hoist)
-  -- named projections are always on here, as in the first version of this entry
   let domain ← domain.mapM fun g => g.withContext do
-    g.replaceTargetDefEq (← projNf (← g.getType))
+    g.replaceTargetDefEq (← normalizeEntryExpr (← g.getType))
   -- with `realize.closeNumerals`, a support-quantified condition `∀ a s', … → True` (a
   -- continuation without a domain) is closed
   let closeTrivial ← randOption realize.closeNumerals
@@ -544,25 +516,14 @@ def elabRealizeRand : TacticM Unit := withMainContext do
     if closeTrivial then if ← liftMetaM (closeNumeral g) then return false
     if fromDomain then if ← liftMetaM (closeFromDomain g) then return false
     return true
-  -- A condition repeated in the same local context is proved once. Only in the same context: a
-  -- proof in another branch may use that branch's hypothesis (a kernel error on free variables).
-  let mut kept : Array MVarId := #[]
-  for g in domain do
-    let t ← instantiateMVars (← g.getType)
-    let lctx := (← g.getDecl).lctx
-    let dup? ← kept.findM? fun g' => do
-      return (← g'.getDecl).lctx.getFVarIds == lctx.getFVarIds &&
-        (← instantiateMVars (← g'.getType)) == t
-    match dup? with
-    | some g' => g.assign (mkMVar g')
-    | none => kept := kept.push g
+  let kept ← dedupDomainGoals domain
   let mut grades : Array MVarId := #[]
   for g in [gt, gc] do
     -- grades with named projections too (`e.replicas`, not `e.2`)
-    let g ← g.withContext do g.replaceTargetDefEq (← norm (← g.getType))
+    let g ← g.withContext do g.replaceTargetDefEq (← normalizeEntryExpr (← g.getType))
     setGoals [g]
     evalTactic (← `(tactic| try simp only [Nat.zero_add, Nat.add_zero, pathMax_const,
-      finset_sup_zero, finset_sup_range_succ_const, ite_self, mul_iterationMax_const,
+      Finset.sup_bot, finset_sup_range_succ_const, ite_self, mul_iterationMax_const,
       mul_iterationMax_const_add_one]))
     evalTactic (← `(tactic| try first | exact le_rfl | exact Nat.zero_le _ | omega))
     grades := grades ++ (← getGoals).toArray
@@ -574,10 +535,10 @@ namespace Cslib.WordRAM
 
 open Lean Elab Tactic in
 /-- Extend `realize` to `RealizesRand` goals (`Cslib.Tactic.RealizeRand.elabRealizeRand`). -/
-elab_rules : tactic | `(tactic| realize $[with $_hv:ident]?) => withMainContext do
+elab_rules : tactic | `(tactic| realize $[with $hv:ident]?) => withMainContext do
   let target ← instantiateMVars (← Meta.whnfR (← (← getMainGoal).getType))
   unless target.isAppOfArity ``Cslib.WordRAM.Realization.RealizesRand 11 do
     throwUnsupportedSyntax
-  Cslib.Tactic.RealizeRand.elabRealizeRand
+  Cslib.Tactic.RealizeRand.elabRealizeRand (hv.map (·.getId))
 
 end Cslib.WordRAM

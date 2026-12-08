@@ -50,7 +50,7 @@ canonical maxima `pathMax`, which `simp` evaluates on every client form.
 The rules are original derived infrastructure over `RealizesRand`.
 -/
 
-@[expose] public section
+public section
 
 namespace Cslib.WordRAM.Realization
 
@@ -164,24 +164,6 @@ theorem mono_mul (h : RealizesRand B p input output safe time calls) (K : ℕ)
     rw [Nat.add_mul, Nat.one_mul]; omega
   rw [Nat.mul_assoc]
   exact Nat.mul_le_mul_left C h2
-
-/-- Strengthen the visible domain and enlarge the budgets, using besides the entry fits and
-memory well-formedness the admissibility of the client from the entry memory. -/
-theorem consequence_valid {safe' : ℕ → δ → Memory.State → Prop}
-    {calls' : δ → Memory.State → ℕ}
-    (h : RealizesRand B p input output safe time calls)
-    (hsafe : ∀ w d s, (∀ i, Fits w (input d i)) → Memory.WellFormed w s →
-      (Memory.spec w).toRandomized.withCoins.toSpec.DemonicValid s (p d) → safe' w d s →
-      safe w d s ∧ time d s ≤ time' d s ∧ calls d s ≤ calls' d s) :
-    RealizesRand B p input output safe' time' calls' := by
-  obtain ⟨n, C, emit, he⟩ := h
-  refine ⟨n, C, emit, fun frontier src tmp hi hd hf hs => ?_⟩
-  obtain ⟨hnw, hrun⟩ := he frontier src tmp hi hd hf hs
-  refine ⟨hnw, fun w d x hx hin hsafe' hv => ?_⟩
-  obtain ⟨hsafe, htime, hcalls⟩ := hsafe w d _
-    (fun i => congrFun hin i ▸ hx.1 (src i)) (wellFormed_memoryState hx) hv hsafe'
-  exact (hrun w d x hx hin hsafe hv).mono (fun _ h => h)
-    (Nat.mul_le_mul_left C (Nat.add_le_add_right htime 1)) hcalls
 
 /-- **A coin over a live word**, in the `coinWord` form. -/
 theorem coinWord (input : δ ↪ (Fin k → ℕ)) (i : Fin k) :

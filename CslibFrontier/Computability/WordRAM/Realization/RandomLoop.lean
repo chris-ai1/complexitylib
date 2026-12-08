@@ -404,7 +404,7 @@ after fewer than `fuel` iterations from `a` and `s`. -/
 theorem iterationMax_le {loop : ℕ → σ → ProbOracleComp Memory.Op.Result σ}
     {g : σ → Memory.State → ℕ} {K : ℕ} (h : ∀ b s, g b s ≤ K) (fuel : ℕ) (a : σ)
     (s : Memory.State) : iterationMax loop g fuel a s ≤ K :=
-  Finset.sup_le fun _ _ => (pathCost_mono h s).trans_eq (pathMax_const _ _ _)
+  Finset.sup_le fun _ _ => (pathMax_le_iff (w := 0)).mpr fun b t _ => h b t
 
 /-- A constant grade bounds its iteration maximum. -/
 theorem iterationMax_const (loop : ℕ → σ → ProbOracleComp Memory.Op.Result σ) (K fuel : ℕ)
