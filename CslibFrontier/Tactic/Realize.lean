@@ -12,6 +12,7 @@ public import CslibFrontier.Computability.WordRAM.Realization.Reindex
 public import CslibFrontier.Computability.WordRAM.Realization.Consequence
 public import CslibFrontier.Computability.WordRAM.Realization.QueryPaid
 public meta import Mathlib.Tactic.FunProp.Theorems
+public import CslibFrontier.Tactic.ProductAtoms
 public import CslibFrontier.Computability.WordRAM.Realization.ProgFrame
 
 /-!
@@ -56,8 +57,9 @@ unfolding definitions, with one rule per form:
   other computed arguments fall back to whole-argument staging in the method's input encoding,
   retaining the method's work. A staged call `pure a >>= f` is restated as the call `f a` by
   `pure_bind` (`pureBindEq`), so the kernel compares it with the client's call argument by
-  argument and never unfolds the method. A returned value whose definition selects
-  by an `if` is unfolded and the selection is lifted to a paid branch (`unfoldSelections`).
+  argument and never unfolds the method. Definitions in a computed argument or returned value whose
+  bodies select by an `if` (`c.dest d`) are unfolded, and the selection is lifted to a paid
+  branch (`unfoldSelections`, `liftArgumentIte?`).
 * `if` on natural `=`, `≠`, `<`, `≤`, `>` or `≥`, combined with `¬`, `∧` and `∨`:
   `Realizes.branch` (`branch₀` for zero component work), retaining short-circuiting.
   Named guards unfold to these forms.
@@ -139,8 +141,9 @@ are tried in context order; the remaining rule selection follows the client synt
 searching for bounds. An unsupported form is reported with its subterm.
 
 `realize [certificate₁, …] using I₁, …` then proves the loop domains, in order, from
-invariants `Iᵢ j a s` indexed by the number of iterations done (`realize_using`). The rule
-`iterationSafe_of_invariant` leaves initialization and preservation obligations.
+invariants `Iᵢ j a s` indexed by the number of iterations done (`realize_using`): an `iterate`
+domain by `iterationSafe_of_invariant`, a `randIterate` reached-state domain by
+`forall_reached_of_inv`, leaving the invariant at the start and its preservation.
 
 `realize [certificate₁, …]` first adds the supplied proof terms as local facts in list order,
 then runs the same tactic. Existing local certificates retain priority. Scalar theorem parameters
@@ -163,6 +166,10 @@ interpreter's run. The kernel checks, locally at each form, that the rule's stat
   `realize.namedProjections`, `realize.hoistBranchGoals`, `realize.closeNumerals`,
   `realize.closeFromDomain`.
 * `realize`: the tactic; `realize_using`: loop domains from invariants.
+
+`omega_products` (`CslibFrontier.Tactic.ProductAtoms`, imported here) closes the fit and budget
+goals whose values are wide products of earlier words, on which `omega` alone exceeds the maximum
+recursion depth.
 -/
 
 public meta section
@@ -1419,6 +1426,10 @@ private partial def queryPaidProof? (prog s : Expr) (fuel : Nat := 48) : MetaM (
   let hint (pf : Expr) : MetaM (Option Expr) := do
     return some (← mkExpectedTypeHint pf goal)
   if let some pf ← matchLocalMemoryCost prog s goal then return some pf
+  if prog.isAppOfArity ``PFunctor.FreeM.lift 2 then
+    if let some pf ← tryBacktrack? (do
+        hint (← mkAppM ``one_le_memoryCost_lift #[← whnfR prog.appArg!, s])) then
+      return some pf
   if prog.isAppOfArity ``PFunctor.FreeM.liftBind 4 then
     if let some pf ← tryBacktrack? (do
         hint (← mkAppM ``one_le_memoryCost_liftBind #[prog.getArg! 2, prog.getArg! 3, s])) then
@@ -1857,6 +1868,26 @@ def unfoldSelections (d e : Expr) : MetaM Expr := do
   if e' == e then return e
   etaContractStructures (← reduceProjections e')
 
+/-- A call `m C[if c then a else b]` whose argument selects by an `if`, possibly inside a
+definition (R12), as `if c then m C[a] else m C[b]`, with the proof that this equals the call. -/
+def liftArgumentIte? (d body : Expr) : MetaM (Option (Expr × Expr)) := do
+  unless body.isApp do return none
+  let arg ← unfoldSelections d body.appArg!
+  let some choice := arg.find? fun e => e.isAppOfArity ``ite 5 && !e.hasLooseBVars
+    | return none
+  let call := mkApp body.appFn! arg
+  let f ← withLocalDeclD `selected (← inferType choice) fun x => do
+    mkLambdaFVars #[x] ((← kabstract call choice).instantiate1 x)
+  let proof ← mkAppOptM ``apply_ite #[none, none, f, choice.getArg! 1,
+    choice.getArg! 2, choice.getArg! 3, choice.getArg! 4]
+  let some (_, _, rhs) := (← inferType proof).eq? | return none
+  let rhs := rhs.headBeta
+  let rhs ← if rhs.isAppOfArity ``ite 5 then
+      pure (mkAppN rhs.getAppFn (rhs.getAppArgs.modify 3 (·.headBeta) |>.modify 4 (·.headBeta)))
+    else pure rhs
+  let eq ← mkExpectedTypeHint (← mkEqSymm proof) (← mkEq rhs body)
+  return some (rhs, eq)
+
 /-- Lift returned selections through their constructor/application context. Only the listed
 equalities are used: arithmetic and method definitions are left for their existing rules. -/
 private def normalizePure? (d : Expr) (atoms : Array Expr) (body : Expr) :
@@ -1987,6 +2018,7 @@ def bindContinuation (env : Env) (d f α encoding : Expr) : MetaM (Env × Expr) 
     let x2 ← mkAppM ``Prod.snd #[x]
     mkLambdaFVars #[x] (fd.beta #[x1, x2]).headBeta
   return (env', q)
+
 
 mutual
 
@@ -2866,8 +2898,11 @@ macro_rules
     return script
 
 /-- `realize_using I₁, …` proves loop domains left by `realize` from invariants indexed by the
-number of iterations done. Each `iterationSafe` goal is reduced to initialization and preservation
-by `iterationSafe_of_invariant`. -/
+number of iterations done: for each `Iᵢ` in turn, the first remaining goal that is the domain of
+a `randIterate` loop (`∀ j < n, ∀ b s', (b, s') ∈ (run (randIterate …) s).support → P b s'`) or
+of an `iterate` loop (`iterationSafe body safe w d n a s`) is reduced by
+`forall_reached_of_inv Iᵢ` (respectively `iterationSafe_of_invariant Iᵢ`) to the invariant at the
+start, its preservation by the body, and (for `randIterate`) the domain from the invariant. -/
 scoped syntax "realize_using " term,+ : tactic
 
 open Lean Elab Tactic in
@@ -2889,6 +2924,11 @@ elab_rules : tactic
             if ex.isInterrupt then throw ex
             saved.restore
             return false
+        -- by name: `RandomValid` is imported by the randomized entry, not here
+        let reached := mkIdent `Cslib.WordRAM.Realization.forall_reached_of_inv
+        if ← attempt (evalTactic (← `(tactic| refine $reached $inv _ ?_ ?_ ?_))) then
+          done := true
+          break
         if (← instantiateMVars (← g.getType)).isAppOf ``Cslib.WordRAM.Realization.iterationSafe then
           if ← attempt (evalTactic (← `(tactic|
               refine Cslib.WordRAM.Realization.iterationSafe_of_invariant $inv ?_ ?_))) then

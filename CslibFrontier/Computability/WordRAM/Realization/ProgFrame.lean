@@ -674,4 +674,30 @@ theorem preservesAt_iterate_nat {a : ℕ} {δ : Type} {body : δ × ℕ → Memo
       ⟨hr t, (hp t).trans hmem⟩)
     s rfl).2
 
+/-- The loop's local work, amortized along a potential: when each reached iteration's work plus
+one control unit plus the potential after it is at most `c` plus the potential before it, the
+whole loop's `iterationWork` is at most `c * m` plus the initial potential. With
+`memoryCost_iterate_le_potential` this bounds a `realize` grade
+`memoryCost (iterate …) + iterationWork …` without charging every iteration the maximum. -/
+theorem iterationWork_le_potential {δ σ : Type} (body : δ × σ → Memory.Prog σ)
+    (work : δ × σ → Memory.State → ℕ) (d : δ)
+    (I : ℕ → σ → Memory.State → Prop) (Φ : σ → Memory.State → ℕ) (c : ℕ)
+    (hstep : ∀ j a s, I (j + 1) a s →
+      I j ((Memory.spec 0).clientResult s (body (d, a)))
+          ((Memory.spec 0).clientState s (body (d, a))) ∧
+        work (d, a) s + 1 +
+            Φ ((Memory.spec 0).clientResult s (body (d, a)))
+              ((Memory.spec 0).clientState s (body (d, a))) ≤
+          c + Φ a s)
+    (m : ℕ) (a : σ) (s : Memory.State) (hi : I m a s) :
+    iterationWork body work d m a s ≤ c * m + Φ a s := by
+  induction m generalizing a s with
+  | zero => simp [iterationWork]
+  | succ m ih =>
+    obtain ⟨hi', h1⟩ := hstep m a s hi
+    have h2 := ih _ _ hi'
+    simp only [iterationWork]
+    rw [Nat.mul_succ]
+    omega
+
 end Cslib.WordRAM.Realization

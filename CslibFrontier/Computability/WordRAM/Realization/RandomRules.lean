@@ -9,6 +9,7 @@ module
 
 public import CslibFrontier.Computability.WordRAM.Realization.Random
 public import CslibFrontier.Computability.WordRAM.Realization.RandomCost
+public import CslibFrontier.Computability.WordRAM.Realization.Absorb
 
 /-!
 # Derived rules for randomized realizations
@@ -19,24 +20,34 @@ that hold at every supported intermediate outcome. This module supplies the cano
 so that composed certificates need no invented bounds:
 
 * `RealizesRand.bindMax`: the continuation's budgets are maximized over the first client's
-  outcomes by `pathMax`
+  outcomes by `pathMax`, which unfolds by `simp` on every client form
   (`CslibFrontier.Computability.WordRAM.Realization.RandomCost`); only the continuation's domain
   remains quantified over the support.
-* `RealizesRand.bind_of_run`: a first client with one outcome passes its answer and memory
-  in closed form.
+* `RealizesRand.bind_of_run`: a first client with one outcome, such as a lifted deterministic
+  client (`run_liftRight_eq`), passes its answer and memory in closed form.
 * `RealizesRand.bind_coinWord`: after a coin `coinWord n` the continuation is required at every
   `i ≤ n`, and its budgets are maximized over `Finset.range (n + 1)`.
 
-Uniform worst-case budgets compose additively. The time bound of `ExecRandLaw`
-maximizes the two sequential parts separately.
+Uniform worst-case budgets compose additively, so the time of a composed certificate is in
+general larger than the path maximum `randCost` of the composed client: the exact law kernel
+`ExecRandLaw` carries one time bound for all paths, so the costs of two sequential parts are
+maximized separately. The two agree when the first part has one path. A judgment with time
+exactly `randCost + work`, as `Realizes` has `memoryCost + work`, would need a kernel that
+couples each native path with its client path; the grades here are instead stated with the
+canonical maxima `pathMax`, which `simp` evaluates on every client form.
 
 ## Main results
 
 * `RealizesRand.reindex`: call a certified randomized method on selected live words.
 * `RealizesRand.mono_mul`: absorb a constant multiple into the exchange factor.
-* `RealizesRand.bindMax`, `RealizesRand.bind_of_run`, `RealizesRand.bind_coinWord`:
-  sequencing with canonical budgets.
-* `RealizesRand.coinWord₀`: a coin over a live word with constant time absorbed.
+* `RealizesRand.consequence_valid`: weaken the domain using the client's admissibility.
+* `RealizesRand.bindMax`, `RealizesRand.bind_of_run`, `RealizesRand.bind_coinWord`,
+  `RealizesRand.bind_liftRight`: sequencing with canonical budgets.
+* `RealizesRand.coinWord`: a coin over a live word, as `coinWord`.
+* `run_liftRight_eq`, `run_pure_eq`, `mem_support_run_coinWord`,
+  `mem_support_run_coinWord_bind`, `mem_support_run_pure`: closed forms of runs and supports.
+
+The rules are original derived infrastructure over `RealizesRand`.
 -/
 
 public section
@@ -47,8 +58,21 @@ open Cslib.DataStructure
 
 variable {B : Basis} {ε δ α β : Type} {k l m : ℕ}
 
+/-- A lifted deterministic client has one outcome at every width: the interpreter's. -/
+theorem run_liftRight_eq (w : ℕ) (p : Memory.Prog α) (s : Memory.State) :
+    (Memory.spec w).toRandomized.withCoins.run (OracleComp.liftRight p) s =
+      PMF.pure ((Memory.spec 0).clientResult s p, (Memory.spec 0).clientState s p) := by
+  rw [RandomizedSpec.withCoins_run_liftRight, StateTransitionSpec.run_toRandomized]
+  unfold Cslib.DataStructure.eval
+  rw [clientResult_width, clientState_width]
+
+/-- A returned value has one outcome and leaves memory unchanged. -/
+theorem run_pure_eq (w : ℕ) (a : α) (s : Memory.State) :
+    (Memory.spec w).toRandomized.withCoins.run
+      (pure a : ProbOracleComp Memory.Op.Result α) s = PMF.pure (a, s) := rfl
+
 /-- A coin's outcomes are the words `i ≤ n`, with memory unchanged. -/
-private theorem mem_support_run_coinWord {w n a : ℕ} {s s' : Memory.State} :
+theorem mem_support_run_coinWord {w n a : ℕ} {s s' : Memory.State} :
     (a, s') ∈ ((Memory.spec w).toRandomized.withCoins.run (coinWord n) s).support ↔
       a ≤ n ∧ s' = s := by
   rw [coinWord, RandomizedSpec.run_map, RandomizedSpec.withCoins_run_sample,
@@ -59,6 +83,25 @@ private theorem mem_support_run_coinWord {w n a : ℕ} {s s' : Memory.State} :
     exact ⟨Nat.lt_succ_iff.mp c.isLt, rfl⟩
   · rintro ⟨ha, rfl⟩
     exact ⟨⟨a, Nat.lt_succ_of_le ha⟩, by simp, rfl⟩
+
+/-- The outcomes after a coin are the continuation's outcomes at some word `i ≤ n`. -/
+theorem mem_support_run_coinWord_bind {w n : ℕ} {k : ℕ → ProbOracleComp Memory.Op.Result α}
+    {s s' : Memory.State} {b : α} :
+    (b, s') ∈ ((Memory.spec w).toRandomized.withCoins.run (coinWord n >>= k) s).support ↔
+      ∃ i ≤ n, (b, s') ∈ ((Memory.spec w).toRandomized.withCoins.run (k i) s).support := by
+  rw [RandomizedSpec.run_bind, PMF.mem_support_bind_iff]
+  constructor
+  · rintro ⟨⟨i, t⟩, hi, hm⟩
+    obtain ⟨hle, rfl⟩ := mem_support_run_coinWord.mp hi
+    exact ⟨i, hle, hm⟩
+  · rintro ⟨i, hi, hm⟩
+    exact ⟨(i, s), mem_support_run_coinWord.mpr ⟨hi, rfl⟩, hm⟩
+
+/-- The outcome of a returned value. -/
+@[simp] theorem mem_support_run_pure {w : ℕ} {a b : α} {s s' : Memory.State} :
+    (b, s') ∈ ((Memory.spec w).toRandomized.withCoins.run
+      (pure a : ProbOracleComp Memory.Op.Result α) s).support ↔ b = a ∧ s' = s := by
+  rw [run_pure_eq, PMF.mem_support_pure_iff, Prod.mk.injEq]
 
 namespace Realizes
 
@@ -122,12 +165,19 @@ theorem mono_mul (h : RealizesRand B p input output safe time calls) (K : ℕ)
   rw [Nat.mul_assoc]
   exact Nat.mul_le_mul_left C h2
 
+/-- **A coin over a live word**, in the `coinWord` form. -/
+theorem coinWord (input : δ ↪ (Fin k → ℕ)) (i : Fin k) :
+    RealizesRand B (fun d => Realization.coinWord (input d i)) input
+      (Equiv.funUnique (Fin 1) ℕ).symm.toEmbedding (fun _ _ _ => True)
+      (fun _ _ => 1) (fun _ _ => 1) :=
+  coin input i
+
 /-- A coin over a live word, with its constant time absorbed. -/
 theorem coinWord₀ (input : δ ↪ (Fin k → ℕ)) (i : Fin k) :
     RealizesRand B (fun d => Realization.coinWord (input d i)) input
       (Equiv.funUnique (Fin 1) ℕ).symm.toEmbedding (fun _ _ _ => True)
       (fun _ _ => 0) (fun _ _ => 1) :=
-  (coin input i).mono_mul 1 fun _ _ => le_rfl
+  (coinWord input i).mono_mul 1 fun _ _ => le_rfl
 
 /-- Absorb one unit of fixed control into the exchange factor. -/
 theorem drop_one (h : RealizesRand B p input output safe (fun d s => time d s + 1) calls) :
@@ -157,8 +207,9 @@ theorem bindMax (hP : RealizesRand B p input answer safeP timeP callsP)
       le_pathMax (g := fun a => callsQ (_, a)) hm⟩⟩,
       le_rfl, le_rfl⟩
 
-/-- **Sequencing after a client with one outcome.** The continuation runs at its answer and
-memory, given in closed form. -/
+/-- **Sequencing after a client with one outcome**, such as a lifted deterministic client
+(`run_liftRight_eq`) or a returned value: the continuation runs at its answer and memory, given
+in closed form. -/
 theorem bind_of_run (hP : RealizesRand B p input answer safeP timeP callsP)
     (hQ : RealizesRand B q (appendWords input answer) output safeQ timeQ callsQ)
     (reply : δ → Memory.State → α) (next : δ → Memory.State → Memory.State)
@@ -190,6 +241,23 @@ theorem bind_coinWord {n : δ → ℕ} {answer : ℕ ↪ (Fin l → ℕ)}
       obtain ⟨ha, rfl⟩ := mem_support_run_coinWord.mp hm
       exact h.2 a ha⟩, by rw [pathMax_coinWord], by rw [pathMax_coinWord]⟩
 
+/-- **Sequencing after a deterministic certificate.** The continuation runs at the
+interpreter's answer and memory, and the deterministic part makes no `rand` call. -/
+theorem bind_liftRight {p₀ : δ → Memory.Prog α} {workP : δ → Memory.State → ℕ}
+    (hP : Realizes B p₀ input answer safeP workP)
+    (hQ : RealizesRand B q (appendWords input answer) output safeQ timeQ callsQ) :
+    RealizesRand B (fun d => OracleComp.liftRight (p₀ d) >>= fun a => q (d, a)) input output
+      (fun w d s => safeP w d s ∧ safeQ w (d, (Memory.spec 0).clientResult s (p₀ d))
+        ((Memory.spec 0).clientState s (p₀ d)))
+      (fun d s => memoryCost (p₀ d) s + workP d s + timeQ (d, (Memory.spec 0).clientResult s (p₀ d))
+        ((Memory.spec 0).clientState s (p₀ d)) + 1)
+      (fun d s => callsQ (d, (Memory.spec 0).clientResult s (p₀ d))
+        ((Memory.spec 0).clientState s (p₀ d))) :=
+  (bind_of_run (p := fun d => OracleComp.liftRight (p₀ d)) hP.toRand hQ
+    (fun d s => (Memory.spec 0).clientResult s (p₀ d))
+    (fun d s => (Memory.spec 0).clientState s (p₀ d))
+    fun w d s => run_liftRight_eq w (p₀ d) s).consequence
+    fun _ _ _ _ _ h => ⟨h, le_rfl, (Nat.zero_add _).le⟩
 
 end Bind
 

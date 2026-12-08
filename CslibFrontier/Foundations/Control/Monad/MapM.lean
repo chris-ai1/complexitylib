@@ -42,4 +42,18 @@ theorem mapM_congr_left {m : Type u → Type v} [Monad m] {α : Type w} {β : Ty
   | cons a l ih =>
     simp only [mapM.loop, h a mem_cons_self, ih fun b hb => h b (mem_cons_of_mem _ hb)]
 
+/-- A monadic fold with state-independent actions and pure updates traverses first and folds
+the results. -/
+theorem foldlM_map_eq_mapM {m : Type u → Type v} [Monad m] [LawfulMonad m]
+    {ι : Type w} {α β : Type u} (items : List ι)
+    (sample : ι → m α) (update : β → α → β) (initial : β) :
+    items.foldlM (fun state i => update state <$> sample i) initial =
+      List.foldl update initial <$> items.mapM sample := by
+  induction items generalizing initial with
+  | nil => simp
+  | cons i items ih =>
+    simp only [List.foldlM_cons, List.mapM_cons, ← bind_pure_comp, bind_assoc, pure_bind]
+    refine congrArg _ (funext fun value => ?_)
+    simpa only [List.foldl_cons, ← bind_pure_comp] using ih (update initial value)
+
 end List

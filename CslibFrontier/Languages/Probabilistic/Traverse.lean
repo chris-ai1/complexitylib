@@ -74,6 +74,15 @@ theorem eval_foldlM {α β : Type} (xs : List α) (step : β → α → ProbComp
     eval (xs.foldlM step init) = xs.foldlM (fun acc a => eval (step acc a)) init := by
   exact isMonadHom_eval.map_listFoldlM step init xs
 
+/-- Traversing a list has the product law indexed by its positions. -/
+theorem eval_mapM_entries {α β : Type} (xs : List α) (program : α → ProbComp β) :
+    eval (xs.mapM program) =
+      (Cslib.Probability.PMF.piFin
+        fun i : Fin xs.length => eval (program xs[i.val])).map List.ofFn := by
+  conv_lhs => rw [← List.ofFn_getElem (xs := xs), List.ofFn_eq_map, List.mapM_map]
+  rw [← eval_pi_eq_piFin, eval_pi_map_ofFn]
+  rfl
+
 /-- Traversing `List.range k` draws independent coordinates and returns them in order. -/
 theorem eval_mapM_range {β : Type} (k : ℕ) (f : ℕ → ProbComp β) :
     eval ((List.range k).mapM f) =

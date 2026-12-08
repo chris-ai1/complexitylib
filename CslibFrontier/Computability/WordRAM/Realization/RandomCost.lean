@@ -102,4 +102,11 @@ theorem le_pathMax {w : ℕ} {p : ProbOracleComp Memory.Op.Result α}
     g a s' ≤ pathMax p g s :=
   (pathMax_le_iff.mp le_rfl) a s' h
 
+/-- A bound on every outcome bounds the path maximum. -/
+theorem pathMax_le {p : ProbOracleComp Memory.Op.Result α} {g : α → Memory.State → ℕ}
+    {s : Memory.State} {K : ℕ} (h : ∀ a s', (a, s') ∈
+      ((Memory.spec 0).toRandomized.withCoins.run p s).support → g a s' ≤ K) :
+    pathMax p g s ≤ K :=
+  pathMax_le_iff.mpr h
+
 end Cslib.WordRAM.Realization

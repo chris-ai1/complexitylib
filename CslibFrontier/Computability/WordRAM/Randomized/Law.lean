@@ -121,11 +121,28 @@ theorem withSupport (h : ExecRandLaw w c x P T R f μ) :
   rw [← hlaw, ProbComp.eval_map, PMF.support_map, ProbComp.support_eval]
   exact ⟨z, hz, rfl⟩
 
-/-- Strengthening the postcondition with a register that `c` never writes. -/
+/-- Strengthen the postcondition with every register that `c` preserves. -/
+theorem withRegisterFrame (h : ExecRandLaw w c x P T R f μ) :
+    ExecRandLaw w c x (fun y => P y ∧
+      ∀ i, c.Preserves i → y.regs i = x.regs i) T R f μ :=
+  let ⟨m, hm, hq, hsup, hlaw⟩ := h
+  ⟨m, hm, hq, fun z hz => ⟨⟨(hsup z hz).1, fun _ hi => hm.regs_eq hi hz⟩,
+    (hsup z hz).2⟩, hlaw⟩
+
+/-- Strengthening the postcondition with a register that `c` preserves. -/
 theorem withPreserves {i : Fin r} (h : ExecRandLaw w c x P T R f μ) (hi : c.Preserves i) :
     ExecRandLaw w c x (fun y => P y ∧ y.regs i = x.regs i) T R f μ :=
-  let ⟨m, hm, hq, hsup, hlaw⟩ := h
-  ⟨m, hm, hq, fun z hz => ⟨⟨(hsup z hz).1, hm.regs_eq hi hz⟩, (hsup z hz).2⟩, hlaw⟩
+  h.withRegisterFrame.mono (fun _ ⟨hP, hframe⟩ => ⟨hP, hframe i hi⟩) le_rfl le_rfl
+
+/-- Observations that agree on all supported final states have the same law. -/
+theorem congr_observation (h : ExecRandLaw w c x P T R f μ) (g : Data r → α)
+    (hg : ∀ y, P y → g y = f y) :
+    ExecRandLaw w c x P T R g μ := by
+  obtain ⟨m, hm, hq, hsup, hlaw⟩ := h
+  refine ⟨m, hm, hq, hsup, ?_⟩
+  rw [← hlaw, ProbComp.eval_map, ProbComp.eval_map]
+  exact Probability.PMF.map_congr_on_support _ _ _ fun z hz =>
+    hg z.1 (hsup z (ProbComp.support_eval _ ▸ hz)).1
 
 /-- Renaming along an injective register map `ρ`: the renamed code observes the registers that `ρ`
 chooses and keeps the others. -/
@@ -138,6 +155,16 @@ theorem rename {r' : ℕ} {ρ : Fin r → Fin r'} (hρ : ρ.Injective) {x' : Dat
   · obtain ⟨z₀, hz₀, rfl⟩ := OracleComp.mem_supportWith_map_iff.mp hz
     exact ⟨⟨z₀.1, (hsup z₀ hz₀).1, rfl⟩, (hsup z₀ hz₀).2⟩
   · simpa only [Functor.map_map, Data.comap_extend hρ] using hlaw
+
+/-- Renaming along an injective register map, with the callee's postcondition read through
+`Data.comap` and the caller's registers outside the embedded bank framed. -/
+theorem rename_post {r' : ℕ} {ρ : Fin r → Fin r'} (hρ : ρ.Injective) {x' : Data r'}
+    (h : ExecRandLaw w c (x'.comap ρ) P T R f μ) :
+    ExecRandLaw w (c.rename ρ) x'
+      (fun y' => P (y'.comap ρ) ∧ ∀ i, (∀ j, ρ j ≠ i) → y'.regs i = x'.regs i) T R
+      (fun y' => f (y'.comap ρ)) μ :=
+  (h.rename hρ).mono (fun _ ⟨y, hy, he⟩ => he ▸ ⟨by rwa [Data.comap_extend hρ], fun _ hi =>
+    Function.extend_apply' _ _ _ fun ⟨j, hj⟩ => hi j hj⟩) le_rfl le_rfl
 
 /-- Deterministic code reaching `y` has the point law at the observation of `y`. -/
 theorem of_execWithin {y : Data r} (h : ExecWithin w c x y T) (hy : P y) :
@@ -280,6 +307,82 @@ theorem loop_iter {g : Data r → β} {ν : PMF β} {κ : β → PMF α} (hc : c
     ExecRandLaw w (.loop cond body) x Q (T₁ + T₂ + 2) (R₁ + R₂) f (ν.bind κ) :=
   bind_codeComp hb hl (fun hmb hstep => ExecRand.loop_iter hc hmb hstep)
     fun _ _ h₁ h₂ => Nat.add_le_add_right (Nat.add_le_add h₁ h₂) 2
+
+/-- Counted randomized loop with an exact mathematical fold law and state-dependent budgets.
+Each body execution advances the index and leaves enough potential for the remaining iterations.
+The instruction potential charges two control instructions per iteration and excludes the final
+loop exit, which costs two instructions. -/
+theorem loop_range_potential {index limit : Fin r} {body : Code B r} {last : ℕ}
+    (I : ℕ → Data r → Prop) (observe : Data r → α) (kernel : α → ℕ → PMF α)
+    (time queries : ℕ → Data r → ℕ)
+    (hlimit : ∀ i y, I i y → y.regs limit = last)
+    (hbody : ∀ i < last, ∀ y, y.regs index = i → I i y → ∃ steps calls,
+      ExecRandLaw w body y (fun z =>
+        I (i + 1) z ∧ z.regs index = i + 1 ∧
+        steps + 2 + time (i + 1) z ≤ time i y ∧
+        calls + queries (i + 1) z ≤ queries i y)
+        steps calls observe (kernel (observe y) i))
+    {first count : ℕ} (hcount : first + count = last) (hindex : x.regs index = first)
+    (hx : I first x) :
+    ExecRandLaw w (.loop (.lt index limit) body) x (fun y => I last y ∧ y.regs index = last)
+      (time first x + 2) (queries first x) observe
+      ((List.range' first count).foldlM kernel (observe x)) := by
+  induction count generalizing x first with
+  | zero =>
+    have he : first = last := by omega
+    have hex := hindex.trans he
+    have hc : ¬(Cond.lt index limit).Holds x := by
+      change ¬x.regs index < x.regs limit
+      rw [hex, hlimit first x hx]
+      exact lt_irrefl _
+    exact (loop_exit hc ⟨he ▸ hx, hex⟩).mono (fun _ h => h) (by omega) (Nat.zero_le _)
+  | succ k ih =>
+    have hlt : first < last := by omega
+    have hc : (Cond.lt index limit).Holds x := by
+      simpa only [Cond.holds_lt, hindex, hlimit first x hx] using hlt
+    obtain ⟨steps, calls, hstep⟩ := hbody first hlt x hindex hx
+    have hb : steps + 2 ≤ time first x ∧ calls ≤ queries first x := by
+      obtain ⟨m, _, _, hsup, _⟩ := hstep
+      obtain ⟨z, hz⟩ := ProbComp.support_nonempty m
+      have hh := (hsup z hz).1
+      exact ⟨by have := hh.2.2.1; omega, by have := hh.2.2.2; omega⟩
+    simp only [List.range'_succ, List.foldlM_cons]
+    refine (loop_iter (T₂ := time first x - steps) (R₂ := queries first x - calls)
+      hc hstep (fun y ⟨hy, hindex', htime, hqueries⟩ => ?_)).mono
+      (fun _ h => h) (by omega) (by omega)
+    exact (ih (first := first + 1) (by omega) hindex' hy).mono (fun _ h => h)
+      (by omega) (by omega)
+
+/-- Execute a counting loop with a state-dependent observation and per-iteration allowances.
+The law is the monadic fold of the update kernels over the counted indices. -/
+theorem loop_range {index limit : Fin r} {body : Code B r} {last : ℕ}
+    (I : ℕ → Data r → Prop) (observe : Data r → α) (kernel : α → ℕ → PMF α)
+    (steps calls : ℕ → ℕ)
+    (hlimit : ∀ i y, I i y → y.regs limit = last)
+    (hbody : ∀ i < last, ∀ y, y.regs index = i → I i y →
+      ExecRandLaw w body y (fun z => I (i + 1) z ∧ z.regs index = i + 1)
+        (steps i) (calls i) observe (kernel (observe y) i))
+    {first count : ℕ} (hcount : first + count = last) (hindex : x.regs index = first)
+    (hx : I first x) :
+    let indices := List.range' first count
+    ExecRandLaw w (.loop (.lt index limit) body) x (fun y => I last y ∧ y.regs index = last)
+      ((indices.map fun i => steps i + 2).sum + 2) (indices.map calls).sum observe
+      (indices.foldlM kernel (observe x)) := by
+  let remaining (f : ℕ → ℕ) (i : ℕ) := ((List.range' i (last - i)).map f).sum
+  have advance (f : ℕ → ℕ) (i : ℕ) (hi : i < last) :
+      remaining f i = f i + remaining f (i + 1) := by
+    have hn : last - i = (last - (i + 1)) + 1 := by omega
+    simp only [remaining, hn, List.range'_succ, List.map_cons, List.sum_cons]
+  have hc : last - first = count := by omega
+  have spec := loop_range_potential I observe kernel
+    (fun i _ => remaining (fun r => steps r + 2) i)
+    (fun i _ => remaining calls i) hlimit (by
+      intro i hi y hyI hy
+      refine ⟨steps i, calls i, (hbody i hi y hyI hy).mono ?_ le_rfl le_rfl⟩
+      intro z hz
+      exact ⟨hz.1, hz.2, (advance (fun r => steps r + 2) i hi).ge, (advance calls i hi).ge⟩)
+    hcount hindex hx
+  simpa only [remaining, hc] using spec
 
 /-- **Compiled programs.** Compiling `c` with `Code.program out` halts on every path within any
 fuel `T' ≥ T + 1`, makes at most `R` `rand` calls, satisfies the postcondition on the halting

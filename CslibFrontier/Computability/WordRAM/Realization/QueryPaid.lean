@@ -34,6 +34,11 @@ open Cslib.DataStructure
 
 variable {α β : Type}
 
+/-- A query costs at least one unit. -/
+theorem one_le_memoryCost_lift (o : Memory.Op) (s : Memory.State) :
+    1 ≤ memoryCost (PFunctor.FreeM.lift (P := ⟨Memory.Op, Memory.Op.Result⟩) o) s :=
+  one_le_memoryCost_liftBind o _ s
+
 /-- A sequence whose first part queries. -/
 theorem one_le_memoryCost_bind_left {p : Memory.Prog α} {q : α → Memory.Prog β}
     {s : Memory.State} (h : 1 ≤ memoryCost p s) : 1 ≤ memoryCost (p >>= q) s := by
