@@ -13,6 +13,11 @@ not yet registered). Their bibliography keys come from the library modules' cita
 theorem numbers and locators are left `unverified`. The bibliography remains
 [references.bib](../references.bib); it is not copied into another authored manifest.
 
+The [Handbook of Formal Languages audit](rozenberg-salomaa-1997.md) tracks selected results
+across all three volumes in the textbook coverage statistics. The
+[Handbook project issue](https://github.com/cslib-community/cslib-frontier/issues/9974)
+indexes the full chapter plan and further formalization targets.
+
 The [Open Data Structures audit](morin-2019.md) maps all 75 numbered results in Pat Morin’s
 source to Frontier and its pinned dependencies. Its Chapter 1 guide explains the interface and
 cost conventions used in the chapter tables.
